@@ -61,7 +61,16 @@ now=$(frontend_hash); rec=$(cat .vercel/deployed-frontend.sha 2>/dev/null || ech
 if [ -z "$rec" ]; then row "source vs last deploy" UNKNOWN "no record yet (run: make deploy-frontend)"
 elif [ "$now" = "$rec" ]; then row "source vs last deploy" OK "hash $now"
 else row "source vs last deploy" DRIFT "local $now, deployed $rec (run: make deploy-frontend)"; fi
-curl -s -m 20 "$WEB_URL/login" | grep -q "Explore the live demo" && row "demo button on live login" OK "present" || row "demo button on live login" DRIFT "missing"
+# The button renders in the browser (inside a Suspense boundary), so the server HTML never holds it;
+# look for the demo email that the build bakes into the login page's scripts instead.
+demo_email=$(grep -E '^NEXT_PUBLIC_DEMO_EMAIL=' .env | cut -d= -f2-)
+login_js=$(curl -s -m 20 "$WEB_URL/login" | grep -oE '/_next/static/chunks/[^"]+\.js' | sort -u |
+  while read -r c; do curl -s -m 20 "$WEB_URL$c"; done || true)
+if [ -n "$demo_email" ] && grep -qF "$demo_email" <<<"$login_js"; then
+  row "demo button on live login" OK "demo login built in"
+else
+  row "demo button on live login" DRIFT "missing"
+fi
 if command -v vercel >/dev/null 2>&1; then
   names=$(vercel env ls production --scope "$VERCEL_SCOPE" 2>/dev/null | grep -oE '^[[:space:]]*[A-Z_]+' | tr -d ' ' | sort | tr '\n' ' ')
   for k in NEXT_PUBLIC_API_URL API_INTERNAL_URL NEXT_PUBLIC_AUTH_STRICT NEXT_PUBLIC_DEMO_EMAIL NEXT_PUBLIC_DEMO_PASSWORD; do
