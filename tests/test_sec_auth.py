@@ -477,6 +477,7 @@ def _health_client(debug_bypass: bool) -> TestClient:
         deps.get_es_client,
         deps.get_redis,
         deps.get_temporal_client,
+        deps.get_supabase,
     ):
         app.dependency_overrides[dep] = lambda: None  # checks then fail per-store, still a JSON body
     settings = _settings(APP_DEBUG=debug_bypass)
