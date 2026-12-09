@@ -13,7 +13,7 @@ import { plainError } from "@/lib/utils";
 import { getMe } from "@/lib/auth";
 import type { Role } from "@/lib/types";
 import { Button, PageHeader } from "@/components/ui";
-import { PageSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { MDM_ROLES } from "../identity-action";
 
 import { Icon } from "@/components/icon";
@@ -272,7 +272,7 @@ export default function RegisterAssetPage() {
     });
   }, []);
 
-  if (!ready) return <PageSkeleton />;
+  if (!ready) return <RouteSkeleton />;
   // Same rule as the header button: demo may register, and the API fences it to showcase rows.
   const allowed = visibleTo(MDM_ROLES, role);
 

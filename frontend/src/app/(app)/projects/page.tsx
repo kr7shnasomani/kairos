@@ -7,7 +7,7 @@ import { getAllDocuments, getAllEvents, getAssets } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { cn, plainError, triggerLabel } from "@/lib/utils";
 import { Button, EmptyState, PageHeader } from "@/components/ui";
-import { PageSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { ClassSection, FAILURE_TYPES, classSlug, type ClassGroup } from "./_components/class-section";
 
 const UNCLASSIFIED = "Unclassified";
@@ -42,7 +42,7 @@ async function loadPortfolio() {
 export default function ProjectsPage() {
   // `useSearchParams` needs a Suspense boundary.
   return (
-    <Suspense fallback={<PageSkeleton />}>
+    <Suspense fallback={<RouteSkeleton />}>
       <Portfolio />
     </Suspense>
   );
@@ -82,7 +82,7 @@ function Portfolio() {
     />
   );
 
-  if (state.status === "loading") return <PageSkeleton />;
+  if (state.status === "loading") return <RouteSkeleton />;
   if (state.status === "error") {
     return (
       <div data-testid="projects-workspace" className="mx-auto max-w-[1400px]">

@@ -15,7 +15,7 @@ import type { Role, User, GovernorEventState, GovernorState, PlantState } from "
 import { capitalize, cn } from "@/lib/utils";
 import { ThemeToggle, toggleTheme } from "./theme-toggle";
 import { Button } from "./ui";
-import { PageSkeleton } from "./skeleton";
+import { RouteSkeleton } from "./route-skeleton";
 import { Icon as SharedIcon, isIconName, type IconName as SharedIconName } from "./icon";
 import { getSearchShortcut } from "@/lib/search-shortcut";
 
@@ -480,7 +480,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ) : (
             <main id="main" className="flex min-w-0 flex-1 flex-col overflow-x-clip" aria-busy="true">
               <div className="mx-auto w-full max-w-[1464px] flex-1 px-5 py-8 sm:px-8 sm:py-10 xl:border-x">
-                <PageSkeleton />
+                <RouteSkeleton pathname={pathname} />
               </div>
             </main>
           )}
@@ -562,10 +562,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             of a centred column, visible once the viewport is wider than the column. */}
         <main id="main" className="flex min-w-0 flex-1 flex-col overflow-x-clip">
           {pathname === "/copilot" ? (
-            <div key={pathname} className="app-route flex-1">{routeBlocked ? <PageSkeleton /> : children}</div>
+            <div key={pathname} className="app-route flex-1">{routeBlocked ? <RouteSkeleton pathname={pathname} /> : children}</div>
           ) : (
             <div className="relative mx-auto flex w-full max-w-[1464px] flex-1 flex-col xl:border-x print:border-0">
-              <div key={pathname} className="app-route flex-1 px-5 py-8 sm:px-8 sm:py-10 print:p-0">{routeBlocked ? <PageSkeleton /> : children}</div>
+              <div key={pathname} className="app-route flex-1 px-5 py-8 sm:px-8 sm:py-10 print:p-0">{routeBlocked ? <RouteSkeleton pathname={pathname} /> : children}</div>
             </div>
           )}
         </main>

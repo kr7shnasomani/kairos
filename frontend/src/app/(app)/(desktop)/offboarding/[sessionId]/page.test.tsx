@@ -4,7 +4,7 @@ import { ApiError, getOffboarding, getOffboardingQuestions, submitOffboardingRes
 import { getMe } from "@/lib/auth";
 import OffboardingSessionPage from "./page";
 
-vi.mock("next/navigation", () => ({ useParams: () => ({ sessionId: "P-1" }) }));
+vi.mock("next/navigation", () => ({ useParams: () => ({ sessionId: "P-1" }), usePathname: () => "/offboarding/P-1" }));
 vi.mock("@/lib/auth", () => ({ getMe: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),

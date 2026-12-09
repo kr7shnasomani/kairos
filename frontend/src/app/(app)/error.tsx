@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { PageSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { Button } from "@/components/ui";
 import { accessTokenExpired, expireSession, loginUrl, refreshAccessToken, refreshedJustNow } from "@/lib/api";
 
@@ -76,7 +76,7 @@ export default function Error({
   }, [recoverable]);
 
   // A session refresh and reload are under way (or not yet decided): the page's skeleton, not a blank.
-  if (recoverable !== false) return <PageSkeleton />;
+  if (recoverable !== false) return <RouteSkeleton />;
 
   return (
     <div className="mx-auto max-w-[1400px]">

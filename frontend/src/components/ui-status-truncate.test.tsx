@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { StatusBadge, statusTone, Truncate } from "./ui";
-import { PageSkeleton } from "./skeleton";
+import { ShapeSkeleton, shapeFor } from "./route-skeleton";
 
 describe("statusTone — colour tracks severity (DESIGN.md 2.3)", () => {
   it("maps faults and overdue to danger", () => {
@@ -75,9 +75,9 @@ describe("StatusBadge dot", () => {
   });
 });
 
-describe("PageSkeleton", () => {
+describe("ShapeSkeleton", () => {
   it("uses the page's own 1400 px frame, not a narrow centred column", () => {
-    render(<PageSkeleton />);
+    render(<ShapeSkeleton shape={shapeFor("/governance/conflicts")} />);
     expect(screen.getByLabelText("Loading")).toHaveClass("max-w-[1400px]");
     expect(screen.getByLabelText("Loading")).not.toHaveClass("max-w-3xl");
   });

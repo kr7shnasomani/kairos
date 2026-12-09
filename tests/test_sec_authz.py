@@ -1353,6 +1353,27 @@ def test_push_volume_gate_leaves_permit_and_critical_briefs_out_of_the_ceiling()
     assert body["briefs_delivered"] == 7 and body["exempt_briefs"] == 2
 
 
+def test_push_volume_gate_reports_each_operator_even_when_the_ceiling_holds():
+    """With no breach the page showed an empty table; it now lists what was measured per operator."""
+    rows = [
+        {"recipient_user_id": "op-1", "delivered_at": "2026-12-01T10:05:00+00:00", "priority": "high", "requires_countersignature": False},
+        {"recipient_user_id": "op-1", "delivered_at": "2026-12-01T10:40:00+00:00", "priority": "high", "requires_countersignature": False},
+        {"recipient_user_id": "op-1", "delivered_at": "2026-12-02T08:00:00+00:00", "priority": "high", "requires_countersignature": True},
+        {"recipient_user_id": "op-2", "delivered_at": "2026-12-03T09:00:00+00:00", "priority": "high", "requires_countersignature": False},
+        {"recipient_user_id": "op-3", "delivered_at": "2026-12-03T11:00:00+00:00", "priority": "critical", "requires_countersignature": False},
+    ]
+    db = FakeSupabase(rows={"briefs": rows})
+    body = _client(governance_router.router, "/governance", ENGINEER, db).get("/governance/push-volume-gate").json()
+    assert body["breach_count"] == 0 and body["operator_count"] == 3
+    ops = {o["recipient_user_id"]: o for o in body["operators"]}
+    assert [o["recipient_user_id"] for o in body["operators"]] == ["op-1", "op-2", "op-3"]
+    assert ops["op-1"] | {"recipient_name": None} == {
+        "recipient_user_id": "op-1", "recipient_name": None, "briefs": 3, "exempt": 1, "peak_per_hour": 2, "busiest_hour": "2026-12-01T10",
+    }
+    # Only exempt briefs: counted, but no governed hour to report.
+    assert ops["op-3"]["briefs"] == 1 and ops["op-3"]["peak_per_hour"] == 0 and ops["op-3"]["busiest_hour"] is None
+
+
 def test_timestamp_drift_report_never_writes_even_when_enforcing():
     """The GET ran the ingest check, which opens a conflict when enforcement is on, so every page
     view added three duplicate conflicts, the demo role's views included."""

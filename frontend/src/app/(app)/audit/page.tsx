@@ -8,7 +8,7 @@ import { useFetch } from "@/lib/use-fetch";
 import { label } from "@/lib/labels";
 import { plainError } from "@/lib/utils";
 import { Button, DataTable, FilterTabs, PageHeader, Pager, StatusBadge, Timestamp, type TableColumn } from "@/components/ui";
-import { PageSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { Icon } from "@/components/icon";
 
 /** AuditLogEntry re-mapped so it satisfies DataTable's Record constraint. */
@@ -215,7 +215,7 @@ const COLUMNS: TableColumn<AuditRow>[] = [
 export default function AuditPage() {
   // `useSearchParams` needs a Suspense boundary.
   return (
-    <Suspense fallback={<PageSkeleton />}>
+    <Suspense fallback={<RouteSkeleton />}>
       <AuditTrail />
     </Suspense>
   );

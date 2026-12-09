@@ -2655,7 +2655,7 @@ Permit and critical briefs are left out of the count, as the inbox governor leav
 budget (`event_bus.governor_exempt`, the one predicate both use). Briefs are bucketed by
 `delivered_at`, which is stamped when a brief is assembled.
 
-**Response `200`:** `{window_days, ceiling_per_operator_per_hour, peak_per_operator_per_hour, breach_count, breaches[], briefs_delivered, exempt_briefs, within_eemua_norms, current_phase, enforcement}`. `breaches` holds the first 20 operator-hours, each with `recipient_name` beside `recipient_user_id`; `breach_count` counts all of them.
+**Response `200`:** `{window_days, ceiling_per_operator_per_hour, peak_per_operator_per_hour, breach_count, breaches[], briefs_delivered, exempt_briefs, within_eemua_norms, current_phase, enforcement}`. `breaches` holds the first 20 operator-hours, each with `recipient_name` beside `recipient_user_id`; `breach_count` counts all of them. `operators` lists each recipient's figures for the window, busiest first (peak per hour, then briefs), at most 25: `{recipient_user_id, recipient_name, briefs, exempt, peak_per_hour, busiest_hour}`. Peak and busiest hour count governed briefs only, so `busiest_hour` is null for a recipient who received only exempt briefs; a brief with no recipient is grouped under `unknown`. `operator_count` counts all recipients.
 
 ---
 

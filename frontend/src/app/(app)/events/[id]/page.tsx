@@ -7,7 +7,7 @@ import type { OperationalEvent } from "@/lib/types";
 import { getEvent, ackEvent, isNotFound } from "@/lib/api";
 import { getMe } from "@/lib/auth";
 import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, Timestamp, statusTone } from "@/components/ui";
-import { DetailSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { plainError, relativeTime, triggerLabel } from "@/lib/utils";
 import { label } from "@/lib/labels";
 
@@ -80,7 +80,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
         Events
       </Link>
 
-      {loading && <div className="mt-6"><DetailSkeleton /></div>}
+      {loading && <div className="mt-4"><RouteSkeleton back={false} /></div>}
 
       {!loading && loadError && (
         <section role="alert" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">

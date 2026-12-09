@@ -73,22 +73,6 @@ export function ListSkeleton({ rows = 6 }: { rows?: number }) {
   );
 }
 
-/** Detail-page placeholder: title block + meta row + two content panels. */
-export function DetailSkeleton() {
-  return (
-    <div role="status" aria-busy="true" aria-label="Loading">
-      <Skeleton className="h-3 w-24" />
-      <Skeleton className="mt-3 h-8 w-64" />
-      <div className="mt-3 flex gap-2">
-        <Skeleton className="h-5 w-20" />
-        <Skeleton className="h-5 w-24" />
-      </div>
-      <Skeleton className="mt-6 h-40 w-full rounded-xl" />
-      <Skeleton className="mt-4 h-64 w-full rounded-xl" />
-    </div>
-  );
-}
-
 /** A card outline with text bars inside, the shape every page section takes. A blank pulsing card
  *  read as an empty box on the white surface, so a loading section always shows its bars. */
 export function CardSkeleton({ className, lines = 3, label }: { className?: string; lines?: number; label?: string }) {
@@ -101,48 +85,6 @@ export function CardSkeleton({ className, lines = 3, label }: { className?: stri
       {Array.from({ length: lines }).map((_, i) => (
         <Skeleton key={i} className={cn("mt-4 h-3", i % 3 === 0 ? "w-full" : i % 3 === 1 ? "w-5/6" : "w-2/3")} />
       ))}
-    </div>
-  );
-}
-
-/** Page-level skeleton in the page's own frame: the same 1400 px left-aligned container, a title
- *  and a two-line description at their real sizes, a stat strip, then cards. It was a narrow
- *  centred column with a placeholder for the eyebrow pages no longer have. */
-export function PageSkeleton() {
-  return (
-    <div role="status" className="mx-auto max-w-[1400px]" aria-busy="true" aria-label="Loading">
-      <PageTitleSkeleton />
-      <Skeleton className="mt-2 h-4 w-2/3 max-w-[46ch]" />
-      <CardSkeleton className="mt-6" lines={1} />
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <CardSkeleton lines={5} />
-        <CardSkeleton lines={5} />
-      </div>
-      <CardSkeleton className="mt-6" lines={4} />
-    </div>
-  );
-}
-
-/** PageHeader's title and two-line lede at their real sizes (text-display, text-hero from sm). */
-function PageTitleSkeleton() {
-  return (
-    <>
-      <Skeleton className="h-7 w-64 sm:h-10" />
-      <Skeleton className="mt-4 h-4 w-full max-w-[34rem]" />
-    </>
-  );
-}
-
-/** A list page that is a table (Documents, Assets): header, a filter row, then the table. */
-export function TablePageSkeleton({ cols = 5 }: { cols?: number }) {
-  return (
-    <div role="status" className="mx-auto max-w-[1400px]" aria-busy="true" aria-label="Loading">
-      <PageTitleSkeleton />
-      <Skeleton className="mt-2 h-4 w-2/3 max-w-[46ch]" />
-      <Skeleton className="mt-6 h-11 w-full max-w-md" />
-      <div className="mt-5">
-        <TableSkeleton cols={cols} />
-      </div>
     </div>
   );
 }

@@ -13,7 +13,8 @@ import type { OffboardingProgramme, OffboardingSessionItem } from "@/lib/types";
 import { cn, decodeSegment, plainError } from "@/lib/utils";
 import { useFetch } from "@/lib/use-fetch";
 import { Button, ButtonLink, EmptyState, NotFoundState, PageHeader, StatusBadge } from "@/components/ui";
-import { CardSkeleton, PageSkeleton } from "@/components/skeleton";
+import { CardSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { DemoGate } from "@/components/demo-gate";
 import { routeAllowed, useIsDemo, useRole } from "@/components/use-role";
 import { familyLabel, retirementTiming, shortDate } from "../_lib/format";
@@ -246,7 +247,7 @@ export default function OffboardingSessionPage() {
     </Link>
   );
 
-  if (state.status === "loading") return <PageSkeleton />;
+  if (state.status === "loading") return <RouteSkeleton />;
 
   if (state.status === "error" || !programme) {
     const notFound = state.status === "live" || isNotFound(state.status === "error" ? state.error : null);

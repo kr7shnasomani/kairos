@@ -1414,6 +1414,10 @@ export interface PushVolumeGate {
   peak_per_operator_per_hour: number;
   breach_count: number;
   breaches: Array<{ recipient_user_id: string; recipient_name?: string | null; hour: string; count: number }>;
+  /** Each operator's figures for the window, busiest first, at most 25. Peak and busiest hour count
+   *  governed briefs only; `busiest_hour` is null for an operator who received only exempt briefs. */
+  operators: Array<{ recipient_user_id: string; recipient_name?: string | null; briefs: number; exempt: number; peak_per_hour: number; busiest_hour: string | null }>;
+  operator_count: number;
   briefs_delivered: number;
   /** Permit and critical briefs: never governed, never counted against the ceiling. */
   exempt_briefs: number;
@@ -1424,7 +1428,8 @@ export interface PushVolumeGate {
 
 export async function getPushVolumeGate(days: number): Promise<Fetched<PushVolumeGate>> {
   const data = await getJson<PushVolumeGate>(`/governance/push-volume-gate?days=${days}`, 8000);
-  return { data, source: "live" };
+  // A backend from before the per-operator figures sends neither field.
+  return { data: { ...data, operators: data.operators ?? [], operator_count: data.operator_count ?? 0 }, source: "live" };
 }
 
 export interface ExtractedEntity {

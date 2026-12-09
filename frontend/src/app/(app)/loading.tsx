@@ -1,7 +1,7 @@
-import { PageSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 
 // Shown while any (app) route segment fetches on navigation. Server pages suspend here;
-// client pages render their own in-component state.
+// client pages render their own in-component state. Each path gets its own page outline.
 export default function Loading() {
-  return <PageSkeleton />;
+  return <RouteSkeleton />;
 }

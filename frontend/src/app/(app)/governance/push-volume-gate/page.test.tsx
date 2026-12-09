@@ -20,6 +20,11 @@ const gate = (over: Record<string, unknown> = {}) => ({
   data: {
     window_days: 30, ceiling_per_operator_per_hour: 6, peak_per_operator_per_hour: 8, breach_count: 1,
     breaches: [{ recipient_user_id: "3f2504e0-4f89-11d3-9a0c-0305e82c3301", recipient_name: "Asha Rao", hour: "2026-07-14T10", count: 8 }],
+    operators: [
+      { recipient_user_id: "3f2504e0-4f89-11d3-9a0c-0305e82c3301", recipient_name: "Asha Rao", briefs: 31, exempt: 2, peak_per_hour: 8, busiest_hour: "2026-07-14T10" },
+      { recipient_user_id: "unknown", recipient_name: null, briefs: 3, exempt: 3, peak_per_hour: 0, busiest_hour: null },
+    ],
+    operator_count: 2,
     briefs_delivered: 140, exempt_briefs: 12, within_eemua_norms: false, current_phase: 3, enforcement: "advisory_only", ...over,
   },
 });
@@ -37,9 +42,9 @@ describe("PushVolumeGatePage", () => {
 
     expect(await screen.findByText("Ceiling breached")).toBeInTheDocument();
     // A name, not the auth UUID.
-    expect(screen.getByText("Asha Rao")).toBeInTheDocument();
+    expect(screen.getAllByText("Asha Rao")).toHaveLength(2); // the breach row and her operator row
     expect(screen.getByText("Last 30 days, 12 exempt")).toBeInTheDocument();
-    expect(screen.getByText("2026-07-14 10:00")).toBeInTheDocument();
+    expect(screen.getAllByText("2026-07-14 10:00")).toHaveLength(2);
     expect(mocks.getPushVolumeGate).toHaveBeenCalledWith(30);
   });
 
@@ -51,6 +56,26 @@ describe("PushVolumeGatePage", () => {
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "7" } });
     // The window goes into the URL, so a reload keeps it.
     expect(mocks.replace).toHaveBeenCalledWith("/governance/push-volume-gate?days=7", { scroll: false });
+  });
+
+  it("lists each operator's real figures when the ceiling holds, with no empty breach table", async () => {
+    mocks.getPushVolumeGate.mockResolvedValue(gate({ within_eemua_norms: true, breach_count: 0, breaches: [], peak_per_operator_per_hour: 2,
+      operators: [{ recipient_user_id: "op-1", recipient_name: "Ravi Solanki", briefs: 9, exempt: 1, peak_per_hour: 2, busiest_hour: "2026-12-01T10" }] }));
+    render(<PushVolumeGatePage />);
+
+    expect(await screen.findByText("Ravi Solanki")).toBeInTheDocument();
+    expect(screen.getByText("Briefs per operator")).toBeInTheDocument();
+    expect(screen.getAllByText("2/h")).toHaveLength(2); // the peak KPI and his row
+    expect(screen.getByText("2026-12-01 10:00")).toBeInTheDocument();
+    expect(screen.queryByText("Operator-hours over the ceiling")).not.toBeInTheDocument();
+  });
+
+  it("names an operator with no account Unassigned and marks exempt-only operators", async () => {
+    mocks.getPushVolumeGate.mockResolvedValue(gate());
+    render(<PushVolumeGatePage />);
+
+    expect(await screen.findByText("Unassigned")).toBeInTheDocument();
+    expect(screen.getByText("Exempt briefs only")).toBeInTheDocument();
   });
 
   it("reads the window from the URL", async () => {

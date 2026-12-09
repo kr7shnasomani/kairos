@@ -4,7 +4,7 @@ import MocDetailPage from "./page";
 
 const mocks = vi.hoisted(() => ({ getMoc: vi.fn(), approveMoc: vi.fn(), draftMoc: vi.fn(), role: "engineer" }));
 
-vi.mock("next/navigation", () => ({ useParams: () => ({ id: "MOC-2024-001" }) }));
+vi.mock("next/navigation", () => ({ useParams: () => ({ id: "MOC-2024-001" }), usePathname: () => "/governance/moc/MOC-2024-001" }));
 vi.mock("next/dynamic", () => ({ default: () => () => <div data-testid="blast-radius" /> }));
 vi.mock("@/lib/api", () => ({
   ApiError: class ApiError extends Error {

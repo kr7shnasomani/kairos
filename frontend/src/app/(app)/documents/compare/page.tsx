@@ -7,13 +7,13 @@ import type { VaultDocument } from "@/lib/types";
 import { getDocument, isNotFound } from "@/lib/api";
 import { label as humanLabel } from "@/lib/labels";
 import { AuthorityBadge, Button, EmptyState, StatusBadge, statusTone, PageHeader } from "@/components/ui";
-import { PageSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { authorityLabel, triggerLabel, relativeTime } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
 export default function CompareRoute() {
   return (
-    <Suspense fallback={<PageSkeleton />}>
+    <Suspense fallback={<RouteSkeleton />}>
       <ComparePage />
     </Suspense>
   );

@@ -521,7 +521,11 @@ Key types:
 
 **File:** `src/components/skeleton.tsx`
 
-`PageSkeleton` — shared loading placeholder used by `(app)/loading.tsx`.
+`Skeleton`, `TableSkeleton`, `CardSkeleton` and the other primitives a page uses for its own sections while they load.
+
+**File:** `src/components/route-skeleton.tsx`
+
+`RouteSkeleton` draws the outline of the page at a path (back link, title, lede, actions, then its figure tiles, pills, filters, tables, charts, cards or canvas), from one table of path patterns (`ROUTES`). The shell's sign-in gate and blocked-route state, `(app)/loading.tsx`, `(app)/error.tsx` during a session refresh, and the pages that wait on a role or a Suspense boundary all use it, so a page loads in its own shape rather than one generic outline. A test walks every `page.tsx` under `(app)` and fails if one falls back to the generic outline: a new page needs a row in `ROUTES`.
 
 ---
 

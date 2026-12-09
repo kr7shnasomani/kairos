@@ -9,7 +9,7 @@ vi.mock("@/lib/api", async (importActual) => ({
 }));
 
 const replace = vi.hoisted(() => vi.fn());
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }), usePathname: () => "/overview" }));
 
 const reload = vi.fn();
 const jwt = (exp: number) => `h.${btoa(JSON.stringify({ exp }))}.s`;

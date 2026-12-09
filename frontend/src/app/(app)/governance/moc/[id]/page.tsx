@@ -10,7 +10,7 @@ import { ApiError, getMoc, approveMoc } from "@/lib/api";
 import { capitalize, plainError, relativeTime } from "@/lib/utils";
 import { Button, ButtonLink, Modal, NotFoundState, PageHeader, StatusBadge } from "@/components/ui";
 import { useRole, visibleTo } from "@/components/use-role";
-import { DetailSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { BlastRadiusPanel } from "@/components/lazy";
 import { SourceCard } from "../../_components/source-card";
 import { MOC_STATUS } from "../../_components/moc-status";
@@ -84,9 +84,7 @@ export default function MocDetailPage() {
 
   if (!moc) {
     return (
-      <div className="mx-auto max-w-[1400px]">
-        <DetailSkeleton />
-      </div>
+      <RouteSkeleton />
     );
   }
 

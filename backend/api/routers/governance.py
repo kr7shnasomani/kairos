@@ -1163,9 +1163,25 @@ async def push_volume_gate(
     ]
 
     shown = breaches[:20]
-    names = await display_names(supabase, [b["recipient_user_id"] for b in shown])
-    for b in shown:
-        b["recipient_name"] = names.get(b["recipient_user_id"])
+
+    # Each operator's own figures for the window, so a gate that holds still shows what it measured.
+    per_operator: dict[str, dict] = {}
+    for row in rows:
+        op = per_operator.setdefault(row.get("recipient_user_id") or "unknown", {"briefs": 0, "exempt": 0})
+        op["briefs"] += 1
+        op["exempt"] += governor_exempt(row)
+    for (user, hour), count in per_user_hour.items():
+        op = per_operator[user]
+        if count > op.get("peak_per_hour", 0) or (count == op["peak_per_hour"] and hour > op["busiest_hour"]):
+            op["peak_per_hour"], op["busiest_hour"] = count, hour
+    operators = sorted(
+        ({"recipient_user_id": user, "peak_per_hour": 0, "busiest_hour": None, **op} for user, op in per_operator.items()),
+        key=lambda o: (-o["peak_per_hour"], -o["briefs"], o["recipient_user_id"]),
+    )[:25]
+
+    names = await display_names(supabase, [r["recipient_user_id"] for r in shown + operators])
+    for r in shown + operators:
+        r["recipient_name"] = names.get(r["recipient_user_id"])
 
     return {
         "window_days": days,
@@ -1173,6 +1189,10 @@ async def push_volume_gate(
         "peak_per_operator_per_hour": peak,
         "breach_count": len(breaches),
         "breaches": shown,
+        # Busiest first (peak per hour, then briefs), at most 25; peak and busiest hour count only
+        # governed briefs, the ones the ceiling applies to.
+        "operators": operators,
+        "operator_count": len(per_operator),
         # `delivered_at` is stamped when a brief is assembled, before the governor pages it out.
         "briefs_delivered": len(rows),
         "exempt_briefs": len(rows) - len(governed),

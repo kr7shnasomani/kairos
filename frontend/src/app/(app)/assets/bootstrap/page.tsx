@@ -16,7 +16,8 @@ import {
 import { getMe } from "@/lib/auth";
 import { useFetch } from "@/lib/use-fetch";
 import { Button, StatusBadge, EmptyState, PageHeader } from "@/components/ui";
-import { PageSkeleton, Skeleton } from "@/components/skeleton";
+import { Skeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { MDM_ROLES } from "../identity-action";
 
 import { Icon } from "@/components/icon";
@@ -82,7 +83,7 @@ export default function BootstrapPage() {
     );
   }
 
-  if (!ready) return <PageSkeleton />;
+  if (!ready) return <RouteSkeleton />;
 
   const provisionalItems = provisional.status === "live" ? provisional.data : [];
   const aliasItems = aliases.status === "live" ? aliases.data : [];
