@@ -48,12 +48,13 @@ anyio==4.15.1
 # previously assumed, and lifting it alone crashed `api.main` on import.
 # 0.49b0 is the first release that dropped `pkg_resources`, which is what unpins setuptools.
 # 1.28.0/0.49b0 -> 1.45.1/0.66b1 on 2026-10-24 for the opentelemetry-api advisories (status.md P36).
-opentelemetry-api==1.45.1
-opentelemetry-sdk==1.45.1
-opentelemetry-exporter-otlp-proto-http==1.45.1
-opentelemetry-instrumentation-fastapi==0.66b1
-opentelemetry-instrumentation-redis==0.66b1
-opentelemetry-instrumentation-httpx==0.66b1
+# 1.45.1/0.66b1 -> 1.45.2/0.66b2 on 2026-11-29 for GHSA-mf5v-w3w3-f6cg (traceparent parsing DoS).
+opentelemetry-api==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+opentelemetry-instrumentation-fastapi==0.66b2
+opentelemetry-instrumentation-redis==0.66b2
+opentelemetry-instrumentation-httpx==0.66b2
 
 # Transitive via qdrant-client, pinned explicitly because it is the linchpin of the protobuf
 # constraint. qdrant-client asks only for `grpcio-tools>=1.41.0`, and pip was resolving to 1.62.3,

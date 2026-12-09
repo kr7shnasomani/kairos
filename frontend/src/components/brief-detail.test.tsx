@@ -10,12 +10,17 @@ vi.mock("@/lib/api", () => ({
   countersignBrief: vi.fn(),
   sendBriefFeedback: vi.fn(),
   getToken: vi.fn(() => null),
+  getElicitationQuestions: vi.fn(async () => ({
+    data: { session_id: "S-1", work_order_id: "WO-7", status: "questions_ready", created_at: "", questions: [{ question_id: "q0", question_text: "q", context: "", options: null, question_type: "free_text" }] },
+    source: "live",
+  })),
 }));
 
 // The signature box is only offered to the brief's recipient, so render as that user.
+const who = vi.hoisted(() => ({ role: "engineer" }));
 vi.mock("./use-role", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./use-role")>()),
-  useMe: () => ({ user_id: "user-1", email: "engineer@kairos.local", role: "engineer", site_id: "SITE_001" }),
+  useMe: () => ({ user_id: "user-1", email: "engineer@kairos.local", role: who.role, site_id: "SITE_001" }),
 }));
 
 const brief: Brief = {
@@ -31,6 +36,7 @@ const brief: Brief = {
   requires_countersignature: false,
   delivery_frozen: false,
   delivered_at: "2026-07-15T08:00:00Z",
+  can_ack: true,
 };
 
 describe("BriefDetail", () => {
@@ -43,7 +49,8 @@ describe("BriefDetail", () => {
     expect(screen.getByTestId("brief-detail-layout")).toHaveClass("lg:grid-cols-[minmax(0,1fr)_340px]");
     expect(screen.getByTestId("brief-content")).toHaveTextContent("What to do");
     expect(screen.getByTestId("brief-context")).toHaveTextContent("Evidence");
-    expect(screen.getByTestId("brief-acknowledgment")).toHaveClass("lg:sticky");
+    // Not sticky: pinned, it slid over the evidence cards as the page scrolled.
+    expect(screen.getByTestId("brief-acknowledgment")).not.toHaveClass("lg:sticky");
     expect(screen.getByLabelText("Engineer signature")).toHaveClass("min-h-11");
   });
 
@@ -86,7 +93,71 @@ describe("BriefDetail", () => {
       />,
     );
 
-    expect(screen.getByTestId("brief-acknowledgment")).toHaveTextContent("PTW signed off");
+    expect(screen.getByTestId("brief-acknowledgment")).toHaveTextContent("Permit signed off");
     expect(screen.queryByTestId("brief-countersign")).toBeNull();
+  });
+
+  // Red team 2026-11-30: the page re-derived who may sign and told users of site-wide showcase
+  // briefs they could not; and the read-only auditor was offered feedback the API refuses.
+  it("follows the API's can_ack, and gives the compliance auditor a read-only panel", () => {
+    who.role = "compliance";
+    render(<BriefDetail brief={{ ...brief, can_ack: false }} />);
+    const panel = screen.getByTestId("brief-acknowledgment");
+    expect(panel).toHaveTextContent("Read-only: the compliance role reviews briefs but does not sign them.");
+    expect(screen.queryByRole("textbox", { name: "Engineer signature" })).toBeNull();
+    expect(screen.queryByText("Accurate?")).toBeNull();
+    who.role = "engineer";
+  });
+
+  it("numbers the action steps instead of ticking them", () => {
+    render(<BriefDetail brief={brief} />);
+    expect(document.querySelector("ol")?.querySelectorAll("li").length).toBe(brief.action_items.length);
+  });
+
+  // Red team 2026-12-01: a closed permit read "acknowledged by demo@…, countersigned by demo@…" to
+  // whoever opened it, because a missing name fell back to the viewer's own email.
+  it("names the signers on record, never the person viewing the page", () => {
+    render(<BriefDetail brief={{
+      ...brief, requires_countersignature: true, can_ack: false,
+      acknowledged_by: "u-lata", acknowledged_by_name: "Lata Deshmukh", acknowledged_at: "2026-07-15T09:00:00Z",
+      countersigned_by: "u-rao", countersigned_by_name: "Dr. Sunita Rao", countersigned_at: "2026-07-15T09:30:00Z",
+    }} />);
+
+    const card = screen.getByTestId("brief-acknowledgment");
+    expect(card).toHaveTextContent("acknowledged by Lata Deshmukh, countersigned by Dr. Sunita Rao");
+    expect(card).not.toHaveTextContent("engineer@kairos.local");
+  });
+
+  it("says 'the recipient' when the record has no name, not the viewer's email", () => {
+    render(<BriefDetail brief={{ ...brief, can_ack: false, acknowledged_by: "u-x", acknowledged_at: "2026-07-15T09:00:00Z" }} />);
+
+    expect(screen.getByTestId("brief-acknowledgment")).toHaveTextContent("Acknowledged by the recipient");
+    expect(screen.getByTestId("brief-acknowledgment")).not.toHaveTextContent("engineer@kairos.local");
+  });
+
+  it("flags unverified input the brief draws on even when no source is marked", () => {
+    render(<BriefDetail brief={{ ...brief, quarantine_flags: ["Q-1", "Q-2"] }} />);
+
+    expect(screen.getByText(/Draws on unverified field input: 2 items/)).toBeInTheDocument();
+  });
+
+  it("says a brief built from plant events cites no document", () => {
+    render(<BriefDetail brief={{ ...brief, sources: [] }} />);
+
+    expect(screen.getByTestId("brief-context")).toHaveTextContent("From plant events, no source document.");
+  });
+
+  it("links the person who did the job to its questions and a voice note", async () => {
+    who.role = "field_worker";
+    render(<BriefDetail brief={{ ...brief, work_order_id: "WO-7" }} />);
+    expect(await screen.findByRole("link", { name: "Answer the job questions" })).toHaveAttribute("href", "/field/elicitation/WO-7");
+    expect(screen.getByRole("link", { name: "Record a voice note" })).toHaveAttribute("href", "/field/voice/WO-7");
+    cleanup();
+
+    // The auditor is refused every field write, so it is not sent there.
+    who.role = "compliance";
+    render(<BriefDetail brief={{ ...brief, work_order_id: "WO-7" }} />);
+    expect(screen.queryByTestId("brief-job-capture")).not.toBeInTheDocument();
+    who.role = "engineer";
   });
 });

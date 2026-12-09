@@ -1,4 +1,4 @@
-# Kairos — System design diagrams
+# System diagrams
 
 Mermaid sources for the landing page **System design** section (`frontend/src/app/page.tsx`,
 `systemDesign[]`). One overview plus one drill-down per tab; each heading here is the tab `id`.
@@ -60,7 +60,7 @@ flowchart TB
     ORCH["Async orchestration<br/>Temporal · Celery · Go · Redis Streams"]
     SVC["Intelligence services<br/>Perception · Synthesis · Governance"]
     DATA[("Knowledge and data stores<br/>Neo4j · Qdrant · Elasticsearch · Supabase")]
-    EXT["Model plane<br/>NVIDIA NIM · Groq · Jina"]
+    EXT["Model plane<br/>Nebius · NVIDIA NIM · Groq · Jina"]
     HUM(["Human authority<br/>review · promote · sign off"])
     OBS["Observability<br/>OTEL to Grafana Cloud"]
 
@@ -330,11 +330,13 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph SYNTH["Synthesis cascade · redundancy across different failure modes"]
-        A["NVIDIA NIM<br/>nemotron-3-ultra-550b"]
-        B["OpenRouter<br/>same model, faster, smaller allowance"]
-        C["Gemini<br/>different model family"]
-        D["Ollama<br/>offline fallback"]
-        A -->|timeout| B -->|quota| C -->|air-gapped| D
+        direction TB
+        A["Nebius Token Factory<br/>nemotron-3-super-120b"]
+        B["NVIDIA NIM<br/>nemotron-3-ultra-550b"]
+        C["OpenRouter<br/>different model, fallback"]
+        D["Gemini<br/>different model family"]
+        E["Ollama<br/>offline fallback"]
+        A -->|unavailable| B -->|timeout| C -->|quota| D -->|air-gapped| E
     end
 
     OCR["NIM nemotron-ocr-v2<br/>scanned documents"]
@@ -353,7 +355,7 @@ flowchart LR
     classDef ext fill:#f7f5f2,stroke:#9a9086,color:#4a443d,stroke-dasharray:4 3
     classDef think fill:#fdf4e6,stroke:#a66a00,color:#4a3000
     classDef store fill:#edf1f4,stroke:#3e5c6b,color:#1e2e36
-    class A,B,C,D ext
+    class A,B,C,D,E ext
     class OCR,NER,STT,EMB think
     class GRAPHW,VEC store
 ```
@@ -382,13 +384,13 @@ direction gives the smaller **width**, which is not the same as the better-looki
 
 | id | `TB` | `LR` | used |
 |---|---|---|---|
-| `overview` | 736 | 1711 | TB |
+| `overview` | 594 | 1711 | TB (re-rendered 2026-11-30 with mermaid-cli 12.0.0) |
 | `client` | 981 | 2046 | TB |
 | `core` | 777 | 2125 | TB |
 | `orch` | 2400 → **1205** | 1487 | TB + inner `direction` |
 | `svc` | 2513 | 1587 | LR |
 | `data` | 1160 | 541 | LR |
-| `ext` | 1959 | 823 | LR |
+| `ext` | 1959 | 1643 → **841** | LR + inner `direction TB` on the five-step cascade (2026-11-30) |
 
 Diagrams holding three or four parallel groups (`orch`, `svc`, `ext`) get laid out side by side by
 `TB` and blow past 2000 px; `LR` stacks those groups instead.

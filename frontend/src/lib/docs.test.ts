@@ -46,8 +46,8 @@ describe("docs", () => {
   // EC2 address, instance id and Vercel project id used to sit here in a public repo.
   it("redacts hostnames, addresses and cloud identifiers", async () => {
     const { redact } = await import("./docs");
-    const text = redact("api example-api.duckdns.org web example-web.vercel.app 203.0.113.7 and 127.0.0.1 i-0123456789abcdef0 prj_ExampleProjectId0000000000");
-    expect(text).toBe("api <api-host> web <web-host> <ip> and 127.0.0.1 <instance-id> <vercel-id>");
+    const text = redact("api example-api.duckdns.org web example-web.vercel.app 203.0.113.7 and 127.0.0.1 i-0123456789abcdef0 prj_ExampleProjectId0000000000 neo4j+s://0a1b2c3d.databases.neo4j.io");
+    expect(text).toBe("api <api-host> web <web-host> <ip> and 127.0.0.1 <instance-id> <vercel-id> neo4j+s://<aura-host>");
   });
 
   it("degrades to an empty site when the folder is not there", async () => {
@@ -68,6 +68,9 @@ describe("the published documents", () => {
     ["an AWS or Vercel identifier", /\bi-[0-9a-f]{12,}\b|\b(?:prj|team)_[A-Za-z0-9]{12,}\b|\barn:aws|\bAKIA[0-9A-Z]{12,}/],
     ["a private key or key file", /BEGIN [A-Z ]*PRIVATE KEY|\.pem\b/],
     ["a Supabase project reference", /ernffgrvdcikwwhkhiix/],
+    ["a Neo4j Aura instance", /\b[0-9a-f]{8}\.databases\.neo4j\.io\b/],
+    // Notes for the team and its tooling, not for a reader of the site.
+    ["a note for coding agents or a hackathon pitch", /For AI coding agents|[Pp]roblem [Ss]tatement|hackathon|Build Priority/],
     ["a key that looks real", /\b(?:sk-|nvapi-|ghp_|xox[bp]-)[A-Za-z0-9_-]{16,}/],
   ];
 

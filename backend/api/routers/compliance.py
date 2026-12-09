@@ -5,11 +5,14 @@ and inspection records. High-recall by design: errs toward flagging over clearin
 """
 
 
-from fastapi import APIRouter, Query
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
 
 from api.config import settings
 from api.dependencies import CurrentUserDep, Neo4jDep, SupabaseDep, site_scope
 from api.services import tenant
+from api.services.compliance import _APPLICABILITY, _EVIDENCE_MATCH
 from api.services.corpus import REAL_ASSET_CYPHER, document_rows, excluded_test_asset_count
 
 router = APIRouter()
@@ -21,49 +24,14 @@ def _severity(authority_level: int) -> str:
     return _SEVERITY.get(authority_level, "minor")
 
 
-# Gap detection — evaluated per (Regulation × applicable Asset) pair.
-#
-# A clause is *covered* for an asset when that asset has an active, non-superseded
-# edge to a Document of the evidence type the clause actually requires
-# (`reg.requires_document_type`, seeded in scripts/seed_regulations.py). Three outcomes:
-#
-#   gap                 no evidence document of the required type exists
-#   unverified_evidence the document exists but no human has verified the edge
-#   covered             verified evidence exists — not returned as a finding
-#
-# This replaces an earlier check that asked only "does this asset have any verified
-# procedure at all", which ignored the clause entirely and — because nothing but manual
-# quarantine promotion ever writes verification_status='verified' — reported every
-# (regulation, asset) pair as a gap unconditionally.
-#
-# ponytail: `applies_to_equipment_class IS NULL` = clause applies to all equipment classes;
-# `requires_document_type IS NULL` (pre-mapping seeds) = any document type counts, which
-# keeps older graphs working instead of reporting a false gap on every clause.
-# Evidence typing is exact document_type matching. Upgrade to embedding the clause's
-# requirement_text against document chunks when clauses need finer granularity than type.
-# `CALL { WITH reg, a ... }` is the pre-2025 subquery form. The modern `CALL (reg, a) { ... }`
-# needs Neo4j 2025.01+, and the local-stores profile pins neo4j:5.20-community — this form
-# runs on both 5.20 and Aura. Switch when the 5.20 pin moves.
-_EVIDENCE_MATCH = """
-  OPTIONAL MATCH (a)-[r:KNOWLEDGE_EDGE]->(d:Document)
-  WHERE (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
-    AND r.verification_status <> 'superseded'
-    AND (reg.requires_document_type IS NULL
-         OR d.document_type IN reg.requires_document_type)
-  RETURN count(DISTINCT d) AS evidence_count,
-         count(DISTINCT CASE WHEN r.verification_status = 'verified' THEN d END) AS verified_count
-"""
-
-_APPLICABILITY = """
-WHERE (reg.applies_to_equipment_class IS NULL
-    OR a.equipment_class = reg.applies_to_equipment_class
-    OR a.equipment_class CONTAINS reg.applies_to_equipment_class
-    OR reg.applies_to_equipment_class CONTAINS a.equipment_class)
-"""
-
-_GAP_CYPHER = f"""
+# Filters (framework, severity as an authority band, status) are applied INSIDE the query, before
+# SKIP/LIMIT: filtering after the LIMIT returned `?severity=major&limit=5` as an empty page, and
+# `total` was the length of the page rather than of the result.
+_GAP_MATCH = f"""
 MATCH (reg:Concept {{type: 'Regulation'}})
 WHERE ($framework IS NULL OR reg.framework = $framework)
+  AND ($min_authority IS NULL OR coalesce(reg.authority_level, 5) >= $min_authority)
+  AND ($max_authority IS NULL OR coalesce(reg.authority_level, 5) <= $max_authority)
 MATCH (a:Asset)
 {_APPLICABILITY}
   AND {REAL_ASSET_CYPHER}
@@ -74,9 +42,15 @@ CALL {{
   WITH reg, a
   {_EVIDENCE_MATCH}
 }}
-WITH reg, a, evidence_count, verified_count
-WHERE evidence_count = 0 OR verified_count = 0
-RETURN reg.concept_id AS concept_id,
+WITH reg, a, evidence_count, verified_count,
+     CASE WHEN evidence_count = 0 THEN 'gap' ELSE 'unverified_evidence' END AS status
+WHERE (evidence_count = 0 OR verified_count = 0)
+  AND ($status IS NULL OR status = $status)
+"""
+
+_GAP_TOTAL_CYPHER = _GAP_MATCH + "RETURN status, count(*) AS n"
+
+_GAP_CYPHER = _GAP_MATCH + """RETURN reg.concept_id AS concept_id,
        reg.framework AS framework,
        reg.clause_id AS clause_id,
        reg.requirement_text AS requirement_text,
@@ -89,10 +63,15 @@ RETURN reg.concept_id AS concept_id,
        a.site_id AS site_id,
        evidence_count,
        verified_count,
-       CASE WHEN evidence_count = 0 THEN 'gap' ELSE 'unverified_evidence' END AS status
-ORDER BY authority_level ASC, asset_id ASC
+       status
+ORDER BY authority_level ASC, asset_id ASC, clause_id ASC
+SKIP $offset
 LIMIT $limit
 """
+
+# Severity is derived from the clause's authority level (`_severity`); as a query band it is
+# (min, max) authority. Minor is everything from 3 down, including a missing level.
+_SEVERITY_BAND = {"critical": (1, 1), "major": (2, 2), "minor": (3, None)}
 
 # Deliberately unbounded: this is an aggregate: a LIMIT would cap the groups returned,
 # not the work done, and would silently undercount a compliance posture — worse than a
@@ -139,19 +118,28 @@ WHERE (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
   AND r.verification_status <> 'superseded'
   AND (reg.requires_document_type IS NULL
        OR d.document_type IN reg.requires_document_type)
-WITH reg, collect(DISTINCT CASE WHEN d IS NOT NULL THEN {{
-    document_id: d.document_id,
-    document_type: d.document_type,
-    asset_id: a.asset_id,
-    confidence: r.confidence,
-    verification_status: r.verification_status
-}} END) AS raw_evidence
+WITH reg, a,
+     collect(DISTINCT CASE WHEN d IS NOT NULL THEN {{
+         document_id: d.document_id,
+         document_type: d.document_type,
+         asset_id: a.asset_id,
+         confidence: r.confidence,
+         verification_status: r.verification_status
+     }} END) AS asset_evidence,
+     count(DISTINCT CASE WHEN r.verification_status = 'verified' THEN d END) AS asset_verified
+// Coverage per applicable asset: one document anywhere used to make the whole clause look covered.
+WITH reg,
+     count(DISTINCT a) AS applicable_assets,
+     count(DISTINCT CASE WHEN size(asset_evidence) > 0 THEN a END) AS assets_with_evidence,
+     count(DISTINCT CASE WHEN asset_verified > 0 THEN a END) AS assets_verified,
+     reduce(acc = [], ev IN collect(asset_evidence) | acc + ev) AS raw_evidence
 RETURN reg.clause_id AS clause_id,
        reg.requirement_text AS requirement_text,
        reg.applies_to_equipment_class AS applies_to,
        reg.requires_document_type AS requires_document_type,
        reg.authority_level AS authority_level,
-       [e IN raw_evidence WHERE e IS NOT NULL] AS evidence
+       [e IN raw_evidence WHERE e IS NOT NULL] AS evidence,
+       applicable_assets, assets_with_evidence, assets_verified
 ORDER BY reg.clause_id ASC
 """
 
@@ -182,6 +170,19 @@ def _dedupe_evidence(evidence: list[dict]) -> list[dict]:
     return list(merged.values())
 
 
+async def _require_known_framework(session, framework: str | None) -> None:
+    """A framework no regulation carries is a 422, not an empty 200: a mistyped deep link read as
+    "no gaps" (or "No audit packs generated" with an ingest call to action)."""
+    if framework is None:
+        return
+    result = await session.run(
+        "MATCH (c:Concept {type: 'Regulation', framework: $framework}) RETURN count(c) AS n", framework=framework
+    )
+    record = await result.single()
+    if not record or not record["n"]:
+        raise HTTPException(status_code=422, detail=f"Unknown framework '{framework}'.")
+
+
 @router.get("/gaps", summary="List detected compliance gaps")
 async def list_compliance_gaps(
     current_user: CurrentUserDep,
@@ -189,10 +190,10 @@ async def list_compliance_gaps(
     framework: str | None = Query(None, description="Regulatory framework: OISD_117, ISO_45001, etc."),
     asset_id: str | None = Query(None),
     site_id: str | None = Query(None),
-    severity: str | None = Query(None, description="critical, major, minor"),
-    status: str | None = Query(None, description="gap (no evidence) or unverified_evidence"),
-    limit: int = Query(100, le=500),
-    offset: int = Query(0),
+    severity: Literal["critical", "major", "minor"] | None = Query(None),
+    status: Literal["gap", "unverified_evidence"] | None = Query(None, description="gap (no evidence) or unverified_evidence"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
 ) -> dict:
     """
     Detects findings per (clause × applicable asset): `gap` when no document of the
@@ -204,30 +205,26 @@ async def list_compliance_gaps(
     Never auto-clears safety-critical.
     """
     scope = site_scope(current_user, site_id)
+    min_auth, max_auth = _SEVERITY_BAND[severity] if severity else (None, None)
+    params = {
+        "framework": framework, "asset_id": asset_id, "site_id": scope, "status": status,
+        "min_authority": min_auth, "max_authority": max_auth, "hide_demo": tenant.hides_demo(current_user),
+    }
     async with driver.session(database=settings.NEO4J_DATABASE) as session:
-        result = await session.run(
-            _GAP_CYPHER,
-            framework=framework,
-            asset_id=asset_id,
-            site_id=scope,
-            limit=limit,
-            hide_demo=tenant.hides_demo(current_user),
-        )
+        await _require_known_framework(session, framework)
+        result = await session.run(_GAP_CYPHER, offset=offset, limit=limit, **params)
         rows = [dict(r) async for r in result]
+        totals = {r["status"]: r["n"] async for r in await session.run(_GAP_TOTAL_CYPHER, **params)}
         excluded = await excluded_test_asset_count(session, scope, tenant.hides_demo(current_user))
 
-    items = [
-        {**r, "severity": _severity(r["authority_level"])}
-        for r in rows
-        if (severity is None or _severity(r["authority_level"]) == severity)
-        and (status is None or r["status"] == status)
-    ]
+    items = [{**r, "severity": _severity(r["authority_level"])} for r in rows]
 
     return {
         "items": items,
-        "total": len(items),
-        "gap_total": sum(1 for i in items if i["status"] == "gap"),
-        "unverified_total": sum(1 for i in items if i["status"] == "unverified_evidence"),
+        # Totals over the whole filtered result, not the page.
+        "total": sum(totals.values()),
+        "gap_total": totals.get("gap", 0),
+        "unverified_total": totals.get("unverified_evidence", 0),
         "limit": limit,
         "offset": offset,
         "framework": framework,
@@ -289,6 +286,19 @@ async def compliance_dashboard(
     }
 
 
+def clearance_block_reason(applicable: int, with_evidence: int, verified: int, low_confidence: bool) -> str | None:
+    """Why a clause still needs human review, or None when it is ready for sign-off."""
+    if applicable == 0:
+        return "No asset in scope for this clause."
+    if with_evidence < applicable:
+        return f"{applicable - with_evidence} of {applicable} applicable assets have no evidence."
+    if verified < applicable:
+        return f"{applicable - verified} of {applicable} applicable assets have no verified evidence."
+    if low_confidence:
+        return "All evidence is below confidence 0.7."
+    return None
+
+
 @router.get("/audit-pack", summary="Generate audit evidence package")
 async def generate_audit_pack(
     current_user: CurrentUserDep,
@@ -299,11 +309,13 @@ async def generate_audit_pack(
 ) -> dict:
     """
     Assembles evidence package per regulatory clause.
-    Clauses with all evidence below confidence 0.7 require human review before clearance.
-    Human sign-off is mandatory — this is audit-preparation acceleration, not automated compliance.
+    A clause is ready for sign-off only when every applicable asset has verified evidence of the
+    required type and not all of it is below confidence 0.7; anything else requires human review.
+    Human sign-off is mandatory: this is audit-preparation acceleration, not automated compliance.
     """
     site_id = site_scope(current_user, None)  # evidence from assets on other sites is not shown
     async with driver.session(database=settings.NEO4J_DATABASE) as session:
+        await _require_known_framework(session, framework)
         result = await session.run(
             _AUDIT_CYPHER, framework=framework, clauses=clauses, site_id=site_id,
             hide_demo=tenant.hides_demo(current_user),
@@ -330,7 +342,12 @@ async def generate_audit_pack(
     for r in rows:
         evidence = r.get("evidence") or []
         verified = [e for e in evidence if e.get("verification_status") == "verified"]
-        low_confidence = all(e.get("confidence", 0) < 0.7 for e in evidence) if evidence else True
+        low_confidence = all((e.get("confidence") or 0) < 0.7 for e in evidence) if evidence else True
+        applicable = r.get("applicable_assets") or 0
+        assets_verified = r.get("assets_verified") or 0
+        # The old check read confidence alone, so 0 of 85 verified documents, and 44 applicable assets
+        # with no evidence at all, still showed "Ready for sign-off".
+        reason = clearance_block_reason(applicable, r.get("assets_with_evidence") or 0, assets_verified, low_confidence)
 
         clause_entry = {
             "clause_id": r["clause_id"],
@@ -340,10 +357,14 @@ async def generate_audit_pack(
             "severity": _severity(r["authority_level"]),
             "evidence": evidence,
             "verified_evidence_count": len(verified),
-            "clearance_blocked": low_confidence,
+            "applicable_assets": applicable,
+            "assets_with_evidence": r.get("assets_with_evidence") or 0,
+            "assets_verified": assets_verified,
+            "clearance_blocked": reason is not None,
+            "blocked_reason": reason,
         }
         assembled.append(clause_entry)
-        if low_confidence:
+        if reason is not None:
             human_review_required.append(r["clause_id"])
 
     total_docs = sum(len(c["evidence"]) for c in assembled)

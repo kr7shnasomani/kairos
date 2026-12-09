@@ -1,11 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { AssetSummary } from "@/lib/types";
 import { label } from "@/lib/labels";
 import { criticalityMeta } from "@/lib/utils";
-import { DataTable, EmptyState, type TableColumn } from "@/components/ui";
+import { DataTable, EmptyState, StatusBadge, Truncate, type TableColumn } from "@/components/ui";
 
 import { Icon } from "@/components/icon";
 type CriticalityFilter = "all" | "safety" | "critical" | "non-critical";
@@ -23,53 +24,84 @@ function matchesCriticality(value: string, filter: CriticalityFilter) {
 const CRIT_RANK: Record<string, number> = { safety_critical: 0, high: 0, critical: 1, medium: 1, non_critical: 2, low: 2 };
 
 const COLUMNS: TableColumn<AssetRow>[] = [
-  { key: "asset_id", label: "Asset", sortable: true, className: "w-[12%]", render: (r) => <span className="tabular whitespace-nowrap font-semibold text-link">{r.asset_id}</span> },
-  { key: "name", label: "Name", sortable: true, className: "w-[30%]", render: (r) => <span className="block truncate font-medium text-ink">{r.name}</span> },
-  { key: "equipment_class", label: "Equipment class", sortable: true, className: "w-[20%]", render: (r) => <span className="block truncate text-caption text-muted">{label(r.equipment_class)}</span> },
+  // A real link: rows opened only on a mouse click, so no asset could be reached by keyboard, and
+  // middle-click or "open in new tab" did nothing. A fixed width keeps DEMO-TT-6104 whole.
   {
-    key: "criticality", label: "Criticality", className: "w-[14%]", sortValue: (r) => CRIT_RANK[r.criticality] ?? 9,
+    key: "asset_id", label: "Asset", sortable: true, className: "w-[9.5rem]",
+    render: (r) => (
+      <Link
+        href={`/assets/${encodeURIComponent(r.asset_id)}`}
+        onClick={(e) => e.stopPropagation()}
+        title={r.asset_id}
+        className="tabular block truncate leading-[22px] font-semibold text-link hover:underline"
+      >
+        {r.asset_id}
+      </Link>
+    ),
+  },
+  // Name takes whatever width is left; every other column is a fixed rem width. Percentages plus a
+  // fixed Asset column added up to more than the table, so headers clipped at 1024 px.
+  // Every cell is one 22 px line, so text in three sizes still shares a baseline.
+  { key: "name", label: "Name", sortable: true, render: (r) => <Truncate text={r.name} className="font-medium leading-[22px] text-ink" /> },
+  { key: "equipment_class", label: "Equipment class", sortable: true, className: "w-[11rem]", render: (r) => <Truncate text={label(r.equipment_class)} className="text-caption leading-[22px] text-muted" /> },
+  {
+    key: "criticality", label: "Criticality", className: "w-[9rem]", sortValue: (r) => CRIT_RANK[r.criticality] ?? 9,
     render: (r) => {
       const meta = criticalityMeta(r.criticality);
-      return (
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-label font-semibold" style={{ color: meta.color }}>
-          <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
-          {meta.label}
-        </span>
-      );
+      return <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>;
     },
   },
   // Issue counts from `GET /assets/` (D6). Zero stays muted so the rows that need attention stand
   // out; a gap is a compliance finding, so it takes the danger tone rather than the accent.
   {
-    key: "open_work_orders_count", label: "Open WOs", align: "right", sortable: true, className: "w-[10%]",
+    key: "open_work_orders_count", label: "Open WOs", align: "right", sortable: true, className: "w-[7rem]",
     // Unknown (a failed lookup) sorts below every real count, including 0.
     sortValue: (r) => r.open_work_orders_count ?? -1,
-    render: (r) => <span className={`tabular ${r.open_work_orders_count ? "font-semibold text-ink" : "text-muted"}`}>{r.open_work_orders_count ?? "—"}</span>,
+    render: (r) => <span className={`tabular leading-[22px] ${r.open_work_orders_count ? "font-semibold text-ink" : "text-muted"}`}>{r.open_work_orders_count ?? "—"}</span>,
   },
   {
-    key: "compliance_gap_count", label: "Compliance gaps", align: "right", sortable: true, className: "w-[14%]",
+    key: "compliance_gap_count", label: "Compliance gaps", align: "right", sortable: true, className: "w-[10.5rem]",
     sortValue: (r) => r.compliance_gap_count ?? -1,
-    render: (r) => <span className={`tabular ${r.compliance_gap_count ? "font-semibold text-danger" : "text-muted"}`}>{r.compliance_gap_count ?? "—"}</span>,
+    render: (r) => <span className={`tabular leading-[22px] ${r.compliance_gap_count ? "font-semibold text-danger" : "text-muted"}`}>{r.compliance_gap_count ?? "—"}</span>,
   },
 ];
 
+/** NFKC so a full-width ｐ－１１０１ matches P-1101. */
+const fold = (v: string) => v.normalize("NFKC").toLowerCase();
+
 export function AssetRegistry({ assets }: { assets: AssetSummary[] }) {
   const router = useRouter();
-  const [query, setQuery] = useState("");
-  const [equipmentClass, setEquipmentClass] = useState("all");
-  const [criticality, setCriticality] = useState<CriticalityFilter>("all");
+  const pathname = usePathname();
+  const params = useSearchParams();
+  // Search and filters live in the URL, so Back from an asset returns to the same filtered list.
+  const [query, setQueryState] = useState(params.get("q") ?? "");
+  const equipmentClass = params.get("class") ?? "all";
+  const criticality = (params.get("crit") ?? "all") as CriticalityFilter;
+
+  function setParam(key: string, value: string, fallback = "all") {
+    const next = new URLSearchParams(params.toString());
+    if (!value || value === fallback) next.delete(key);
+    else next.set(key, value);
+    const qs = next.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }
+  const setQuery = (v: string) => {
+    setQueryState(v);
+    setParam("q", v, "");
+  };
 
   const equipmentClasses = useMemo(
     () => [...new Set(assets.map((asset) => asset.equipment_class).filter(Boolean))].sort(),
     [assets],
   );
   const rows = useMemo<AssetRow[]>(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = fold(query.trim());
     return assets.filter((asset) => {
-      const searchable = [asset.asset_id, asset.tag_number, asset.name, asset.equipment_class, asset.site_id]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
+      // The labels users see ("Pressure vessel", "Safety-critical"), not only the stored codes.
+      const searchable = fold([
+        asset.asset_id, asset.tag_number, asset.name, asset.equipment_class, label(asset.equipment_class),
+        criticalityMeta(asset.criticality).label, asset.site_id,
+      ].filter(Boolean).join(" "));
       return (!needle || searchable.includes(needle))
         && (equipmentClass === "all" || asset.equipment_class === equipmentClass)
         && matchesCriticality(asset.criticality, criticality);
@@ -77,11 +109,16 @@ export function AssetRegistry({ assets }: { assets: AssetSummary[] }) {
   }, [assets, criticality, equipmentClass, query]);
 
   const hasFilters = Boolean(query || equipmentClass !== "all" || criticality !== "all");
+  function clearFilters() {
+    setQueryState("");
+    router.replace(pathname, { scroll: false });
+  }
 
   return (
     <section data-testid="asset-registry" className="mt-4">
       <div data-testid="asset-filter-toolbar" className="mb-3 flex flex-wrap items-center gap-2">
-        <label className="relative block min-w-0 flex-1 sm:max-w-[280px]">
+        {/* Its own row on a phone: beside the two selects it shrank to "Search as". */}
+        <label className="relative block min-w-0 flex-1 basis-full sm:max-w-[280px] sm:basis-60">
           <span className="sr-only">Search assets</span>
           <Icon name="magnifying-glass" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
           <input
@@ -89,19 +126,19 @@ export function AssetRegistry({ assets }: { assets: AssetSummary[] }) {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search asset, tag, class, or site…"
-            className="h-9 w-full rounded-lg border border-line bg-page pl-9 pr-3 text-body outline-none transition-colors placeholder:text-muted focus:border-accent"
+            className="h-11 w-full rounded-lg border border-line bg-surface pl-9 pr-3 text-body outline-none transition-colors placeholder:text-muted focus:border-accent md:h-9"
           />
         </label>
-        <label>
+        <label className="basis-full sm:basis-auto">
           <span className="sr-only">Equipment class</span>
-          <select value={equipmentClass} onChange={(event) => setEquipmentClass(event.target.value)} className="h-9 rounded-lg border border-line bg-page px-3 text-body text-ink outline-none focus:border-accent">
+          <select value={equipmentClass} onChange={(event) => setParam("class", event.target.value)} className="h-11 w-full rounded-lg border border-line bg-surface px-3 text-body text-ink outline-none focus:border-accent sm:w-auto md:h-9">
             <option value="all">All equipment classes</option>
             {equipmentClasses.map((value) => <option key={value} value={value}>{label(value)}</option>)}
           </select>
         </label>
-        <label>
+        <label className="basis-full sm:basis-auto">
           <span className="sr-only">Criticality</span>
-          <select value={criticality} onChange={(event) => setCriticality(event.target.value as CriticalityFilter)} className="h-9 rounded-lg border border-line bg-page px-3 text-body text-ink outline-none focus:border-accent">
+          <select value={criticality} onChange={(event) => setParam("crit", event.target.value)} className="h-11 w-full rounded-lg border border-line bg-surface px-3 text-body text-ink outline-none focus:border-accent sm:w-auto md:h-9">
             <option value="all">All criticality</option>
             <option value="safety">Safety-critical</option>
             <option value="critical">Critical</option>
@@ -109,21 +146,24 @@ export function AssetRegistry({ assets }: { assets: AssetSummary[] }) {
           </select>
         </label>
         {hasFilters && (
-          <button type="button" onClick={() => { setQuery(""); setEquipmentClass("all"); setCriticality("all"); }} className="h-9 rounded-lg px-3 text-caption font-medium text-muted transition-colors hover:bg-surface-2 hover:text-ink">
+          <button type="button" onClick={clearFilters} className="h-11 rounded-lg md:h-9 px-3 text-caption font-medium text-muted transition-colors hover:bg-surface-2 hover:text-ink">
             Clear
           </button>
         )}
-        <p className="tabular ml-auto whitespace-nowrap text-caption font-medium text-muted">{rows.length} of {assets.length} assets</p>
+        <p aria-live="polite" className="tabular ml-auto whitespace-nowrap text-caption font-medium text-muted">{rows.length} of {assets.length} assets</p>
       </div>
 
+      {/* No remount key: it threw the sort away on every keystroke. DataTable clamps its page. */}
       <DataTable<AssetRow>
-        key={`${query}:${equipmentClass}:${criticality}`}
         columns={COLUMNS}
         rows={rows}
         keyFn={(r) => r.asset_id}
         pageSize={25}
-        onRowClick={(r) => router.push(`/assets/${r.asset_id}`)}
-        emptyState={<EmptyState message={hasFilters ? "No assets match these filters." : "No assets bootstrapped"} />}
+        onRowClick={(r) => router.push(`/assets/${encodeURIComponent(r.asset_id)}`)}
+        minWidth={920}
+        emptyState={hasFilters
+          ? <EmptyState message="No assets match these filters." action={{ label: "Clear filters", onClick: clearFilters }} />
+          : <EmptyState message="No assets registered yet" />}
       />
     </section>
   );

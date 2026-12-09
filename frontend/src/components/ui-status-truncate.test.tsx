@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { statusTone, Truncate } from "./ui";
+import { StatusBadge, statusTone, Truncate } from "./ui";
+import { PageSkeleton } from "./skeleton";
 
 describe("statusTone — colour tracks severity (DESIGN.md 2.3)", () => {
   it("maps faults and overdue to danger", () => {
@@ -58,5 +59,26 @@ describe("Truncate", () => {
   it("renders an em dash for absent text", () => {
     const { container } = render(<Truncate text={null} />);
     expect(container.textContent).toBe("—");
+  });
+});
+
+// A dot on every label made the dots mean nothing: categories are a tinted label, live state opts in.
+describe("StatusBadge dot", () => {
+  it("draws no dot on a category label by default", () => {
+    const { container } = render(<StatusBadge tone="caution">Critical</StatusBadge>);
+    expect(container.querySelector(".rounded-full")).toBeNull();
+  });
+
+  it("draws the dot for live state when asked", () => {
+    const { container } = render(<StatusBadge tone="verified" dot>Healthy</StatusBadge>);
+    expect(container.querySelector(".rounded-full")).not.toBeNull();
+  });
+});
+
+describe("PageSkeleton", () => {
+  it("uses the page's own 1400 px frame, not a narrow centred column", () => {
+    render(<PageSkeleton />);
+    expect(screen.getByLabelText("Loading")).toHaveClass("max-w-[1400px]");
+    expect(screen.getByLabelText("Loading")).not.toHaveClass("max-w-3xl");
   });
 });

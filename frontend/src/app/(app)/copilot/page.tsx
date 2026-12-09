@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SUGGESTIONS, metaAnswer, type CopilotAnswer } from "@/lib/copilot";
 import { synthesize } from "@/lib/api";
 import { Answer, AnswerError, Thinking, SYNTHESIS_ENABLED } from "./_components/answer-card";
@@ -8,7 +8,7 @@ import { Composer } from "./_components/composer";
 import { cn, parseLocalDate } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
-import { Button } from "@/components/ui";
+import { Button, KeepTags } from "@/components/ui";
 interface Turn {
   id: number;
   query: string;
@@ -24,23 +24,39 @@ interface Turn {
 }
 
 function InfoPopover({ turnCount, asOf, onClose }: { turnCount: number; asOf: string; onClose: () => void }) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // A dialog: Escape closes it, focus moves in, and the opener gets focus back on close.
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      opener?.focus();
+    };
+  }, [onClose]);
   return (
     <div className="fixed inset-0 z-50" onClick={onClose}>
       <div
+        role="dialog"
+        aria-labelledby="copilot-info-title"
         className="absolute right-4 top-[60px] w-72 rounded-2xl border border-line bg-surface p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
-          <p className="text-micro font-bold uppercase tracking-[0.1em] text-accent">Governed answers</p>
+          <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Governed answers</p>
           <button
+            ref={closeRef}
             onClick={onClose}
             aria-label="Close info"
-            className="grid size-7 place-items-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-ink"
+            // Negative margins keep the 44 px target without pushing the header 20 px down.
+            className="-mr-3 -mt-3 grid size-11 place-items-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-ink"
           >
             <Icon name="x" size={14} />
           </button>
         </div>
-        <h3 className="mt-1.5 text-title font-semibold">Evidence before prose</h3>
+        <h3 id="copilot-info-title" className="mt-1.5 text-title font-semibold">Evidence before prose</h3>
         <p className="mt-2 text-caption leading-relaxed text-muted">
           Kairos cites governed sources, exposes uncertainty, and refuses safety-critical answers when confidence is insufficient.
         </p>
@@ -53,8 +69,8 @@ function InfoPopover({ turnCount, asOf, onClose }: { turnCount: number; asOf: st
           </div>
           <div>
             <p className="text-micro font-semibold uppercase tracking-[0.1em] text-muted">Conversation</p>
-            <p className="mt-1 text-caption tabular text-ink">
-              {turnCount} {turnCount === 1 ? "question" : "questions"} in this session
+            <p className="mt-1 text-caption text-ink">
+              <span className="tabular">{turnCount}</span> {turnCount === 1 ? "question" : "questions"} in this session
             </p>
           </div>
         </div>
@@ -74,6 +90,7 @@ export default function CopilotPage() {
   const [input, setInput] = useState("");
   const [asOf, setAsOf] = useState("");
   const [infoOpen, setInfoOpen] = useState(false);
+  const closeInfo = useCallback(() => setInfoOpen(false), []);
   const endRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
 
@@ -82,7 +99,14 @@ export default function CopilotPage() {
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem(STORAGE_KEY);
-      const restored: Turn[] = raw ? JSON.parse(raw) : [];
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      // Only turns in the current shape: an older or hand-edited entry (answer without a sources
+      // array) crashed the page on every load for the rest of the tab session.
+      const restored: Turn[] = (Array.isArray(parsed) ? parsed : []).filter(
+        (t): t is Turn =>
+          !!t && typeof t === "object" && typeof (t as Turn).id === "number" && typeof (t as Turn).query === "string"
+          && ((t as Turn).answer === null || Array.isArray((t as Turn).answer?.sources)),
+      );
       if (restored.length > 0) {
         // A turn saved mid-flight restores stuck, and nothing re-triggers `run()` for it — two
         // shapes, both need catching. Retrieval hadn't even returned yet: `answer` is still
@@ -93,7 +117,7 @@ export default function CopilotPage() {
         // this; convert both into a normal retryable error instead of a permanently stuck spinner.
         const settled = restored.map((t) =>
           (t.answer === null || t.answer.is_synthesizing) && !t.error
-            ? { ...t, answer: null, error: "Interrupted — synthesis was still running when you left this page.", streaming: undefined }
+            ? { ...t, answer: null, error: "Interrupted: the answer was still being written when you left this page.", streaming: undefined }
             : t
         );
         // eslint-disable-next-line react-hooks/set-state-in-effect -- reading external sessionStorage state on mount is what effects are for
@@ -118,10 +142,19 @@ export default function CopilotPage() {
     }
   }, [turns, hydrated]);
 
+  // One controller per running question, so New chat and leaving the page cancel the paid call
+  // instead of letting it finish for nobody.
+  const controllers = useRef(new Map<number, AbortController>());
+  useEffect(() => {
+    const running = controllers.current;
+    return () => running.forEach((c) => c.abort());
+  }, []);
+
   function newChat() {
-    // nextId is deliberately NOT reset: requests from the old conversation are still running, and
-    // reusing id 0 would let a late answer land under (and be saved against) the new first question.
-    // With ids never reused, their callbacks match no turn and are dropped.
+    // nextId is deliberately NOT reset: reusing id 0 would let a late answer land under (and be
+    // saved against) the new first question. With ids never reused, late callbacks are dropped.
+    controllers.current.forEach((c) => c.abort());
+    controllers.current.clear();
     setTurns([]);
   }
 
@@ -142,6 +175,8 @@ export default function CopilotPage() {
       return;
     }
 
+    const controller = new AbortController();
+    controllers.current.set(id, controller);
     synthesize(
       q,
       at,
@@ -158,21 +193,33 @@ export default function CopilotPage() {
       (accumulated) => {
         setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, streaming: accumulated } : turn)));
       },
+      controller.signal,
     )
       .then((answer) => {
         setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, answer } : turn)));
       })
+      .finally(() => controllers.current.delete(id))
       .catch((e: unknown) => {
-        const message = e instanceof Error ? e.message : "Live data is unavailable.";
+        if (controller.signal.aborted) return; // cancelled on purpose: nothing to report
+        // A timeout is a DOMException named TimeoutError whose own text is "signal timed out".
+        const message =
+          e instanceof DOMException && e.name === "TimeoutError"
+            ? "No answer within 90 seconds. Try again."
+            : e instanceof Error ? e.message : "Live data is unavailable.";
         setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, error: message } : turn)));
       });
   }
 
+  // A question is still being answered: Send waits, so two paid calls never run at once.
+  const inFlight = turns.some((t) => !t.error && (t.answer === null || t.answer.is_synthesizing));
+
   function ask(query: string) {
     const q = query.trim();
-    if (!q) return;
+    if (!q || inFlight) return;
     const id = nextId.current++;
-    const at = asOf || undefined;
+    // A date after today is not a point in history; ask about now instead of sending it.
+    const today = new Date().toISOString().slice(0, 10);
+    const at = asOf && asOf <= today ? asOf : undefined;
     setInput("");
     setTurns((t) => [...t, { id, query: q, asOf: at, answer: null }]);
     run(id, q, at);
@@ -181,38 +228,40 @@ export default function CopilotPage() {
   const empty = turns.length === 0;
 
   return (
-    <div data-testid="copilot-workspace" className="relative flex flex-col h-[calc(100dvh-56px)] md:h-[calc(100dvh-64px)] lg:h-dvh w-full">
-      {/* New chat — only meaningful once there is a conversation to leave behind */}
-      {!empty && (
-        <Button
-          type="button"
-          onClick={newChat}
-          aria-label="Start a new chat"
-          className="absolute right-14 top-4 z-40 h-8 gap-1.5 px-3 text-caption font-medium text-muted"
-        >
-          <Icon name="plus" size={14} />
-          New chat
-        </Button>
-      )}
-
-      {/* ⓘ absolute top-right inside the workspace */}
-      <button
-        id="copilot-info-btn"
-        onClick={() => setInfoOpen((v) => !v)}
-        aria-label="About governed answers"
-        aria-expanded={infoOpen}
-        className={cn(
-          "absolute right-4 top-4 z-40 grid size-8 place-items-center border text-muted transition-colors",
-          infoOpen
-            ? "border-accent bg-accent-soft text-accent"
-            : "border-transparent hover:border-line hover:text-ink hover:bg-surface-2"
+    <div data-testid="copilot-workspace" className="relative flex flex-col h-[calc(100dvh-64px)] lg:h-dvh w-full">
+      {/* Its own row above the conversation, not floating over it: absolutely positioned, these
+          two buttons covered the question and answer text whenever the conversation scrolled. */}
+      <div className="flex shrink-0 justify-end gap-2 px-4 pt-3 sm:px-6">
+        {/* New chat: only meaningful once there is a conversation to leave behind */}
+        {!empty && (
+          <Button
+            type="button"
+            onClick={newChat}
+            aria-label="Start a new chat"
+            className="h-11 gap-1.5 px-3 text-caption font-medium text-muted"
+          >
+            <Icon name="plus" size={14} />
+            New chat
+          </Button>
         )}
-      >
-        <Icon name="info" size={18} />
-      </button>
+        <button
+          id="copilot-info-btn"
+          onClick={() => setInfoOpen((v) => !v)}
+          aria-label="About governed answers"
+          aria-expanded={infoOpen}
+          className={cn(
+            "grid size-11 place-items-center border text-muted transition-colors",
+            infoOpen
+              ? "border-accent bg-accent-soft text-accent-on-soft"
+              : "border-transparent hover:border-line hover:text-ink hover:bg-surface-2"
+          )}
+        >
+          <Icon name="info" size={18} />
+        </button>
+      </div>
 
       {infoOpen && (
-        <InfoPopover turnCount={turns.length} asOf={asOf} onClose={() => setInfoOpen(false)} />
+        <InfoPopover turnCount={turns.length} asOf={asOf} onClose={closeInfo} />
       )}
 
       {/* Conversation scrollable area */}
@@ -221,12 +270,9 @@ export default function CopilotPage() {
             // The landing's hero voice: display headline with an accent second line,
             // then the suggested questions as a numbered cell mesh.
             <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-10 sm:px-6">
-              <h1 className="display text-display text-balance text-ink sm:text-hero">
-                Ask the knowledge base.
-                <span className="block text-accent">It cites, or it refuses.</span>
-              </h1>
+              <h1 className="display text-display text-balance text-ink sm:text-hero">Copilot</h1>
               <p className="mt-4 max-w-xl text-subtitle leading-relaxed text-muted text-pretty">
-                Every answer is assembled from governed source documents with citations and confidence scores. On safety-critical parameters, it refuses rather than guess.
+                Ask the knowledge base: every answer is built from governed source documents and shows its citations and confidence. On safety-critical parameters it refuses rather than guess.
               </p>
               {!SYNTHESIS_ENABLED && (
                 <div className="mt-4 inline-flex items-center gap-1.5 self-start border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_8%,transparent)] px-3 py-1.5 text-caption text-caution">
@@ -242,14 +288,17 @@ export default function CopilotPage() {
                     className="lp-cell group flex items-start gap-3 bg-surface p-4 text-left text-body text-ink"
                   >
                     <span className="tabular pt-0.5 text-label text-accent" aria-hidden="true">{String(i + 1).padStart(2, "0")}</span>
-                    <span className="flex-1">{s}</span>
+                    {/* Asset tags never break at their hyphen ("P-" / "1101A?"). */}
+                    <span className="flex-1">
+                      <KeepTags text={s} />
+                    </span>
                     <span className="text-muted transition-transform duration-150 ease-out group-hover:translate-x-0.5 group-hover:text-accent" aria-hidden="true">›</span>
                   </button>
                 ))}
               </div>
             </div>
           ) : (
-            <div className="mx-auto w-full max-w-3xl flex-1 space-y-8 px-4 pt-16 pb-8 sm:px-6">
+            <div className="mx-auto w-full max-w-3xl flex-1 space-y-8 px-4 pt-4 pb-8 sm:px-6">
               {turns.map((t) => (
                 <div key={t.id} className="flex flex-col gap-4">
                   {/* User bubble — right aligned */}
@@ -268,14 +317,15 @@ export default function CopilotPage() {
 
                   {/* Kairos avatar + answer */}
                   <div className="flex items-start gap-3">
-                    <div className="mt-1 grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft">
+                    {/* mt-2.5: centred on the first line of the reply (card p-4, or Thinking's py-3.5). */}
+                    <div className="mt-2.5 grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft">
                       <Icon name="chat-centered-text" className="size-4 text-accent" />
                     </div>
                     <div className="min-w-0 flex-1">
                       {t.error ? (
                         <AnswerError message={t.error} onRetry={() => run(t.id, t.query, t.asOf)} />
                       ) : t.answer ? (
-                        <Answer data={t.answer} query={t.query} streaming={t.streaming} />
+                        <Answer data={t.answer} query={t.query} streaming={t.streaming} onRetry={() => run(t.id, t.query, t.asOf)} />
                       ) : (
                         <Thinking />
                       )}
@@ -289,17 +339,21 @@ export default function CopilotPage() {
         </div>
 
         {/* Composer — pinned to bottom */}
-        <div className="shrink-0 border-t border-line bg-canvas px-4 pb-4 pt-3 sm:px-6">
-          <div className="mx-auto max-w-3xl">
+        {/* Same structure as the conversation (max-w-3xl with the padding inside it), so the
+            composer's edges line up with the messages instead of sitting 24 px wider on each side. */}
+        <div className="shrink-0 border-t border-line bg-canvas pb-4 pt-3">
+          <div className="mx-auto max-w-3xl px-4 sm:px-6">
             <Composer
               value={input}
               onChange={setInput}
               onSubmit={() => ask(input)}
               asOf={asOf}
               onAsOfChange={setAsOf}
+              busy={inFlight}
             />
-            <p className="mt-2 text-center text-label text-muted">
-              Answers cite sources and refuse on safety-critical parameters.
+            <p className="mt-2 text-center text-label text-muted" aria-live="polite">
+              {/* Send is disabled while an answer is being written; say why where it can be seen. */}
+              {inFlight ? "Send waits until the current answer is finished." : "Answers cite sources and refuse on safety-critical parameters."}
             </p>
           </div>
         </div>

@@ -3,9 +3,11 @@ Pydantic models — Document (Layer 2: Immutable Vault, Layer 3: Extraction)
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, StringConstraints, computed_field
+
+from api.models.asset import ASSET_TAG_PATTERN
 
 
 class SynthesizeRequest(BaseModel):
@@ -56,9 +58,10 @@ class AnswerFeedbackRequest(BaseModel):
 
 
 class RCAPackRequest(BaseModel):
-    asset_id: str
+    # Bounded and non-empty: an empty or unknown asset used to run a full paid investigation on nothing.
+    asset_id: Annotated[str, StringConstraints(strip_whitespace=True, pattern=ASSET_TAG_PATTERN)]
     incident_date: datetime
-    failure_code: str = Field(..., max_length=200)
+    failure_code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     include_quarantine: bool = False
 
 
@@ -105,8 +108,12 @@ class VaultDocument(BaseModel):
     @computed_field
     @property
     def extraction_path(self) -> str:
-        """Whether this document's text was read off an image or parsed from digital structure."""
-        return "ocr" if self.mime_type.startswith("image/") else "native"
+        """Whether this document's text was read off an image or parsed from digital structure.
+        A PDF is read natively when it has a text layer and through OCR when it is a scan, and the
+        path taken is not stored, so it is "pdf" rather than a guess that every PDF was native."""
+        if self.mime_type.startswith("image/"):
+            return "ocr"
+        return "pdf" if self.mime_type == "application/pdf" else "native"
 
     @computed_field
     @property

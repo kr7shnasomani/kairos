@@ -5,13 +5,18 @@ import Link from "next/link";
 import { useState } from "react";
 import type { Brief } from "@/lib/types";
 import { priorityMeta, relativeTime, triggerLabel } from "@/lib/utils";
-import { ackBrief, countersignBrief, sendBriefFeedback } from "@/lib/api";
-import { PROMOTE_ROLES, useMe } from "./use-role";
-import { AuthorityBadge, Button, EvidenceLineage, PageHeader, SourceChip, StatusBadge } from "./ui";
+import { label } from "@/lib/labels";
+import { ackBrief, countersignBrief, getElicitationQuestions, sendBriefFeedback } from "@/lib/api";
+import { useFetch } from "@/lib/use-fetch";
+import { PROMOTE_ROLES, routeAllowed, useMe, visibleTo } from "./use-role";
+import { AuthorityBadge, Button, ButtonLink, EvidenceLineage, PageHeader, SourceChip, StatusBadge } from "./ui";
+import { RouteLink } from "./route-link";
 
 import { Icon } from "@/components/icon";
+import { ViewFileLink } from "./view-file-link";
 type FeedbackRating = "accurate" | "missing_context" | "incorrect";
 type AckStep = "idle" | "step1_done" | "complete";
+const RATING_LABEL: Record<FeedbackRating, string> = { accurate: "Accurate", missing_context: "Missing context", incorrect: "Incorrect" };
 
 export function BriefDetail({ brief }: { brief: Brief }) {
   const p = priorityMeta(brief.priority);
@@ -27,15 +32,18 @@ export function BriefDetail({ brief }: { brief: Brief }) {
     !!ackedBy &&
     !counterBy &&
     !!me &&
-    PROMOTE_ROLES.includes(me.role) &&
+    // Same rule as the API: reliability or admin, and the demo account on showcase permits
+    // (the API fences its write). The UI used to hide the button from demo alone.
+    visibleTo(PROMOTE_ROLES, me.role) &&
     me.user_id !== ackedBy;
-  // Only the brief's addressee (the user, or their whole site for site-wide briefs) can give the first
-  // signature — the API scopes /ack to recipients. Staff may still OPEN someone else's PTW brief to
-  // countersign it, and used to be offered a signature box whose submit 404'd as "check your connection".
-  const isRecipient =
-    !!me && (brief.recipient_user_id === me.user_id || brief.recipient_user_id === `site-${me.site_id}`);
+  // Only the brief's addressee can give the first signature, and the API decides who that is
+  // (`can_ack`, from the same recipient list that scopes /ack). Staff may still open someone else's
+  // PTW brief to countersign it.
+  const isRecipient = !!brief.can_ack;
   const isFrozen = brief.frozen || brief.delivery_frozen;
-  const quarantineCount = brief.sources.filter((s) => s.is_quarantine).length;
+  // Unverified input the brief rests on: cited quarantine sources, or the engine's own flags
+  // (a brief can draw on quarantined items without citing them as a source).
+  const quarantineCount = Math.max(brief.sources.filter((s) => s.is_quarantine).length, brief.quarantine_flags?.length ?? 0);
   const hasLowConfidence = quarantineCount > 0;
 
   const [ackStep, setAckStep] = useState<AckStep>("idle");
@@ -58,7 +66,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       // PTW is not delivered on one signature — it now waits for a second authority.
       setAckStep(isPtw ? "step1_done" : "complete");
     } catch {
-      setAckError("Acknowledgment failed to save — check your connection and try again.");
+      setAckError("Acknowledgment failed to save. Check your connection and try again.");
     } finally {
       setAckBusy(false);
     }
@@ -74,7 +82,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       await countersignBrief(brief.brief_id);
       setAckStep("complete");
     } catch {
-      setAckError("Countersignature failed to save — the brief is not yet delivered. Try again.");
+      setAckError("Countersignature failed to save, so the brief is not yet delivered. Try again.");
     } finally {
       setAckBusy(false);
     }
@@ -89,7 +97,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       setFeedbackSent(true);
     } catch {
       setFeedback(null);
-      setFeedbackError("Feedback failed to send — try again.");
+      setFeedbackError("Feedback failed to send. Try again.");
     } finally {
       setFeedbackBusy(false);
     }
@@ -102,9 +110,18 @@ export function BriefDetail({ brief }: { brief: Brief }) {
   // PTW awaiting its second signature — the state the old UI could never leave.
   const awaitingCountersign = isPtw && !!ackedBy && !counterBy && !isComplete;
 
+  // Who signed, from the record. The viewer's own identity is used only for a signature they gave
+  // in this session, before the record reloads: it used to fill every gap, so a closed permit read
+  // "acknowledged by demo@…, countersigned by demo@…" to whoever opened it.
+  const myName = me ? me.email || me.user_id : null;
+  const ackName = brief.acknowledged_by_name
+    ?? ((ackStep === "step1_done" || (ackStep === "complete" && !isPtw)) ? myName : null)
+    ?? "the recipient";
+  const counterName = brief.countersigned_by_name ?? (ackStep === "complete" && isPtw ? myName : null) ?? "the second authority";
+
   return (
     <div data-testid="brief-detail-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/briefs" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
+      <Link href="/briefs" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
         <Icon name="caret-left" size={15} />
         Briefs
       </Link>
@@ -115,20 +132,20 @@ export function BriefDetail({ brief }: { brief: Brief }) {
           {isFrozen ? (
             <StatusBadge tone="info">Frozen</StatusBadge>
           ) : (
-            <span className="inline-flex items-center gap-1.5 text-label font-bold uppercase tracking-[0.1em]" style={{ color: p.color }}>
-              <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
-              {isPtw ? <span title="Permit to work: a second person must countersign before the job starts">Permit to work</span> : p.label}
-            </span>
+            // One permit badge (it was also the trigger label and a second badge below the title),
+            // red only while a signature is still owed.
+            <StatusBadge tone={isPtw && !counterBy ? "danger" : p.tone}>
+              {isPtw ? (
+                <span title="Permit to work: a second person must countersign before the job starts">
+                  {counterBy ? "Permit to work, signed off" : "Permit to work, two signatures required"}
+                </span>
+              ) : p.label}
+            </StatusBadge>
           )}
-          <span className="text-label text-muted">{triggerLabel(brief.trigger_event_type)}</span>
+          {!isPtw && <span className="text-label text-muted">{triggerLabel(brief.trigger_event_type)}</span>}
           <span className="tabular ml-auto text-label text-muted">{relativeTime(brief.delivered_at)}</span>
         </div>
-        <PageHeader compact className="mt-1" title={brief.headline} />
-        {isPtw && (
-          <div className="mt-2 flex flex-wrap gap-2">
-            <StatusBadge tone="danger">Permit-to-Work — dual countersignature required</StatusBadge>
-          </div>
-        )}
+        <PageHeader compact className="mt-3" title={brief.headline} />
       </div>
 
       {/* Frozen state explanation */}
@@ -146,23 +163,26 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       {hasLowConfidence && (
         <div className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_8%,transparent)] p-3">
           <p className="text-caption font-semibold text-caution">
-            Draws on unverified field input — {quarantineCount} source{quarantineCount !== 1 ? "s" : ""} not reviewed by engineering authority
+            Draws on unverified field input: {quarantineCount} item{quarantineCount !== 1 ? "s" : ""} not reviewed by engineering authority
           </p>
         </div>
       )}
 
       <div data-testid="brief-detail-layout" className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <main data-testid="brief-content" className="min-w-0">
-      <p className="text-sm leading-relaxed text-ink/90">{brief.body}</p>
+        <article data-testid="brief-content" className="min-w-0">
+      <p className="whitespace-pre-line text-body leading-relaxed text-ink">{brief.body}</p>
 
       {brief.warnings.length > 0 && (
         <div className="mt-5 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_9%,var(--surface))] p-4">
           <p className="text-label font-bold uppercase tracking-[0.1em] text-caution">Warnings</p>
           <ul className="mt-2 space-y-1.5">
-            {brief.warnings.map((w) => (
+            {/* Repeats are dropped: one parameter used to be listed three times (and broke React keys). */}
+            {/* Briefs stored before the engine wrote readable warnings carry bare keys
+                ("max_operating_pressure"); those read through label(). */}
+            {[...new Set(brief.warnings)].map((w) => (
               <li key={w} className="flex gap-2 text-body text-ink">
                 <span className="mt-2 size-1.5 shrink-0 rounded-full bg-caution" aria-hidden="true" />
-                {w}
+                {/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(w) ? label(w) : w}
               </li>
             ))}
           </ul>
@@ -172,45 +192,173 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       {brief.action_items.length > 0 && (
         <section className="mt-6">
           <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">
-            {isPtw ? "Isolation sequence / actions" : "What to do"}
+            {isPtw ? "Isolation sequence" : "What to do"}
           </h2>
-          <ul className="mt-3 space-y-2">
-            {brief.action_items.map((a) => (
-              <li key={a} className="flex items-start gap-2.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-body">
-                <Icon name="check" className="mt-0.5 size-4 shrink-0 text-accent" />
+          {/* Numbered, not ticked: a check icon read as "already done" on steps nobody had done. */}
+          <ol className="mt-3 space-y-2">
+            {brief.action_items.map((a, i) => (
+              <li key={`${i}-${a}`} className="flex items-start gap-2.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-body">
+                <span className="tabular mt-px w-5 shrink-0 text-label font-semibold text-muted" aria-hidden="true">{i + 1}.</span>
                 {a}
               </li>
             ))}
-          </ul>
+          </ol>
         </section>
       )}
 
-        </main>
+        </article>
 
         <aside data-testid="brief-context" className="min-w-0 space-y-5">
+      {/* Sign-off first: it sat below every evidence card, several screens down on a phone. */}
+      {/* PTW dual sign-off or standard ack */}
+      <>
+      {/* Not sticky: pinned, it slid over the evidence cards below it as the page scrolled. */}
+      <section data-testid="brief-acknowledgment" className="rounded-xl border border-line bg-surface p-5 shadow-sm" aria-label="Acknowledgment">
+        {isComplete ? (
+          <div className="space-y-2">
+            <div className="flex items-start gap-2 text-body font-semibold text-verified">
+              <Icon name="check" className="mt-0.5 size-4 shrink-0" />
+              <span>
+                {isPtw
+                  ? `Permit signed off: acknowledged by ${ackName}, countersigned by ${counterName}`
+                  : `Acknowledged by ${ackName}`}
+              </span>
+            </div>
+            <p className="text-caption text-muted">
+              {isPtw ? "Both identities and times are logged in the audit trail." : "The identity and time are logged in the audit trail."}
+            </p>
+          </div>
+        ) : awaitingCountersign || (isPtw && ackStep === "step1_done") ? (
+          /* Signature 2 — a second, distinct authority. Identity comes from their session. */
+          <div data-testid="brief-countersign">
+            <p className="text-body font-semibold">Step 2 of 2: countersignature</p>
+            <p className="mt-1 text-caption text-muted">
+              Acknowledged by <span className="font-medium text-ink">{ackName}</span>. A
+              second authority must confirm the isolation strategy before this permit is delivered.
+            </p>
+            {canCountersign ? (
+              <>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button variant="primary" onClick={ackStep2} disabled={ackBusy}>
+                    {ackBusy ? "Saving…" : "Countersign permit"}
+                  </Button>
+                  {/* Identity, not a raw uuid in the button label. */}
+                  <span className="text-caption text-muted">
+                    Signed as <span className="font-medium text-ink">{me!.email || me!.user_id}</span>, your session identity.
+                  </span>
+                </div>
+                {ackError && <p className="mt-2 text-caption text-danger">{ackError}</p>}
+              </>
+            ) : (
+              <p className="mt-3 rounded-lg border border-line bg-surface-2 px-3 py-2 text-caption text-muted">
+                {me && me.user_id === ackedBy
+                  ? "You acknowledged this brief. The countersignature has to come from someone else: that is the point of two signatures."
+                  : "Waiting on a reliability engineer or administrator to countersign. No one can give both signatures."}
+              </p>
+            )}
+          </div>
+        ) : (
+          /* Step 1 (or single-step for non-PTW) */
+          <div>
+            {isRecipient && (
+              <p className="text-caption text-muted">
+                {isPtw
+                  ? "Step 1 of 2: the recipient acknowledges the brief content and isolation strategy."
+                  : "Acknowledge receipt. It is signed with your account and logged with the evidence lineage."}
+              </p>
+            )}
+            {isRecipient ? (
+              <input
+                value={engineerSig}
+                onChange={(e) => setEngineerSig(e.target.value)}
+                placeholder={isPtw ? "Issuing engineer: type your name" : "Type your name to sign"}
+                className="mt-3 min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus-visible:border-accent"
+                aria-label="Engineer signature"
+              />
+            ) : (
+              // Plain text: in a card holding nothing else, a bordered note was a box inside a box.
+              <p className="text-caption text-muted">
+                {me?.role === "compliance"
+                  ? "Read-only: the compliance role reviews briefs but does not sign them."
+                  : "Waiting on the brief's recipient to acknowledge it. The first signature can only come from the person it was issued to."}
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              {isRecipient && (
+                // Primary, like the countersignature: a red signature button read as a destructive one.
+                <Button
+                  variant="primary"
+                  onClick={ackStep1}
+                  disabled={engineerSig.trim().length < 2 || ackBusy}
+                >
+                  {ackBusy ? "Saving…" : isPtw ? "Acknowledge (step 1 of 2)" : "Acknowledge"}
+                </Button>
+              )}
+
+              {/* Phase 2 feedback chips, on their own row (the 340 px aside wrapped "Missing context").
+                  Not for the compliance auditor: read-only, the API refuses it. */}
+              {me?.role !== "compliance" && (
+              <div className="flex w-full flex-wrap items-center gap-1.5">
+                <span className="w-full text-caption text-muted">Was this brief right?</span>
+                {(["accurate", "missing_context", "incorrect"] as FeedbackRating[]).map((r) => (
+                  <button
+                    key={r}
+                    onClick={() => { if (!feedbackSent && !feedbackBusy) void rate(r); }}
+                    disabled={feedbackSent || feedbackBusy}
+                    className={`min-h-11 whitespace-nowrap rounded-md border px-2.5 py-1 text-label font-medium transition-colors disabled:cursor-default sm:min-h-8 ${
+                      feedback === r
+                        ? "border-accent text-accent"
+                        : "border-line text-muted hover:text-ink"
+                    }`}
+                  >
+                    {RATING_LABEL[r]}
+                  </button>
+                ))}
+              </div>
+              )}
+            </div>
+            {ackError && <p className="mt-2 text-caption text-danger">{ackError}</p>}
+            {feedbackSent && (
+              <p className="mt-2 text-caption text-muted">
+                Thanks, feedback recorded{feedback === "incorrect" ? "; source confidence recheck queued." : "."}
+              </p>
+            )}
+            {feedbackError && <p className="mt-2 text-caption text-danger">{feedbackError}</p>}
+          </div>
+        )}
+      </section>
+      </>
+
+      {brief.work_order_id && <FromThisJob workOrderId={brief.work_order_id} />}
 
       {/* Evidence */}
       <section>
         <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Evidence</h2>
+        {/* A brief built from plant events cites no document: say so rather than an empty heading. */}
+        {brief.sources.length === 0 && <p className="mt-3 text-caption text-muted">From plant events, no source document.</p>}
         <div className="mt-3 space-y-2.5">
           {/* One document can back several sources (distinct chunks), so the id alone is not a unique key. */}
           {brief.sources.map((s, i) => (
             <article key={`${s.document_id}-${i}`} className="rounded-xl border border-line bg-surface p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-body font-semibold">{s.title}</span>
+              {/* Title on its own line and the badges below it, so cards line up whatever the title's length. */}
+              <p className="text-body font-semibold [overflow-wrap:anywhere]">{s.title}</p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
                 <AuthorityBadge level={s.authority_level} />
                 {s.is_quarantine && (
-                  <StatusBadge tone="caution" dot={false}>Unverified field input — not reviewed by engineering authority</StatusBadge>
+                  <StatusBadge tone="caution">Unverified field input, not reviewed by engineering</StatusBadge>
                 )}
               </div>
               <p className="mt-2 text-body leading-relaxed text-muted">{s.relevant_excerpt}</p>
-              <div className="mt-2.5 flex items-center gap-2">
-                <SourceChip quarantine={s.is_quarantine}>{s.document_id}</SourceChip>
-                {s.vault_url && (
-                  <a href={s.vault_url} target="_blank" rel="noreferrer" className="text-caption font-medium text-accent hover:underline">
-                    Open in vault →
-                  </a>
-                )}
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {/* The chip opens the document for a role that can; for others it stays a label. */}
+                <RouteLink
+                  href={`/documents/${encodeURIComponent(s.document_id)}`}
+                  className="max-w-full hover:underline"
+                  fallback={<SourceChip quarantine={s.is_quarantine}>{s.document_id}</SourceChip>}
+                >
+                  <SourceChip quarantine={s.is_quarantine}>{s.document_id}</SourceChip>
+                </RouteLink>
+                {s.vault_url && <ViewFileLink documentId={s.document_id} />}
               </div>
             </article>
           ))}
@@ -223,112 +371,36 @@ export function BriefDetail({ brief }: { brief: Brief }) {
         <EvidenceLineage sources={brief.sources} />
       </div>
 
-      {/* PTW dual sign-off or standard ack */}
-      <>
-      <section data-testid="brief-acknowledgment" className="rounded-xl border border-line bg-surface p-5 shadow-sm lg:sticky lg:top-6" aria-label="Acknowledgment">
-        {isComplete ? (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-body font-semibold text-verified">
-              <Icon name="check" className="size-4" />
-              {isPtw
-                ? `PTW signed off — acknowledged by ${brief.acknowledged_by_name ?? (engineerSig || "engineer")}, countersigned by ${brief.countersigned_by_name ?? me?.email ?? "second authority"}`
-                : `Acknowledged${engineerSig ? `, signed ${engineerSig}` : ""}`}
-            </div>
-            <p className="text-caption text-muted">Both identities and timestamps are logged in the audit trail.</p>
-          </div>
-        ) : awaitingCountersign || (isPtw && ackStep === "step1_done") ? (
-          /* Signature 2 — a second, distinct authority. Identity comes from their session. */
-          <div data-testid="brief-countersign">
-            <p className="text-body font-semibold">Step 2 of 2 — countersignature</p>
-            <p className="mt-1 text-caption text-muted">
-              Acknowledged by <span className="font-medium text-ink">{brief.acknowledged_by_name ?? (engineerSig || "the issuing engineer")}</span>. A
-              second authority must confirm the isolation strategy before this permit is delivered.
-            </p>
-            {canCountersign ? (
-              <>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <Button variant="primary" onClick={ackStep2} disabled={ackBusy}>
-                    {ackBusy ? "Saving…" : "Countersign permit"}
-                  </Button>
-                  {/* Identity, not a raw uuid in the button label. */}
-                  <span className="text-caption text-muted">
-                    Signed as <span className="font-medium text-ink">{me!.email || me!.user_id}</span> — your session identity, not a typed name.
-                  </span>
-                </div>
-                {ackError && <p className="mt-2 text-caption text-danger">{ackError}</p>}
-              </>
-            ) : (
-              <p className="mt-3 rounded-lg border border-line bg-surface-2 px-3 py-2 text-caption text-muted">
-                {me && me.user_id === ackedBy
-                  ? "You acknowledged this brief. A countersignature has to come from someone else — that is the point of dual sign-off."
-                  : "Waiting on a reliability engineer or administrator to countersign. Engineers cannot provide both signatures."}
-              </p>
-            )}
-          </div>
-        ) : (
-          /* Step 1 (or single-step for non-PTW) */
-          <div>
-            <p className="text-caption text-muted">
-              {isPtw
-                ? "Step 1 of 2 — Issuing engineer acknowledges brief content and isolation strategy."
-                : "Acknowledge receipt. Your signature is logged with the evidence lineage."}
-            </p>
-            {isRecipient ? (
-              <input
-                value={engineerSig}
-                onChange={(e) => setEngineerSig(e.target.value)}
-                placeholder={isPtw ? "Issuing engineer: type your name" : "Type your name to sign"}
-                className="mt-3 min-h-11 w-full rounded-lg border border-line bg-surface-2 px-3 text-body outline-none focus-visible:border-accent"
-                aria-label="Engineer signature"
-              />
-            ) : (
-              <p className="mt-3 rounded-lg border border-line bg-surface-2 px-3 py-2 text-caption text-muted">
-                Waiting on the brief&apos;s recipient to acknowledge it. The first signature can only come from the person it was issued to.
-              </p>
-            )}
-            <div className="mt-3 flex flex-wrap items-center gap-3">
-              {isRecipient && (
-                <Button
-                  variant={isPtw ? "danger" : "primary"}
-                  onClick={ackStep1}
-                  disabled={engineerSig.trim().length < 2 || ackBusy}
-                >
-                  {ackBusy ? "Saving…" : isPtw ? "Acknowledge (step 1 of 2)" : "Acknowledge"}
-                </Button>
-              )}
-
-              {/* Phase 2 feedback chips */}
-              <div className="ml-auto flex items-center gap-1.5">
-                <span className="text-caption text-muted">Accurate?</span>
-                {(["accurate", "missing_context", "incorrect"] as FeedbackRating[]).map((r) => (
-                  <button
-                    key={r}
-                    onClick={() => { if (!feedbackSent && !feedbackBusy) void rate(r); }}
-                    disabled={feedbackSent || feedbackBusy}
-                    className={`min-h-11 rounded-md border px-2 py-1 text-label font-medium capitalize transition-colors disabled:cursor-default ${
-                      feedback === r
-                        ? "border-accent text-accent"
-                        : "border-line text-muted hover:text-ink"
-                    }`}
-                  >
-                    {r.replace("_", " ")}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {ackError && <p className="mt-2 text-caption text-danger">{ackError}</p>}
-            {feedbackSent && (
-              <p className="mt-2 text-caption text-muted">
-                Thanks — feedback recorded{feedback === "incorrect" ? "; source confidence recheck queued." : "."}
-              </p>
-            )}
-            {feedbackError && <p className="mt-2 text-caption text-danger">{feedbackError}</p>}
-          </div>
-        )}
-      </section>
-      </>
         </aside>
       </div>
     </div>
+  );
+}
+
+/** The field worker's way into the job's micro-interview and voice note: those pages were linked only
+ *  from the event page, which is staff-only, so the person who did the job could not reach them. */
+function FromThisJob({ workOrderId }: { workOrderId: string }) {
+  const me = useMe();
+  // Gate before the fetch: the compliance auditor cannot open /field, and asking for the job's
+  // questions on its behalf was a request the API refuses.
+  if (!me || !routeAllowed("/field", me.role)) return null;
+  return <JobCapture workOrderId={workOrderId} />;
+}
+
+function JobCapture({ workOrderId }: { workOrderId: string }) {
+  const interview = useFetch(() => getElicitationQuestions(workOrderId), [workOrderId]);
+  const id = encodeURIComponent(workOrderId);
+  const open = interview.status === "live" && interview.data?.status !== "completed" && (interview.data?.questions.length ?? 0) > 0;
+  return (
+    <section data-testid="brief-job-capture" aria-labelledby="brief-job-capture" className="rounded-xl border border-line bg-surface p-5 shadow-sm">
+      <h2 id="brief-job-capture" className="text-xs font-bold uppercase tracking-[0.1em] text-muted">From this job</h2>
+      <p className="mt-2 text-caption text-muted">
+        Work order <span className="tabular break-all text-ink">{workOrderId}</span>. Record what you saw so it stays with the plant.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {open && <ButtonLink variant="primary" href={`/field/elicitation/${id}`}>Answer the job questions</ButtonLink>}
+        <ButtonLink href={`/field/voice/${id}`}>Record a voice note</ButtonLink>
+      </div>
+    </section>
   );
 }

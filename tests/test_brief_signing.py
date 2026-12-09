@@ -245,3 +245,31 @@ async def test_handover_conflicts_are_scoped_to_the_plant():
     await engine._get_open_conflicts(None, plant_site="SITE_001")
     assert calls[0] == ("like", "asset_id", "DEMO-*")
     assert calls[1] == ("or", "asset_id.is.null,asset_id.not.like.DEMO-*")
+
+
+# Red team 2026-12-01: the sign-off panel named the viewer as signer when a name was missing, and a
+# showcase row storing a person's name read as "the recipient".
+def test_readable_signer_keeps_names_and_never_prints_a_bare_uuid():
+    from api.services.identity import readable_signer
+
+    uid = "3f2b8c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"
+    assert readable_signer({uid: "Lata Deshmukh"}, uid) == "Lata Deshmukh"
+    assert readable_signer({}, uid) is None
+    assert readable_signer({}, "Prakash Menon") == "Prakash Menon"
+    assert readable_signer({}, None) is None
+
+
+def test_handover_warnings_are_readable_and_deduplicated():
+    from api.services.brief_engine import _conflict_warnings, _list_heading
+
+    rows = [
+        {"parameter": "max_operating_pressure", "asset_id": "HE-301"},
+        {"parameter": "max_operating_pressure", "asset_id": "HE-301"},
+        {"parameter": "tube_metal_temperature_limit"},
+    ]
+    assert _conflict_warnings(rows) == [
+        "Conflicting values for max operating pressure on HE-301",
+        "Conflicting values for tube metal temperature limit",
+    ]
+    assert _list_heading("Open work orders", 10, 5) == "Open work orders, 10 (showing 5):"
+    assert _list_heading("Failure history in 90 days", 1, 5, "work order") == "Failure history in 90 days, 1 work order:"

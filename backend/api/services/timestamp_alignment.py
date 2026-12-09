@@ -114,18 +114,29 @@ class TimestampAlignmentService:
             "canonical_source": canonical_src,
         }
 
-    async def check_compound_event(self, compound_event_id: str, asset_id: str | None = None) -> dict[str, Any]:
-        """
-        Run the alignment pass for one compound event.
+    async def report_compound_event(self, compound_event_id: str) -> dict[str, Any]:
+        """Drift analysis for one compound event, with the asset and event types it covers. Writes nothing.
 
-        Always reports. Opens an administrative-track conflict for human review **only** when
-        `TIMESTAMP_DRIFT_ENFORCE` is on — the default is off so this can be observed against real
-        data before it starts creating review load.
+        The report page calls this on every GET; `check_compound_event` (the ingest hook) is the only
+        place a conflict may be opened, so a page view can never add review load or touch the store.
         """
         events = await self._compound_siblings(compound_event_id)
         result = self.analyse(events, self.settings.TIMESTAMP_DRIFT_TOLERANCE_MINUTES)
         result["compound_event_id"] = compound_event_id
         result["enforced"] = bool(self.settings.TIMESTAMP_DRIFT_ENFORCE)
+        result["asset_id"] = next((e["asset_id"] for e in events if e.get("asset_id")), None)
+        result["event_types"] = sorted({e["event_type"] for e in events if e.get("event_type")})
+        return result
+
+    async def check_compound_event(self, compound_event_id: str, asset_id: str | None = None) -> dict[str, Any]:
+        """
+        Run the alignment pass for one compound event, at ingest.
+
+        Always reports. Opens an administrative-track conflict for human review **only** when
+        `TIMESTAMP_DRIFT_ENFORCE` is on — the default is off so this can be observed against real
+        data before it starts creating review load. At most one conflict per compound event.
+        """
+        result = await self.report_compound_event(compound_event_id)
 
         if not result["drift_detected"]:
             return result
@@ -144,13 +155,24 @@ class TimestampAlignmentService:
         # Administrative track: a clock discrepancy is a data-quality issue for a steward, not a
         # safety-critical parameter conflict, so it must never open an engineering MoC.
         try:
+            existing = await asyncio.to_thread(
+                lambda: self.supabase.table("knowledge_conflicts")
+                .select("conflict_id")
+                .eq("parameter", "event_timestamp")
+                .eq("source_a->>compound_event_id", compound_event_id)
+                .limit(1)
+                .execute()
+            )
+            if existing.data:
+                result["action"] = "conflict_exists"
+                return result
             await asyncio.to_thread(
                 lambda: self.supabase.table("knowledge_conflicts").insert({
                     "track": "administrative",
-                    "asset_id": asset_id or (events[0].get("asset_id") if events else None),
+                    "asset_id": asset_id or result["asset_id"],
                     "parameter": "event_timestamp",
-                    "source_a": {"source_system": result["sources"][0]},
-                    "source_b": {"source_system": result["sources"][-1]},
+                    "source_a": {"source_system": result["sources"][0], "compound_event_id": compound_event_id},
+                    "source_b": {"source_system": result["sources"][-1], "compound_event_id": compound_event_id},
                     "severity": "minor",
                 }).execute()
             )

@@ -1,22 +1,44 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, getVoiceTarget } from "@/lib/api";
 import VoicePage from "./page";
 
-vi.mock("next/navigation", () => ({ useParams: () => ({ workOrderId: "WO-118" }) }));
+const params = vi.hoisted(() => ({ workOrderId: "WO-118" }));
+vi.mock("next/navigation", () => ({ useParams: () => params }));
 vi.mock("@/components/voice-recorder", () => ({ VoiceRecorder: () => <button>Start recording</button> }));
 // getToken: the page resolves the signed-in user (useMe → getMe) to attribute the note.
-vi.mock("@/lib/api", () => ({ submitVoiceNote: vi.fn(), getToken: () => null }));
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  submitVoiceNote: vi.fn(),
+  getToken: () => null,
+  getVoiceTarget: vi.fn(),
+}));
 
 describe("VoicePage", () => {
+  beforeEach(() => {
+    params.workOrderId = "WO-118";
+    vi.mocked(getVoiceTarget).mockResolvedValue({ data: { work_order_id: "WO-118", asset_id: "EQ-101" }, source: "live" });
+  });
   afterEach(cleanup);
 
-  it("keeps work-order context visible around the capture task", () => {
+  it("keeps work-order context visible around the capture task", async () => {
     render(<VoicePage />);
 
+    expect(await screen.findByText("Start recording")).toBeInTheDocument();
     expect(screen.getByTestId("work-order-voice-workspace")).toHaveClass("max-w-[1400px]");
     expect(screen.getByTestId("work-order-voice-layout")).toHaveClass("lg:grid-cols-[minmax(0,1fr)_300px]");
-    expect(screen.getByTestId("work-order-voice-capture")).toHaveTextContent("Start recording");
     expect(screen.getByTestId("work-order-voice-context")).toHaveTextContent("WO-118");
-    expect(screen.getByTestId("work-order-voice-context")).toHaveTextContent("Quarantine");
+    expect(screen.getByTestId("work-order-voice-context")).toHaveTextContent("Asset EQ-101");
+  });
+
+  it("says an unknown work order is not found instead of offering a recorder", async () => {
+    params.workOrderId = "NOPE%20123";
+    vi.mocked(getVoiceTarget).mockRejectedValueOnce(new ApiError(404, "No work order or asset (HTTP 404)"));
+    render(<VoicePage />);
+
+    expect(await screen.findByRole("heading", { name: "No work order or asset matches “NOPE 123”." })).toBeInTheDocument();
+    expect(getVoiceTarget).toHaveBeenCalledWith("NOPE 123");
+    expect(screen.queryByText("Start recording")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 });

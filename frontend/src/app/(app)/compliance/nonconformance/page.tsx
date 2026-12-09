@@ -2,13 +2,16 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { getConflicts, getQuarantine, getEvents } from "@/lib/api";
+import { getAllEvents, getPendingConflicts, getQuarantine } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
+import { label } from "@/lib/labels";
 import { relativeTime } from "@/lib/utils";
 import { Button, ButtonLink, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
-
+import { routeAllowed, useRole } from "@/components/use-role";
 import { Icon } from "@/components/icon";
+import type { Role } from "@/lib/types";
+
 type NcSource = "conflict" | "inspection" | "dispute";
 
 interface Nc extends Record<string, unknown> {
@@ -28,60 +31,86 @@ const SOURCE_LABEL: Record<NcSource, string> = {
   dispute: "Disputed input",
 };
 
-const COLUMNS: TableColumn<Nc>[] = [
-  {
-    key: "title", label: "Issue", className: "min-w-[180px]",
-    render: (r) => (
-      <span className="block min-w-0">
-        <StatusBadge tone={r.tone}>{SOURCE_LABEL[r.source]}</StatusBadge>
-        <span className="mt-1 block truncate font-semibold text-ink">{r.title}</span>
-      </span>
-    ),
-  },
-  {
-    key: "tone", label: "Severity", sortValue: (r) => (r.tone === "danger" ? 0 : 1),
-    render: (r) => <span className={`whitespace-nowrap text-caption font-semibold ${r.tone === "danger" ? "text-danger" : "text-caution"}`}>{r.tone === "danger" ? "Urgent" : "Attention"}</span>,
-  },
-  {
-    key: "detail", label: "Finding", className: "w-[38%]",
-    render: (r) => <span className="block truncate text-caption text-muted" title={r.detail}>{r.detail}</span>,
-  },
-  {
-    key: "asset_id", label: "Asset",
-    render: (r) => r.asset_id
-      ? <Link href={`/assets/${r.asset_id}`} className="tabular whitespace-nowrap text-caption font-medium text-accent hover:underline">{r.asset_id}</Link>
-      : <span className="text-muted">—</span>,
-  },
-  {
-    key: "when", label: "Raised", sortValue: (r) => Date.parse(r.when),
-    render: (r) => <span className="tabular whitespace-nowrap text-caption text-muted" title={r.when}>{relativeTime(r.when)}</span>,
-  },
-  {
-    key: "origin", label: "Source",
-    render: (r) => <Link href={r.origin.href} className="whitespace-nowrap text-caption text-accent hover:underline">Open {r.origin.label.toLowerCase()} ↗</Link>,
-  },
-  {
-    key: "rca", label: "Actions",
-    render: () => (
-      <ButtonLink aria-label="Root-cause analysis" href="/rca" className="h-8 whitespace-nowrap px-3 text-caption">
-        Open RCA
-      </ButtonLink>
-    ),
-  },
-];
+const SOURCE_NAME: Record<NcSource, string> = { conflict: "conflicts", inspection: "inspections", dispute: "disputed inputs" };
+
+function columns(role: Role | null): TableColumn<Nc>[] {
+  return [
+    {
+      // The widest column: the issue and what was found, together. It was a truncated "Conflict on …"
+      // beside a narrow Finding column that cut off why the row was urgent.
+      key: "title", label: "Issue",
+      render: (r) => (
+        <span className="block min-w-0">
+          <StatusBadge tone={r.tone}>{SOURCE_LABEL[r.source]}</StatusBadge>
+          <span className="mt-1 block font-semibold text-ink [overflow-wrap:anywhere]">{r.title}</span>
+          <span className="mt-0.5 line-clamp-2 text-caption text-muted [overflow-wrap:anywhere]" title={r.detail}>{r.detail}</span>
+        </span>
+      ),
+    },
+    {
+      key: "tone", label: "Priority", className: "w-[100px]", sortValue: (r) => (r.tone === "danger" ? 0 : 1),
+      render: (r) => <span className={`text-caption font-semibold ${r.tone === "danger" ? "text-danger" : "text-caution"}`}>{r.tone === "danger" ? "Urgent" : "Attention"}</span>,
+    },
+    {
+      key: "asset_id", label: "Asset", className: "w-[130px]",
+      render: (r) => r.asset_id
+        ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular text-caption font-semibold text-link [overflow-wrap:anywhere] hover:underline">{r.asset_id}</Link>
+        : <span className="text-muted">None</span>,
+    },
+    {
+      key: "when", label: "Raised", className: "w-[100px]", sortValue: (r) => Date.parse(r.when),
+      render: (r) => <span className="tabular text-caption text-muted" title={r.when}>{relativeTime(r.when)}</span>,
+    },
+    {
+      // Plain text for a role that cannot open the record: the auditor's links all bounced to /compliance.
+      key: "origin", label: "Source", className: "w-[140px]",
+      render: (r) => role !== null && routeAllowed(r.origin.href, role)
+        ? <Link href={r.origin.href} className="text-caption text-link hover:underline">Open {r.origin.label.toLowerCase()} ↗</Link>
+        : <span className="text-caption text-muted">{r.origin.label}</span>,
+    },
+  ];
+}
+
+/** Opens the RCA workspace on this row's asset. */
+const RCA_COLUMN: TableColumn<Nc> = {
+  key: "rca", label: "Actions", className: "w-[120px]",
+  render: (r) => (
+    <ButtonLink
+      aria-label={r.asset_id ? `Root-cause analysis for ${r.asset_id}` : "Root-cause analysis"}
+      href={r.asset_id ? `/rca?asset_id=${encodeURIComponent(r.asset_id)}` : "/rca"}
+      className="h-8 whitespace-nowrap px-3 text-caption"
+    >
+      Open RCA
+    </ButtonLink>
+  ),
+};
 
 export default function NonConformancePage() {
+  // The auditor reads this queue but cannot open /rca (staff only): no dead "Open RCA" for it.
+  const role = useRole();
+  const canRca = role !== null && routeAllowed("/rca", role);
   const [filter, setFilter] = useState<"all" | NcSource>("all");
 
-  // Spec §5: same three fetchers, identical params, composed in one useFetch.
+  // Open conflicts only (a cap over all statuses could hide open ones behind resolved ones), every
+  // inspection event (the latest 50 events of any type missed most failed inspections), and
+  // disputed inputs. One failed source no longer blanks the others: it is named instead.
   const state = useFetch(async () => {
-    const [c, q, e] = await Promise.all([getConflicts(), getQuarantine(), getEvents({ limit: 50 })]);
+    const [c, q, e] = await Promise.allSettled([getPendingConflicts(), getQuarantine(), getAllEvents("inspection_complete")]);
+    if (c.status === "rejected" && q.status === "rejected" && e.status === "rejected") throw c.reason;
+    const failed = ([["conflict", c], ["dispute", q], ["inspection", e]] as const)
+      .filter(([, r]) => r.status === "rejected").map(([s]) => s as NcSource);
     return {
-      data: { conflicts: c.data.items ?? [], quarantine: q.data.items ?? [], events: e.data.items ?? [] },
+      data: {
+        conflicts: c.status === "fulfilled" ? c.value.data.items ?? [] : [],
+        quarantine: q.status === "fulfilled" ? q.value.data.items ?? [] : [],
+        events: e.status === "fulfilled" ? e.value.data.items ?? [] : [],
+        failed,
+      },
       source: "live" as const,
     };
   }, []);
   const loading = state.status === "loading";
+  const failedAll = state.status === "error";
   const hasData = state.status === "live";
 
   const items = useMemo<Nc[]>(() => {
@@ -90,10 +119,12 @@ export default function NonConformancePage() {
     const ncs: Nc[] = [];
     for (const cf of conflicts) {
       if (cf.status === "resolved") continue;
+      const severity = label(cf.severity).toLowerCase();
       ncs.push({
         id: cf.conflict_id, source: "conflict", asset_id: cf.asset_id,
-        title: `Conflict on ${cf.parameter}`,
-        detail: `${cf.track} track, severity ${cf.severity}`,
+        title: `Conflict on ${label(cf.parameter).toLowerCase()}`,
+        // Says why a minor conflict is Urgent: it is past its review deadline.
+        detail: `${label(cf.track)} track, ${severity} severity${cf.is_overdue ? ", overdue" : ""}`,
         tone: cf.severity === "safety_critical" || cf.is_overdue ? "danger" : "caution",
         when: cf.created_at,
         origin: { href: "/governance/conflicts", label: "Conflict" },
@@ -103,7 +134,7 @@ export default function NonConformancePage() {
       if (qi.review_status !== "disputed") continue;
       ncs.push({
         id: qi.item_id, source: "dispute", asset_id: qi.asset_id,
-        title: "Disputed field input", detail: qi.content.slice(0, 80),
+        title: "Disputed field input", detail: qi.content,
         tone: "caution", when: qi.submitted_at,
         origin: { href: "/governance/quarantine", label: "Quarantine" },
       });
@@ -113,7 +144,7 @@ export default function NonConformancePage() {
       if (ev.event_type !== "inspection_complete" || String(payload.result ?? "") !== "failed") continue;
       ncs.push({
         id: ev.event_id, source: "inspection", asset_id: ev.asset_id ?? null,
-        title: "Inspection failed", detail: String(payload.findings ?? "See event"),
+        title: "Inspection failed", detail: String(payload.findings ?? "No findings recorded"),
         tone: "danger", when: ev.occurred_at,
         origin: { href: `/events/${ev.event_id}`, label: "Event" },
       });
@@ -129,10 +160,11 @@ export default function NonConformancePage() {
   }), [items]);
 
   const rows = filter === "all" ? items : items.filter((i) => i.source === filter);
+  const partial = hasData ? state.data.failed : [];
 
   return (
     <div data-testid="nonconformance-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/compliance" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
+      <Link href="/compliance" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
         <Icon name="caret-left" size={15} />
         Compliance
       </Link>
@@ -140,36 +172,47 @@ export default function NonConformancePage() {
       <PageHeader
         className="mt-4"
         title="Non-Conformance Tracking"
-        lede="Open non-conformances composed from unresolved conflicts, failed inspections, and disputed field inputs. Each links to its root-cause workspace and originating record."
+        lede="Open non-conformances drawn from unresolved knowledge conflicts, failed inspections and disputed field inputs. Use it to see what is still open, how urgent it is and why."
       />
 
-      <section data-testid="nonconformance-summary" className="mt-5">
-        <StatPills
-          loading={loading}
-          pills={[
-            { key: "open", label: "Open", value: items.length },
-            { key: "urgent", label: "Urgent", value: counts.urgent, tone: "danger" },
-            { key: "attention", label: "Attention", value: items.length - counts.urgent },
-          ]}
-        />
-      </section>
+      {/* Counts only when there is data to count: an error used to show "Open 0" above it. */}
+      {!failedAll && (
+        <>
+          <section data-testid="nonconformance-summary" className="mt-5">
+            <StatPills
+              loading={loading}
+              pills={[
+                { key: "open", label: "Open", value: items.length },
+                { key: "urgent", label: "Urgent", value: counts.urgent, tone: "danger" },
+                { key: "attention", label: "Attention", value: items.length - counts.urgent },
+              ]}
+            />
+          </section>
 
-      <section data-testid="nonconformance-filters" className="mt-4 flex flex-wrap items-center gap-3">
-        <FilterTabs
-          tabs={[
-            { key: "all", label: "All", count: items.length },
-            { key: "conflict", label: "Conflicts", count: counts.conflict },
-            { key: "inspection", label: "Inspections", count: counts.inspection },
-            { key: "dispute", label: "Disputes", count: counts.dispute },
-          ]}
-          active={filter}
-          onChange={(k) => setFilter(k as "all" | NcSource)}
-        />
-        <span className="tabular ml-auto text-caption font-medium text-muted">{rows.length} of {items.length}</span>
-      </section>
+          {partial.length > 0 && (
+            <p role="alert" className="mt-3 text-caption text-caution">
+              Could not load {partial.map((s) => SOURCE_NAME[s]).join(" or ")}; the queue below is incomplete.
+            </p>
+          )}
+
+          <section data-testid="nonconformance-filters" className="mt-4 flex flex-wrap items-center gap-3">
+            <FilterTabs
+              tabs={[
+                { key: "all", label: "All", count: items.length },
+                { key: "conflict", label: "Conflicts", count: counts.conflict },
+                { key: "inspection", label: "Inspections", count: counts.inspection },
+                { key: "dispute", label: "Disputes", count: counts.dispute },
+              ]}
+              active={filter}
+              onChange={(k) => setFilter(k as "all" | NcSource)}
+            />
+            {!loading && <span className="tabular ml-auto text-caption font-medium text-muted">{rows.length} of {items.length}</span>}
+          </section>
+        </>
+      )}
 
       <section data-testid="nonconformance-queue" className="mt-4">
-        {state.status === "error" ? (
+        {failedAll ? (
           <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-10 text-center">
             <p className="text-body text-muted">Could not load non-conformances.</p>
             <Button variant="primary" onClick={state.retry}>Retry</Button>
@@ -177,12 +220,12 @@ export default function NonConformancePage() {
         ) : (
           <DataTable<Nc>
             key={filter}
-            columns={COLUMNS}
+            columns={canRca ? [...columns(role), RCA_COLUMN] : columns(role)}
             rows={rows}
             keyFn={(r) => `${r.source}-${r.id}`}
             pageSize={25}
             loading={loading}
-            emptyState={<EmptyState message="No nonconformances open ✓" />}
+            emptyState={<EmptyState message="No open non-conformances" />}
           />
         )}
       </section>

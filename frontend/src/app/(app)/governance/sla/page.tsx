@@ -1,20 +1,18 @@
 "use client";
 
-// SLA escalations — analytics arc: KPI strip → breakdown/composition charts →
-// days-overdue distribution → merged drill-down table. One useFetch drives
-// every zone: skeletons on first paint (no fixture flash — fixture fallback
-// lives in api.ts) only when the fetcher actually fell back,
-// error + retry on every surface.
+// SLA report — KPI strip → breakdown/composition charts → days-overdue distribution → merged
+// drill-down table. One useFetch drives every zone: skeletons on first paint, and on failure a
+// single error block with Retry instead of the page.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { ChartContainer } from "@/components/charts";
-import { DataTable, EmptyState, FilterTabs, MetricCard, PageHeader } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, MetricCard, PageHeader } from "@/components/ui";
 import { getSlaReport } from "@/lib/api";
 import { fmtRelTime } from "@/lib/format";
 import { useReducedMotion } from "@/lib/motion";
 import { useFetch } from "@/lib/use-fetch";
-import { nowMs } from "@/lib/utils";
+import { nowMs, plainError } from "@/lib/utils";
 import { buildRows, COLUMNS, type SlaRow } from "./_components/columns";
 import { mixDonut, rankedBars, type CountRow } from "./_components/plots";
 
@@ -35,8 +33,6 @@ export default function SlaPage() {
 
   const loading = state.status === "loading";
   const report = state.status === "live" ? state.data : null;
-  const errorMsg = state.status === "error" ? state.error.message : undefined;
-  const retry = state.status === "error" ? state.retry : undefined;
 
   const rows = useMemo(() => (report ? buildRows(report, nowMs()) : []), [report]);
 
@@ -59,6 +55,7 @@ export default function SlaPage() {
       BUCKETS.map(({ label, max }, i) => ({
         label,
         value: rows.filter((r) => r.days_overdue < max && r.days_overdue >= (BUCKETS[i - 1]?.max ?? 0)).length,
+        tone: "danger" as const,
       })),
     [rows],
   );
@@ -68,7 +65,10 @@ export default function SlaPage() {
   const quarantine = report?.overdue_quarantine_items ?? [];
   const conflictsTotal = report ? (report.overdue_conflicts_total ?? conflicts.length) : null;
   const quarantineTotal = report ? (report.overdue_quarantine_total ?? quarantine.length) : null;
-  const escalated = report?.escalated_this_run ?? null;
+  const escalated = report?.escalated ?? null;
+  const escalatedTotal = escalated ? escalated.conflicts + escalated.quarantine_items : null;
+  const overdueTotal = conflictsTotal !== null && quarantineTotal !== null ? conflictsTotal + quarantineTotal : null;
+  const oldest = rows[0]?.days_overdue ?? null;
 
   const donut = useMemo<CountRow[]>(
     () =>
@@ -93,32 +93,40 @@ export default function SlaPage() {
 
       <PageHeader
         className="mt-4"
-        title="SLA Escalations"
+        title="SLA Report"
         lede="Where review deadlines have been missed right now. Conflicts and quarantine items that are past their decision window are listed here and escalated, with how long each has been waiting."
       />
       {report && <p className="mt-2 text-caption text-muted">Checked {fmtRelTime(report.checked_at)}</p>}
 
+      {state.status === "error" ? (
+        <section data-testid="sla-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
+          <p className="text-body font-medium text-ink">Couldn&apos;t load the SLA report.</p>
+          <p className="mt-1 text-caption text-muted">{plainError(state.error)}</p>
+          <Button className="mt-4" onClick={state.retry}>Retry</Button>
+        </section>
+      ) : (
+      <>
       {/* KPI strip — overdue tones flip to verified at zero */}
       <div data-testid="sla-summary" className="mt-5 mesh stagger grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="Overdue conflicts" value={conflictsTotal} sub="past decision deadline" loading={loading} href="/governance/conflicts" tone={conflictsTotal === null ? "neutral" : conflictsTotal === 0 ? "verified" : "danger"} />
-        <MetricCard label="Overdue quarantine" value={quarantineTotal} sub="past review window" loading={loading} href="/governance/quarantine" tone={quarantineTotal === null ? "neutral" : quarantineTotal === 0 ? "verified" : "danger"} />
-        <MetricCard label="Escalated conflicts" value={escalated?.conflicts ?? null} sub="this run" loading={loading} tone={escalated?.conflicts ? "caution" : "neutral"} />
-        <MetricCard label="Escalated quarantine" value={escalated?.quarantine_items ?? null} sub="this run" loading={loading} tone={escalated?.quarantine_items ? "caution" : "neutral"} />
+        <MetricCard label="Overdue conflicts" value={conflictsTotal} sub="Past decision deadline" loading={loading} href="/governance/conflicts" tone={conflictsTotal === null ? "neutral" : conflictsTotal === 0 ? "verified" : "danger"} />
+        <MetricCard label="Overdue quarantine" value={quarantineTotal} sub="Past review window" loading={loading} href="/governance/quarantine" tone={quarantineTotal === null ? "neutral" : quarantineTotal === 0 ? "verified" : "danger"} />
+        <MetricCard label="Escalated" value={escalatedTotal} sub={overdueTotal !== null ? `Of ${overdueTotal} overdue` : undefined} loading={loading} tone={escalatedTotal ? "caution" : "neutral"} />
+        <MetricCard label="Oldest overdue" value={oldest !== null ? `${Math.floor(oldest)}d` : report ? "None" : null} sub={oldest !== null ? "Waiting for a decision" : undefined} loading={loading} />
       </div>
 
       {/* Breakdown + composition */}
       <div data-testid="sla-charts" className="mt-6 grid gap-6 lg:grid-cols-2">
-        <ChartContainer title="Overdue by category" sub="Conflicts by track, quarantine by input type" height={240} collapsible loading={loading} error={errorMsg} onRetry={retry} empty={!loading && !errorMsg && breakdown.length === 0 && "No overdue items."}>
+        <ChartContainer title="Overdue by category" sub="Conflicts by track, quarantine by input type" height={240} collapsible loading={loading} empty={!loading && breakdown.length === 0 && "No overdue items."}>
           {rankedBars(breakdown, !reduced)}
         </ChartContainer>
-        <ChartContainer title="Conflicts vs quarantine" sub="Share of the overdue backlog" height={240} collapsible loading={loading} error={errorMsg} onRetry={retry} empty={!loading && !errorMsg && donut.length === 0 && "No overdue items."}>
+        <ChartContainer title="Conflicts vs quarantine" sub="Share of the overdue backlog" height={240} collapsible loading={loading} empty={!loading && donut.length === 0 && "No overdue items."}>
           {mixDonut(donut, !reduced)}
         </ChartContainer>
       </div>
 
       {/* Distribution — the honest time dimension for an escalation-only endpoint */}
       <div className="mt-6">
-        <ChartContainer title="Days overdue" sub="How stale the breaches are" height={200} collapsible loading={loading} error={errorMsg} onRetry={retry} empty={!loading && !errorMsg && rows.length === 0 && "No overdue items."}>
+        <ChartContainer title="Days overdue" sub="How stale the breaches are" height={200} collapsible loading={loading} empty={!loading && rows.length === 0 && "No overdue items."}>
           {rankedBars(histogram, !reduced)}
         </ChartContainer>
       </div>
@@ -130,28 +138,26 @@ export default function SlaPage() {
           rows={visible}
           keyFn={(r) => `${r.kind}-${r.id}`}
           pageSize={25}
+          minWidth={820}
           loading={loading}
           onRowClick={(r) => router.push(r.href)}
           toolbar={
             <FilterTabs
+              label="Filter overdue items"
               tabs={[
-                { key: "all", label: "All", count: rows.length },
-                { key: "conflict", label: "Conflicts", count: conflicts.length },
-                { key: "quarantine", label: "Quarantine", count: quarantine.length },
+                { key: "all", label: "All", count: report ? rows.length : undefined },
+                { key: "conflict", label: "Conflicts", count: report ? conflicts.length : undefined },
+                { key: "quarantine", label: "Quarantine", count: report ? quarantine.length : undefined },
               ]}
               active={filter}
               onChange={setFilter}
             />
           }
-          emptyState={
-            errorMsg ? (
-              <EmptyState message={`Couldn't load the SLA report — ${errorMsg}`} action={retry ? { label: "Retry", onClick: retry } : undefined} />
-            ) : (
-              <EmptyState message={rows.length > 0 ? "No items match this filter." : "All SLAs on time ✓"} />
-            )
-          }
+          emptyState={<EmptyState message={rows.length > 0 ? "No items match this filter." : "No review is past its deadline."} />}
         />
       </div>
+      </>
+      )}
     </div>
   );
 }

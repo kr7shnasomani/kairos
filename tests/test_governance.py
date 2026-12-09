@@ -258,7 +258,7 @@ async def test_sla_report_shape(admin_client):
     assert r.status_code == 200
     body = r.json()
     assert "checked_at" in body
-    assert "escalated_this_run" in body
+    assert "escalated" in body
     assert "overdue_conflicts" in body
     assert "overdue_quarantine_items" in body
 

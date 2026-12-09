@@ -31,9 +31,9 @@ describe("OffboardingPage", () => {
     render(await OffboardingPage());
 
     expect(screen.getByTestId("offboarding-workspace")).toHaveClass("max-w-[1400px]");
-    expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/2\s*active programmes/);
+    expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/2\s*programmes still capturing/);
     expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/1\s*complete/);
-    expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/6\s*of 10 sessions/);
+    expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/6 of 10\s*sessions captured/);
     expect(screen.getByTestId("offboarding-programmes")).toHaveClass("md:grid-cols-2");
 
     const priya = screen.getByTestId("offboarding-programme-P-1");
@@ -55,10 +55,10 @@ describe("OffboardingPage", () => {
     render(await OffboardingPage());
 
     expect(screen.getByTestId("offboarding-programme-P-email")).toHaveTextContent("resp_F001AE52@kairos.local");
-    expect(screen.getByTestId("offboarding-programme-P-email")).toHaveTextContent(/Retires 21 Sept 2026/);
-    expect(screen.getByTestId("offboarding-programme-P-email")).toHaveTextContent(/Retires in \d+ days/);
+    expect(screen.getByTestId("offboarding-programme-P-email")).toHaveTextContent(/Retires 21 Sept 2026, in 11 days/);
     expect(screen.getByTestId("offboarding-programme-P-id")).toHaveTextContent("EXPERT-2");
     expect(screen.getByTestId("offboarding-programme-P-id")).toHaveTextContent("Retirement date unavailable");
-    expect(screen.getByTestId("offboarding-programme-P-past")).toHaveTextContent(/Retired \d+ days ago/);
+    // A past date reads as past on both halves, not "Retires 1 Jan 2020" beside "Retired ... ago".
+    expect(screen.getByTestId("offboarding-programme-P-past")).toHaveTextContent(/Retired 1 Jan 2020, \d+ days ago/);
   });
 });

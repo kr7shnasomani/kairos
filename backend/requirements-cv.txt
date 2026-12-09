@@ -16,8 +16,10 @@
 #   - numpy + Pillow already live in requirements.txt (kept for image handling).
 # =============================================================================
 
-torch==2.3.1
-torchvision==0.18.1
+# torch 2.3.1 -> 2.10.0 on 2026-11-29 for GHSA-63cw-57p8-fm3p (code execution via untrusted checkpoint files);
+# torchvision moves with it. Not install-tested: this file is not installed anywhere yet.
+torch==2.10.0
+torchvision==0.25.0
 ultralytics==8.2.40
 layoutparser==0.3.4
 opencv-python-headless==4.9.0.80

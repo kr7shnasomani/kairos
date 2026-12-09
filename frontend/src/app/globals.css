@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ============================================================
-   Kairos workspace theme. ONE UI, THREE PALETTES (light · dark · sunlight/high-contrast),
+   Kairos workspace theme. ONE UI, TWO THEMES (light, dark) plus a high-contrast switch on either,
    plus one permanently dark scope (.sidebar-scope) for the rail and the login panel.
    Light is default; [data-theme="dark"] recolors, never restructures.
    Brand typography and base surfaces match the public landing page.
@@ -9,7 +9,9 @@
 
 :root {
   /* surfaces + text (light / default) */
-  --canvas: #ffffff;      /* landing page ground */
+  /* A grey ground, so white cards stand off the page the way #1f1f1f cards do on #101010 in dark.
+     It was #ffffff, then #f5f5f2, which still left white cards and fields barely apart from it. */
+  --canvas: #ecebe6;
   --surface: #ffffff;     /* card */
   --surface-2: #f8f8f8;   /* landing page band / inset */
   --line: #e5e3df;        /* landing page hairline */
@@ -20,6 +22,7 @@
   --accent: #d93400;      /* landing action variant; AA against white */
   --accent-fill: #d93400; /* filled controls with white text */
   --accent-soft: #fff0eb; /* accent wash */
+  --accent-on-soft: #b02c00; /* accent text on the wash: 5.9:1 (--accent there is 4.3:1) */
   --on-accent: #ffffff;
 
   /* semantic status — authority / verification / severity */
@@ -33,7 +36,10 @@
   /* Text on a caution tint (StatusBadge). --caution itself measured 4.35:1 on its own 16% tint
      over a white row, under AA's 4.5:1 for 11px text. This measures 5.16:1 there and 4.89:1 on
      surface-2 (measured in the browser, 2026-09-22). Plain caution text on white stays --caution (5.42:1). */
-  --caution-ink: #8a5100;
+  --caution-ink: #7a4700;
+  --danger-ink: var(--danger); /* already 7.26:1 on white */
+  /* Badge text on a verified tint: --verified dipped to 4.3:1 over hover and inset backgrounds. */
+  --verified-ink: #1b5e32;
   --verified: #216d3b;
   --info: #1d4ed8;
   --link: #1d4ed8;        /* clickable identifiers - never --accent, never --danger */
@@ -64,8 +70,10 @@
      canvas cannot also be #0a0a0a: the rail stopped reading as its own surface
      and cards floated on nothing. Ink on #101010 still measures 17.4:1. */
   --canvas: #101010;      /* page ground, one step up from the rail */
-  --surface: #181818;     /* cards */
-  --surface-2: #222222;   /* insets, hover */
+  /* Cards and controls sit two clear steps above the ground: at #181818 on #101010 a card or a
+     button barely read as one. */
+  --surface: #1f1f1f;     /* cards, fields, secondary buttons */
+  --surface-2: #2a2a2a;   /* insets, hover */
   --line: #ffffff26;      /* hairlines need more presence on dark than on white */
   --ink: #f5f5f4;
   --muted: #a3a09b;
@@ -73,6 +81,7 @@
   --accent: #ff6a1f;
   --accent-fill: #d93400; /* retains AA contrast with white text */
   --accent-soft: #3a1b0d;
+  --accent-on-soft: var(--accent); /* 5.5:1 on the dark wash */
   --on-accent: #ffffff;
 
   --danger: #e85a63;      /* 356.2deg - 23.9deg off --accent; 5.33:1 on --surface */
@@ -81,6 +90,9 @@
   --on-danger: #1b0e0f;
   --caution: #f5a623;
   --caution-ink: var(--caution); /* already 6.77:1 on its tint over the dark surface */
+  /* Danger text on its own tint: --danger measured 4.35:1 there for 11 px text, under AA. */
+  --danger-ink: #f2858c;
+  --verified-ink: var(--verified);
   --verified: #4fa96b;
   --info: #5b8def;
   --link: #7aa2f7;
@@ -105,11 +117,14 @@
   --color-muted: var(--muted);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-on-soft: var(--accent-on-soft);
   --color-on-accent: var(--on-accent);
   --color-on-danger: var(--on-danger);
   --color-danger: var(--danger);
   --color-caution: var(--caution);
   --color-caution-ink: var(--caution-ink);
+  --color-danger-ink: var(--danger-ink);
+  --color-verified-ink: var(--verified-ink);
   --color-verified: var(--verified);
   --color-info: var(--info);
   --color-link: var(--link);
@@ -142,27 +157,34 @@
   --shadow-sm: 0 0 #0000;
 }
 
-/* React Flow zoom/fit controls — token-driven so both palettes work
-   (the library default is white-on-white in dark mode). */
-.react-flow__controls {
+/* React Flow zoom/fit controls and edge labels, token-driven so every palette works (the library
+   default is white on white in dark mode). Prefixed with .react-flow so they outrank the library's
+   own stylesheet, which a page imports after this file (same specificity, later wins). */
+.react-flow .react-flow__controls {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   overflow: hidden;
   box-shadow: none;
 }
-.react-flow__controls-button {
+.react-flow .react-flow__controls-button {
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   color: var(--ink);
 }
-.react-flow__controls-button:last-child {
+.react-flow .react-flow__controls-button:last-child {
   border-bottom: none;
 }
-.react-flow__controls-button:hover {
+.react-flow .react-flow__controls-button:hover {
   background: var(--surface-2);
 }
-.react-flow__controls-button svg {
+.react-flow .react-flow__controls-button svg {
   fill: currentColor;
+}
+.react-flow .react-flow__edge-textbg {
+  fill: var(--surface);
+}
+.react-flow .react-flow__edge-text {
+  fill: var(--ink);
 }
 
 /* Motion floor — one shared enter idiom for overlays; neutralized by the
@@ -177,10 +199,6 @@
 @keyframes page-in {
   from { opacity: 0; transform: translateY(8px); }
 }
-/* Mobile "More" bottom sheet entrance. */
-@keyframes sheet-in {
-  from { transform: translateY(100%); }
-}
 /* Staggered list-item entrance — pair with lib/motion staggerDelay(). */
 @keyframes rise-in {
   from { opacity: 0; transform: translateY(6px); }
@@ -190,12 +208,89 @@
   from { transform: scaleX(0); }
 }
 
-/* This rule is UNLAYERED, and unlayered declarations outrank everything in
-   @layer utilities regardless of specificity. That means it silently beats
-   every Tailwind border-color utility (border-accent, border-(--lp-accent), …).
-   The app relies on that default, so it stays; the landing page is excluded so
-   its accent and dark-hairline borders actually apply. */
-*:not(.landing, .landing *) {
+/* The default hairline colour. In @layer base, so any explicit border-color utility
+   (focus-visible:border-accent, the caution and pressed-state borders) wins over it.
+   It used to be unlayered, which outranks every @layer utilities rule, so those
+   utilities silently never applied: inputs that showed focus only by a border change
+   showed no focus at all. The landing page keeps its own hairlines. */
+@layer base {
+  *:not(.landing, .landing *) {
+    border-color: var(--line);
+  }
+}
+
+/* Every field is a white box on any ground. A field with no fill took the page's grey, so a
+   search box or filter on the page read as a hole in it. Base layer, so a field built into a
+   larger box (the Copilot composer, the command palette) keeps its `bg-transparent`. */
+@layer base {
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), textarea, select):not(.landing *) {
+    background-color: var(--surface);
+  }
+}
+
+/* One dropdown chevron for every select, inset from the edge: the native arrow sat on the
+   border. Drawn with two gradients so it takes the --muted token in every theme. Unlayered on
+   purpose: a call-site `px-3` (padding-inline) would otherwise put text under the chevron. */
+select:not(.landing *) {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 52%, calc(100% - 13px) 52%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-inline-end: 2.5rem;
+}
+
+/* The open list as well, where the browser allows it (customizable select, Chromium 135+): it
+   takes the card surface, the hairline and the accent for the chosen option, like the filled
+   filter tabs, instead of the operating system's menu. Other browsers still draw their own list;
+   the closed control above looks the same everywhere. */
+@supports (appearance: base-select) {
+  select:not(.landing *),
+  select:not(.landing *)::picker(select) {
+    appearance: base-select;
+  }
+  select:not(.landing *) {
+    align-items: center; /* base-select lays the box out as flex and put the label at its top */
+  }
+  select:not(.landing *)::picker-icon {
+    display: none; /* the inset chevron above stays the one arrow */
+  }
+  select:not(.landing *)::picker(select) {
+    margin-block: 4px;
+    padding-block: 4px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
+  }
+  select:not(.landing *) option {
+    min-height: 36px;
+    padding: 8px 12px;
+    color: var(--ink);
+    background: transparent;
+    font-weight: 400; /* a semibold box label is not a reason for a semibold list */
+  }
+  select:not(.landing *) option::checkmark {
+    display: none; /* the chosen option is filled, not ticked */
+  }
+  select:not(.landing *) option:hover,
+  select:not(.landing *) option:focus-visible {
+    background: var(--surface-2);
+    outline: none;
+  }
+  select:not(.landing *) option:checked {
+    background: var(--accent-soft);
+    color: var(--accent-on-soft);
+    font-weight: 600;
+  }
+}
+
+/* React Flow ships unlayered borders (white handle rings, a dark top and #eee bottom on the
+   zoom buttons). The old unlayered hairline used to override them; now that the hairline is a
+   base-layer default, re-assert it for the library's own elements only. */
+.react-flow .react-flow__handle,
+.react-flow .react-flow__controls,
+.react-flow .react-flow__controls-button {
   border-color: var(--line);
 }
 
@@ -217,11 +312,14 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* Workspace headings share the landing page's Instrument Sans voice. */
-h1, h2, h3, .font-display {
-  font-family: var(--font-display);
-  letter-spacing: -0.01em;
-  text-wrap: balance;
+/* Workspace headings share the landing page's Instrument Sans voice. In the base layer, so a
+   heading's own `tracking-*` wins: unlayered, it forced -0.01em onto every uppercase eyebrow h2. */
+@layer base {
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
 }
 
 /* The landing's display treatment: Instrument 500, line-height 1, tight
@@ -249,7 +347,7 @@ h1, h2, h3, .font-display {
    top/left rules and every cell its right/bottom, so borders never double and
    a short last row leaves the page ground showing, not a grey block. Unlayered
    on purpose: it must beat a cell's own `border` utility (KpiCard carries one
-   for standalone use). Pair cells with .lp-cell for the accent top-bar hover. */
+   for standalone use). Pair cells with .lp-cell for the hover wash. */
 .mesh {
   display: grid;
   border-top: 1px solid var(--line);
@@ -258,6 +356,12 @@ h1, h2, h3, .font-display {
 .mesh > * {
   border-style: solid;
   border-width: 0 1px 1px 0;
+}
+/* A neighbour cell painted over the outline of a focused one: lift it, and draw it inside. */
+.mesh > :focus-visible {
+  position: relative;
+  z-index: 1;
+  outline-offset: -2px;
 }
 
 
@@ -324,9 +428,12 @@ h1, h2, h3, .font-display {
   --muted: #3c3830;
   --accent: #c03a10;
   --accent-soft: #f6d3c5;
+  --accent-on-soft: #9a3010; /* 5.4:1 on this wash; --accent is 3.9:1 */
   --on-accent: #ffffff;
   --danger: #b02218;
-  --caution: #c07808;
+  /* Darker than light's #9a5b00, never lighter: sunlight is the high-contrast palette.
+     #c07808 measured 3.2 to 3.5:1 for small caution text (briefs priority, MoC banner). */
+  --caution: #7a4600;
   --verified: #1e6030;
   --info: #1a50c8;
   --link: #0b3fb5;
@@ -342,7 +449,9 @@ h1, h2, h3, .font-display {
   --muted: #c8c0b0;
   --accent: #ff6030;
   --accent-soft: #3c1a0a;
+  --accent-on-soft: var(--accent);
   --danger: #ff5040;
+  --danger-ink: var(--danger);
   --caution: #ffb020;
   --verified: #48d880;
   --info: #60a0ff;
@@ -385,6 +494,7 @@ h1, h2, h3, .font-display {
   --muted: var(--sidebar-muted);
   --accent: var(--sidebar-accent);
   --accent-soft: var(--sidebar-active);
+  --accent-on-soft: var(--sidebar-accent);
   --link: #7aa2f7;
   --validation: #a78bfa;
   background: var(--sidebar);
@@ -454,6 +564,9 @@ h1, h2, h3, .font-display {
      `* { border-color: var(--line) }` reset, and the :focus-visible ring. */
   --line: var(--lp-line);
   --accent: var(--lp-accent-strong);
+
+  /* Light only by design: without this a dark-theme OS drew dark scrollbars and form controls on it. */
+  color-scheme: light;
 
   background: var(--lp-bg);
   color: var(--lp-ink);
@@ -575,17 +688,13 @@ button:not(:disabled),
 }
 
 /* ── Motion ───────────────────────────────────────────────────────────────
-   Deliberately minimal: a reveal on scroll, a marquee, and bars that grow.
+   Deliberately minimal: a reveal on scroll and bars that grow.
    Everything is gated behind .lp-anim, which the page adds from an effect on
    mount, so if JS never runs nothing is left invisible. The global
    prefers-reduced-motion rule collapses all of these to their end state. */
 @keyframes lp-rise {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
-}
-@keyframes lp-marquee {
-  from { transform: translateX(0); }
-  to { transform: translateX(-50%); }
 }
 @keyframes lp-grow {
   from { transform: scaleY(0); }
@@ -660,14 +769,6 @@ button:not(:disabled),
   }
 }
 
-.lp-marquee-track {
-  animation: lp-marquee 36s linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  /* The reference does exactly this: kill the animation rather than let the
-     global duration reset freeze it mid-slide with half its content off-screen. */
-  .lp-marquee-track { animation: none !important; }
-}
 
 /* Primary actions fill with ink from the left on hover — the calm reading of the
    landing's pixel wipe, as one compositor-only transform instead of 72 spans.
@@ -688,6 +789,15 @@ button:not(:disabled),
     height: calc(var(--spacing) * 9);
     padding-inline: calc(var(--spacing) * 3.5);
   }
+  /* 44 px on touch screens (WCAG target size); 36 px with a mouse. */
+  @media (pointer: coarse) {
+    .button-size { height: calc(var(--spacing) * 11); }
+  }
+}
+
+/* Unlayered, like React Flow's own stylesheet it has to beat: 44 px zoom controls on touch screens. */
+@media (pointer: coarse) {
+  .react-flow .react-flow__controls-button { width: 44px; height: 44px; }
 }
 @media (hover: hover) {
   .fill-sweep::after {
@@ -744,20 +854,6 @@ button:not(:disabled),
       background-color 0.24s cubic-bezier(0.4, 0, 0.2, 1),
       color 0.24s cubic-bezier(0.4, 0, 0.2, 1);
     position: relative;
-  }
-  .lp-cell::after {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    top: 0;
-    height: 2px;
-    background: var(--lp-accent, var(--accent));
-    transform: scaleX(0);
-    transform-origin: left;
-    transition: transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-  .lp-cell:hover::after {
-    transform: scaleX(1);
   }
   /* An accent wash rather than a flat surface colour: on the white sections
      --lp-surface IS the ground, so filling with it changed nothing. */
@@ -819,7 +915,6 @@ button:not(:disabled),
     padding-block: 1rem;
   }
   [data-rail] .rail-nav {
-    --rail-section-gap: 1rem;
     padding-top: 0.75rem;
     padding-bottom: 0.25rem;
   }
@@ -859,3 +954,52 @@ button:not(:disabled),
 :root:not([data-devtools="show"]) script[data-nextjs-dev-overlay] {
   display: none !important;
 }
+
+/* ── Public /docs prose ───────────────────────────────────────────────────
+   One scoped stylesheet instead of a class string on every element: the API
+   reference renders thousands of cells, and repeating the classes in both the
+   HTML and the RSC payload made that page 1.5 MB. Unlayered and after the
+   .landing heading rule, so these sizes win over it. */
+.doc-prose { font-size: 15px; line-height: 1.75rem; color: var(--lp-muted); }
+.doc-prose :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: 6rem; line-height: 1.1; color: var(--lp-ink); }
+.doc-prose h1 { margin-top: 0; font-size: 40px; }
+@media (min-width: 40rem) { .doc-prose h1 { font-size: 48px; } }
+.doc-prose h2 { margin-top: 3.5rem; border-top: 1px solid var(--lp-line); padding-top: 2rem; font-size: 28px; }
+/* The documents put a rule before most sections, and the h2 draws its own. */
+.doc-prose hr:has(+ h2) { display: none; }
+.doc-prose h3 { margin-top: 2.25rem; font-size: 20px; }
+.doc-prose :is(h4, h5, h6) { font-weight: 600; letter-spacing: normal; }
+.doc-prose h4 { margin-top: 1.75rem; font-size: 16px; }
+.doc-prose h5 { margin-top: 1.5rem; font-size: 15px; }
+.doc-prose h6 { margin-top: 1.5rem; font-size: 14px; }
+.doc-prose p { margin-top: 1rem; }
+.doc-prose strong { font-weight: 600; color: var(--lp-ink); }
+.doc-prose a { color: var(--lp-accent-text); text-decoration: underline; text-decoration-color: var(--lp-line); text-underline-offset: 4px; }
+.doc-prose a:hover { text-decoration-color: currentColor; }
+.doc-prose a code { color: inherit; }
+.doc-prose code { border-radius: 0.25rem; background: var(--lp-band); padding: 0.125rem 0.375rem; font-family: var(--font-mono), ui-monospace, monospace; font-size: 0.88em; color: var(--lp-ink); overflow-wrap: break-word; }
+.doc-prose pre { margin-top: 1.25rem; overflow-x: auto; border: 1px solid var(--lp-line); background: var(--lp-band); padding: 1rem; font-size: 12.5px; line-height: 1.5rem; color: var(--lp-ink); }
+.doc-prose pre code { background: none; padding: 0; font-size: inherit; overflow-wrap: normal; }
+.doc-prose blockquote { margin-top: 1.25rem; border: 1px solid var(--lp-line); background: var(--lp-band); padding: 0.25rem 1.25rem 1rem; }
+.doc-prose blockquote > :first-child { margin-top: 0.75rem; }
+/* A code span on the band would vanish into it. */
+.doc-prose blockquote code { background: var(--lp-surface); }
+.doc-prose hr { margin-block: 2.5rem; border-color: var(--lp-line); }
+.doc-prose :is(ul, ol) { margin-top: 1rem; padding-left: 1.5rem; }
+.doc-prose ul { list-style: disc; }
+.doc-prose ol { list-style: decimal; }
+.doc-prose li { margin-top: 0.375rem; }
+.doc-prose li::marker { color: var(--lp-muted); }
+.doc-prose li :is(ul, ol) { margin-top: 0.5rem; }
+.doc-prose li > p:first-child { margin-top: 0; }
+.doc-prose .doc-table { margin-top: 1.25rem; overflow-x: auto; }
+.doc-prose table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.5rem; }
+.doc-prose :is(th, td) { border: 1px solid var(--lp-line); padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; }
+.doc-prose th { background: var(--lp-band); font-weight: 600; color: var(--lp-ink); }
+.doc-prose :is(th, td)[data-align="right"] { text-align: right; }
+.doc-prose :is(th, td)[data-align="center"] { text-align: center; }
+.doc-prose figure { margin-top: 1.5rem; }
+.doc-prose figure img { width: 100%; border: 1px solid var(--lp-line); background: var(--lp-surface); padding: 0.75rem; }
+.doc-prose details { margin-top: 0.5rem; font-size: 13px; }
+.doc-prose summary { cursor: pointer; }
+.doc-prose img { max-width: 100%; }

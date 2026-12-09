@@ -5,6 +5,7 @@ Service-free: routers are mounted on a bare FastAPI app with their store depende
 in-memory fakes. No stack, no secrets, no network, nothing written to any store.
 """
 
+import asyncio
 import hashlib
 import hmac
 import io
@@ -190,6 +191,22 @@ def test_engineer_cannot_set_another_sites_plant_state():
     assert r.status_code == 403
 
 
+def test_plant_state_is_admin_only_even_for_the_engineers_own_site():
+    """Owner decision 2026-11-30: the state pauses briefs site-wide, so only admin sets it
+    (the UI already showed the control to admin and demo only)."""
+    client = _client(events_router.router, "/events", ENGINEER, FakeSupabase())
+    r = client.post("/events/plant-state", json={"site_id": "SITE_001", "state": "shutdown"})
+    assert r.status_code == 403
+
+
+def test_an_unknown_plant_state_is_refused_before_it_is_stored():
+    """A typo stored as the state read as unknown everywhere and suppressed nothing."""
+    db = FakeSupabase()
+    client = _client(events_router.router, "/events", ADMIN, db)
+    assert client.post("/events/plant-state", json={"site_id": "SITE_001", "state": "outage"}).status_code == 422
+    assert db.writes == []
+
+
 REGO = Path(__file__).resolve().parents[1] / "infra" / "policies" / "kairos.rego"
 
 
@@ -208,6 +225,41 @@ def test_rego_grants_ingest_event_to_staff_only_and_marks_it_sensitive():
     # Without this the catch-all `write_api` rule would hand the action to every role.
     sensitive = text[text.index("_sensitive_actions :="):]
     assert '"ingest_event"' in sensitive[: sensitive.index("}")]
+
+
+@pytest.mark.skipif(not REGO.exists(), reason="infra/ is not mounted in this container")
+def test_compliance_reads_source_documents_but_never_ingests_or_exports():
+    """Owner decision 2026-11-30: the auditor opens the file behind a finding or a cited answer
+    (its "Open in vault" buttons answered 403). Reading is all it gets: ingest, supersede, topology
+    verify and the redacted export (a POST that audits and may call NER) stay on ingest_document."""
+    text = REGO.read_text()
+    line = next(ln for ln in text.splitlines() if ln.strip().startswith('"compliance":'))
+    granted = set(re.findall(r'"([a-z_*]+)"', line.split(":", 1)[1]))
+    assert "read_documents" in granted
+    assert "ingest_document" not in granted and "write_api" not in granted
+    assert action_for("GET", "/documents/DOC-1/artifact-url") == "read_documents"
+    assert action_for("GET", "/documents/") == "read_documents"
+    assert action_for("POST", "/documents/DOC-1/redacted") == "ingest_document"
+    assert action_for("POST", "/documents/DOC-1/topology/verify") == "ingest_document"
+
+
+@pytest.mark.skipif(not REGO.exists(), reason="infra/ is not mounted in this container")
+def test_the_paid_rca_run_is_staff_only_like_the_rca_page():
+    """Red team 2026-11-30: field_worker and compliance could POST /search/rca-pack through the
+    catch-all although the UI keeps both off /rca. Each run is a paid multi-call investigation."""
+    text = REGO.read_text()
+
+    def role_actions(role):
+        line = next(ln for ln in text.splitlines() if ln.strip().startswith(f'"{role}":'))
+        return set(re.findall(r'"([a-z_*]+)"', line.split(":", 1)[1]))
+
+    for allowed in ("engineer", "reliability", "demo"):
+        assert "rca_pack" in role_actions(allowed), allowed
+    for denied in ("field_worker", "compliance"):
+        assert "rca_pack" not in role_actions(denied), denied
+    sensitive = text[text.index("_sensitive_actions :="):]
+    assert '"rca_pack"' in sensitive[: sensitive.index("}")]
+    assert action_for("POST", "/search/rca-pack") == "rca_pack"
 
 
 # =============================================================================
@@ -353,6 +405,50 @@ def test_deviation_flag_reporter_is_the_token_user(monkeypatch):
     assert db.inserted("audit_log")[0]["performed_by"] == "fw-1"
 
 
+def _deliver(open_flag):
+    from api.models.brief import Brief
+    from api.services.brief_engine import BriefEngine
+
+    engine = BriefEngine.__new__(BriefEngine)
+    engine.supabase = FakeSupabase(rows={"briefs": [], "quarantine_items": [{"item_id": "q-1"}] if open_flag else []})
+    engine.settings = SimpleNamespace(KAIROS_PHASE=2)  # stores the brief, skips the Redis push
+    brief = Brief(brief_id="b-1", trigger_event_id="e", trigger_event_type="work_order_created", asset_id="EQ-1",
+                  recipient_user_id="fw-1", priority="normal", headline="h", body="b", confidence=0.8)
+    asyncio.run(engine.deliver(brief, None))
+    return engine.supabase
+
+
+def test_a_brief_assembled_while_a_deviation_flag_is_open_is_held():
+    # The flag froze the briefs already out; one assembled afterwards used to go straight to the inbox.
+    assert _deliver(open_flag=True).inserted("briefs")[0]["delivery_frozen"] is True
+    assert "delivery_frozen" not in _deliver(open_flag=False).inserted("briefs")[0]
+
+
+def test_only_a_pending_flag_a_person_raised_holds_briefs():
+    from api.services.brief_engine import raised_deviation_open
+    from api.services.tenant import PIPELINE_SUBMITTER
+
+    db = FakeSupabase(rows={"quarantine_items": []})
+    raised_deviation_open(db, "EQ-1")
+    ops = db.calls[0][1]
+    assert ("eq", ("asset_id", "EQ-1"), {}) in ops
+    assert ("eq", ("review_status", "pending"), {}) in ops
+    assert ("eq", ("input_type", "deviation_flag"), {}) in ops
+    assert ("neq", ("submitted_by", PIPELINE_SUBMITTER), {}) in ops
+
+
+@pytest.mark.parametrize(("still_held", "released"), [(True, False), (False, True)])
+def test_resolving_a_flag_releases_briefs_only_when_no_other_flag_holds_them(monkeypatch, still_held, released):
+    monkeypatch.setattr(events_router, "raised_deviation_open", lambda *_a: still_held)
+    item = "6f1c1f9e-1b7a-4c51-9d1e-2b5d8e6a7c10"
+    db = FakeSupabase(rows={"quarantine_items": [{"item_id": item, "review_status": "pending", "asset_id": "EQ-1",
+                                                   "content": "c"}], "briefs": []})
+    r = _client(events_router.router, "/events", ENGINEER, db).post(
+        f"/events/deviation-flag/{item}/resolve", json={"resolution": "disputed"})
+    assert r.status_code == 200
+    assert any(t == "briefs" and v == "update" for t, v, _ in db.writes) is released
+
+
 def test_tag_out_audit_actor_is_the_token_user(monkeypatch):
     async def canonical(asset_id, *_a, **_k):
         return asset_id
@@ -378,12 +474,81 @@ def test_elicitation_responses_submitter_is_the_token_user():
             return {"item_id": "i-1"}
 
     temporal = Temporal()
-    db = FakeSupabase(rows={"elicitation_sessions": []})
+    db = FakeSupabase(rows={"elicitation_sessions": [_SESSION], "assets": [_SITE_1_ASSET]})
     client = _client(
         elicitation_router.router, "/elicitation", FIELD, db, extra={deps.get_temporal_client: lambda: temporal}
     )
     r = client.post("/elicitation/WO-1/responses", json={"responses": [{"answer": "a"}], "submitted_by": "boss"})
     assert r.status_code == 200 and temporal.args["submitted_by"] == "fw-1"
+
+
+_SESSION = {"session_id": "s-1", "work_order_id": "WO-1", "asset_id": "EQ-1", "questions": ["q"],
+            "status": "questions_ready", "created_at": "2026-12-01T00:00:00Z"}
+_SITE_1_ASSET = {"asset_id": "EQ-1", "site_id": "SITE_001"}
+
+
+class _Temporal:
+    """Records starts; `prior` is what an earlier submission with the same id returned."""
+
+    def __init__(self, prior=None):
+        self.started, self.prior = [], prior
+
+    async def execute_workflow(self, name, args, **kw):
+        self.started.append(kw["id"])
+        return {"item_id": "i-1", "status": "quarantined"}
+
+    def get_workflow_handle(self, workflow_id):
+        prior = self.prior
+
+        class Handle:
+            async def result(self):
+                if prior is None:
+                    from temporalio.service import RPCError, RPCStatusCode
+                    raise RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
+                return prior
+
+        return Handle()
+
+
+def _elicitation(user, rows, temporal=None):
+    temporal = temporal or _Temporal()
+    client = _client(elicitation_router.router, "/elicitation", user, FakeSupabase(rows=rows),
+                     extra={deps.get_temporal_client: lambda: temporal})
+    return client, temporal
+
+
+def test_answers_need_an_interview_and_are_taken_once():
+    # No session: nothing to answer, and the row would have been filed with no asset (read as real).
+    client, temporal = _elicitation(FIELD, {"elicitation_sessions": []})
+    assert client.post("/elicitation/WO-1/responses", json={"responses": [{"answer": "a"}]}).status_code == 404
+    done = {**_SESSION, "status": "completed"}
+    client, temporal = _elicitation(FIELD, {"elicitation_sessions": [done], "assets": [_SITE_1_ASSET]})
+    assert client.post("/elicitation/WO-1/responses", json={"responses": [{"answer": "a"}]}).status_code == 409
+    assert temporal.started == []
+
+
+def test_a_replayed_submission_returns_the_first_result_instead_of_filing_again():
+    prior = {"item_id": "i-first", "status": "quarantined"}
+    done = {**_SESSION, "status": "completed"}  # the first submission already completed the session
+    client, temporal = _elicitation(FIELD, {"elicitation_sessions": [done], "assets": [_SITE_1_ASSET]},
+                                    _Temporal(prior=prior))
+    body = {"responses": [{"answer": "a"}], "submission_id": "abcd1234-ef"}
+    r = client.post("/elicitation/WO-1/responses", json=body)
+    assert r.status_code == 200 and r.json() == prior and temporal.started == []
+    # A fresh submission names its id in the workflow id, so a later replay finds it.
+    client, temporal = _elicitation(FIELD, {"elicitation_sessions": [_SESSION], "assets": [_SITE_1_ASSET]})
+    assert client.post("/elicitation/WO-1/responses", json=body).status_code == 200
+    assert temporal.started == ["elicitation-store-WO-1-abcd1234-ef"]
+
+
+def test_an_interview_on_another_site_is_not_found():
+    rows = {"elicitation_sessions": [_SESSION], "assets": [_SITE_1_ASSET]}
+    client, temporal = _elicitation(OTHER_SITE_ENGINEER, rows)
+    assert client.get("/elicitation/WO-1/questions").status_code == 404
+    assert client.post("/elicitation/WO-1/responses", json={"responses": [{"answer": "a"}]}).status_code == 404
+    assert temporal.started == []
+    client, _ = _elicitation(FIELD, rows)
+    assert client.get("/elicitation/WO-1/questions").json()["status"] == "questions_ready"
 
 
 # =============================================================================
@@ -560,11 +725,67 @@ def test_offboarding_response_submitter_is_the_token_user():
     subject = {"user_id": "expert-1", "role": "field_worker", "site_id": "SITE_001"}
     client, db = _off_client(subject)
     db.rows["offboarding_session_items"] = [{"id": "item-1", "session_number": 1, "equipment_family": "PUMP",
-                                             "questions": []}]
+                                             "questions": [], "status": "questions_ready"}]
+    db.counts["offboarding_session_items"] = 1  # one session still to go
     r = client.post(f"/elicitation/offboarding/{SESSION_ID}/responses",
                     json={"item_id": "item-1", "responses": [], "submitted_by": "boss"})
     assert r.status_code == 200
     assert db.inserted("quarantine_items")[0]["submitted_by"] == "expert-1"
+    # The first answered session moves the programme out of "scheduled".
+    assert ("offboarding_sessions", "update", {"status": "in_progress"}) in db.writes
+
+
+@pytest.mark.parametrize(("item_status", "detail"), [("completed", "already been answered"), ("pending", "not ready")])
+def test_an_offboarding_session_takes_answers_once_and_only_when_ready(item_status, detail):
+    client, db = _off_client(ENGINEER)
+    db.rows["offboarding_session_items"] = [{"id": "item-1", "session_number": 1, "equipment_family": "PUMP",
+                                             "questions": ["q"], "status": item_status}]
+    r = client.post(f"/elicitation/offboarding/{SESSION_ID}/responses",
+                    json={"item_id": "item-1", "responses": [{"question_index": 0, "answer": "a"}]})
+    assert r.status_code == 409 and detail in r.json()["detail"]
+    assert not db.inserted("quarantine_items")
+
+
+def test_offboarding_answers_are_bounded_and_match_the_questions():
+    client, db = _off_client(ENGINEER)
+    db.rows["offboarding_session_items"] = [{"id": "item-1", "session_number": 1, "equipment_family": "PUMP",
+                                             "questions": ["q"], "status": "questions_ready"}]
+    url = f"/elicitation/offboarding/{SESSION_ID}/responses"
+    assert client.post(url, json={"item_id": "item-1", "responses": [{"question_index": 3, "answer": "a"}]}).status_code == 422
+    assert client.post(url, json={"item_id": "item-1", "responses": [{"question_index": 0, "answer": "x" * 4001}]}).status_code == 422
+    assert client.post(url, json={"item_id": "item-1", "responses": [{"question_index": 0, "answer": "a"}] * 21}).status_code == 422
+    assert not db.inserted("quarantine_items")
+
+
+def test_offboarding_list_counts_completed_sessions_in_one_query():
+    client, db = _off_client(ENGINEER)
+    db.rows["offboarding_session_items"] = [{"session_id": SESSION_ID}, {"session_id": SESSION_ID}]
+    body = client.get("/elicitation/offboarding").json()
+    assert body["items"][0]["sessions_completed"] == 2 and body["items"][0]["completion_pct"] == 100
+    assert sum(1 for t, _ in db.calls if t == "offboarding_session_items") == 1
+
+
+def test_offboarding_programme_needs_a_future_retirement_date():
+    from datetime import date
+
+    client, db = _off_client(ENGINEER)
+    body = {"personnel_id": "P-1", "personnel_email": "p@x.test", "retirement_date": "2020-01-01"}
+    assert client.post("/elicitation/offboarding", json=body).status_code == 422
+    assert client.post("/elicitation/offboarding", json={**body, "retirement_date": "2999-01-01", "session_interval_days": 0}).status_code == 422
+    assert not db.writes
+    assert elicitation_router.OffboardingCreateRequest(**{**body, "retirement_date": "2999-01-01"}).retirement_date == date(2999, 1, 1)
+
+
+def test_offboarding_sessions_all_land_before_retirement():
+    from datetime import UTC, date, datetime
+
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    plenty = elicitation_router._session_dates(start, date(2027, 12, 1), 6, 12)
+    assert [d.day for d in plenty[:2]] == [1, 13] and len(plenty) == 6
+    squeezed = elicitation_router._session_dates(start, date(2026, 12, 21), 6, 12)
+    assert len(squeezed) == 6 and squeezed[-1].date() < date(2026, 12, 21)
+    short = elicitation_router._session_dates(start, date(2026, 12, 4), 6, 12)
+    assert [d.day for d in short] == [1, 2, 3]
 
 
 # =============================================================================
@@ -590,15 +811,15 @@ def test_safe_segment(raw, expected):
     assert elicitation_router._safe_segment(raw, "fallback") == expected
 
 
-def _voice_client(monkeypatch, max_mb=1):
+def _voice_client(monkeypatch, max_mb=1, user=FIELD):
     monkeypatch.setattr(elicitation_router, "get_settings", lambda: Settings(MAX_UPLOAD_MB=max_mb))
     queued = []
     monkeypatch.setattr(
         "workers.voice_transcription.transcribe_voice_note.delay",
         lambda **kw: queued.append(kw) or SimpleNamespace(id="t-1"),
     )
-    db = FakeSupabase(rows={"quarantine_items": []})
-    return _client(elicitation_router.router, "/elicitation", FIELD, db), db, queued
+    db = FakeSupabase(rows={"quarantine_items": [], "operational_events": [{"asset_id": "EQ-1"}], "assets": [_SITE_1_ASSET]})
+    return _client(elicitation_router.router, "/elicitation", user, db), db, queued
 
 
 def test_voice_upload_over_the_limit_is_rejected_before_storage(monkeypatch):
@@ -620,6 +841,30 @@ def test_voice_upload_path_is_sanitised_and_submitter_is_the_token_user(monkeypa
     sha8 = hashlib.sha256(b"abc").hexdigest()[:8]
     assert db.uploads == [f"voice_notes/WO-1/{sha8}_x_y.wav"]
     assert queued[0]["submitted_by"] == "fw-1" and queued[0]["filename"] == "x_y.wav"
+
+
+def test_voice_upload_refuses_a_file_that_is_not_audio(monkeypatch):
+    client, db, queued = _voice_client(monkeypatch)
+    r = client.post("/elicitation/WO-1/voice", files={"file": ("notes.txt", io.BytesIO(b"abc"), "text/plain")})
+    assert r.status_code == 415
+    assert not db.uploads and not queued
+
+
+def test_voice_upload_needs_a_tag_that_resolves_on_the_callers_site(monkeypatch):
+    client, db, queued = _voice_client(monkeypatch, user=OTHER_SITE_ENGINEER)
+    assert client.post("/elicitation/WO-1/voice", files={"file": ("a.wav", io.BytesIO(b"abc"), "audio/wav")}).status_code == 404
+    client, db, queued = _voice_client(monkeypatch)
+    db.rows.update({"operational_events": [], "assets": [], "asset_alias_map": []})
+    assert client.post("/elicitation/NOPE-1/voice", files={"file": ("a.wav", io.BytesIO(b"abc"), "audio/wav")}).status_code == 404
+    assert not db.uploads and not queued
+
+
+def test_voice_target_names_the_asset_or_is_not_found(monkeypatch):
+    client, db, _ = _voice_client(monkeypatch)
+    assert client.get("/elicitation/WO-1/voice").json() == {"work_order_id": "WO-1", "asset_id": "EQ-1"}
+    assert _voice_client(monkeypatch, user=OTHER_SITE_ENGINEER)[0].get("/elicitation/WO-1/voice").status_code == 404
+    db.rows.update({"operational_events": [], "assets": [], "asset_alias_map": []})
+    assert client.get("/elicitation/NOPE-1/voice").status_code == 404
 
 
 # =============================================================================
@@ -939,3 +1184,471 @@ def test_moc_webhook_non_ascii_signature_is_401_not_500():
     with pytest.raises(HTTPException) as exc:
         governance_router.verify_moc_webhook("s3cret", b"{}", "sïgnature", str(int(time.time())), dev_unsigned_ok=False)
     assert exc.value.status_code == 401
+
+
+# =============================================================================
+# Red team 2026-11-30: regressions for the assets, documents and governance fixes
+# =============================================================================
+
+def _ops(db, table, verb):
+    return [op for t, ops in db.calls if t == table for op in ops if op[0] == verb]
+
+
+def test_governance_reads_write_nothing():
+    """Escalation ran inside these GETs and wrote escalated_at and audit rows on every page view,
+    the demo role's included. It is a scheduled task now; a read must not write."""
+    # Overdue and not yet escalated: exactly what the old read path would have escalated.
+    overdue = {
+        "knowledge_conflicts": [{"conflict_id": "c1", "track": "engineering", "asset_id": "P-1", "sla_deadline": "2020-01-01T00:00:00Z", "escalated_at": None, "status": "open"}],
+        "quarantine_items": [{"item_id": "q1", "asset_id": "P-1", "input_type": "field_note", "sla_due_at": "2020-01-01T00:00:00Z", "escalated_at": None, "review_status": "pending"}],
+    }
+    for path in ("/governance/conflicts", "/governance/quarantine", "/governance/sla-report"):
+        db = FakeSupabase(rows=overdue)
+        client = _client(governance_router.router, "/governance", ENGINEER, db)
+        assert client.get(path).status_code == 200, path
+        assert db.writes == [], (path, db.writes)
+
+
+def test_sla_report_hides_the_pid_manifest_bookkeeping_row():
+    """It counted the manifest row the quarantine list hides (26 overdue against 25)."""
+    db = FakeSupabase()
+    _client(governance_router.router, "/governance", ENGINEER, db).get("/governance/sla-report")
+    likes = [op[1] for op in _ops(db, "quarantine_items", "like")]
+    assert ("content", "PID_TOPOLOGY_MANIFEST:*") in likes
+
+
+def test_sla_report_says_how_many_overdue_items_are_escalated():
+    db = FakeSupabase(rows={"knowledge_conflicts": [{"conflict_id": "c", "escalated_at": "2026-11-29T00:00:00Z"}, {"conflict_id": "d", "escalated_at": None}]})
+    body = _client(governance_router.router, "/governance", ENGINEER, db).get("/governance/sla-report").json()
+    assert body["escalated"]["conflicts"] == 1
+    assert "escalated_this_run" not in body
+
+
+def test_event_feed_filters_by_occurred_after_and_rejects_garbage():
+    client = _client(events_router.router, "/events", ENGINEER, FakeSupabase())
+    assert client.get("/events/?occurred_after=yesterday").status_code == 422
+    db = FakeSupabase()
+    assert _client(events_router.router, "/events", ENGINEER, db).get("/events/?occurred_after=2026-11-01T00:00:00Z").status_code == 200
+    assert [op[1][0] for op in _ops(db, "operational_events", "gte")] == ["occurred_at"]
+
+
+def test_asset_scoped_search_runs_the_same_site_check_as_main_search():
+    """GET /search/assets/{id} skipped `scoped_asset`, so a site-pinned role could read another
+    site's documents by naming one of its assets."""
+    import inspect
+
+    from api.routers import search as search_router
+
+    assert "scoped_asset(" in inspect.getsource(search_router.search_asset)
+
+
+def test_asset_detail_resolves_aliases_and_lists_only_confirmed_ones():
+    import inspect
+
+    assert "resolve_canonical_asset_id(" in inspect.getsource(assets_router.get_asset)
+    assert '.eq("confirmed", True)' in inspect.getsource(assets_router.get_asset_aliases)
+
+
+def test_document_list_paging_is_bounded():
+    """limit=-1 and an offset past the end answered 500; limit had no ceiling."""
+    from api.routers import documents as documents_router
+
+    client = _client(documents_router.router, "/documents", ENGINEER, FakeSupabase())
+    for qs in ("limit=0", "limit=201", "offset=-1"):
+        assert client.get(f"/documents/?{qs}").status_code == 422, qs
+
+
+def test_redacted_export_is_a_guarded_post_the_demo_fence_lists():
+    """A GET wrote an audit row and could run NER, so any prefetch or crawler spent both."""
+    from api.routers import documents as documents_router
+    from api.services import tenant
+
+    methods = {m for r in documents_router.router.routes if getattr(r, "path", "") == "/{document_id}/redacted" for m in r.methods}
+    assert methods == {"POST"}
+    assert ("POST", "/documents/{document_id}/redacted") in tenant.DEMO_WRITE_ALLOWED
+
+
+def test_a_fixture_topology_cannot_be_verified():
+    from api.routers import documents as documents_router
+
+    db = FakeSupabase(rows={"quarantine_items": [{"session_context": {"topology_source": "demo_fixture"}}]})
+    client = _client(documents_router.router, "/documents", ENGINEER, db)
+    r = client.post("/documents/DOC-1/topology/verify", json={"decisions": [{"element_id": "V-1", "decision": "confirmed"}]})
+    assert r.status_code == 409
+    assert db.writes == []
+
+
+def test_login_and_asset_inputs_are_bounded():
+    from api.models.asset import AssetCreate
+    from api.routers.auth import LoginRequest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        LoginRequest(email="a" * 321, password="x")
+    base = {"name": "n", "equipment_class": "pump", "criticality": "critical", "site_id": "S", "facility_id": "F", "confirmed_by_user_id": "u"}
+    assert AssetCreate(tag_number="P-205", **base).tag_number == "P-205"
+    for bad in ("P/205", "P#205", "", "-P"):
+        with pytest.raises(ValidationError):
+            AssetCreate(tag_number=bad, **base)
+
+
+def test_detailed_health_checks_supabase_and_opa():
+    import inspect
+
+    from api.routers import health as health_router
+
+    src = inspect.getsource(health_router.detailed_health_check)
+    assert '"supabase": "pending"' in src and '"opa": "pending"' in src
+
+
+def test_a_permit_from_another_real_site_is_not_readable_by_staff():
+    """The PTW exception let any engineer, reliability or admin user read every site's permits."""
+    import asyncio
+
+    other_site = {"recipient_user_id": "someone-else", "asset_id": "EQ-9", "requires_countersignature": True}
+    db = FakeSupabase(rows={"assets": [{"site_id": "SITE_002"}]})
+    assert asyncio.run(briefs_router._on_callers_site(db, other_site, ENGINEER)) is False
+    db = FakeSupabase(rows={"assets": [{"site_id": "SITE_001"}]})
+    assert asyncio.run(briefs_router._on_callers_site(db, other_site, ENGINEER)) is True
+    # Site-wide address on another site, and the admin who sees every site.
+    assert asyncio.run(briefs_router._on_callers_site(FakeSupabase(), {"recipient_user_id": "site-SITE_002"}, ENGINEER)) is False
+    assert asyncio.run(briefs_router._on_callers_site(FakeSupabase(), {"recipient_user_id": "site-SITE_002"}, ADMIN)) is True
+
+
+def test_open_renders_only_safe_types_inline_and_download_always_downloads(monkeypatch):
+    from api.routers import documents as documents_router
+
+    class Bucket:
+        def create_signed_url(self, _path, _ttl):
+            return {"signedURL": "https://x.supabase.co/storage/v1/object/sign/kairos-vault/a?token=t"}
+
+    def client(mime):
+        db = FakeSupabase(rows={"documents": [{"vault_url": "https://x.supabase.co/storage/v1/object/authenticated/kairos-vault/a.pdf", "file_name": "a.pdf", "mime_type": mime}]})
+        db.storage = SimpleNamespace(from_=lambda _b: Bucket())
+        return _client(documents_router.router, "/documents", ENGINEER, db)
+
+    monkeypatch.setattr(documents_router, "vault_storage_path", lambda _u: "a.pdf")
+    assert "download=" not in client("application/pdf").get("/documents/D/artifact-url?inline=true").json()["signed_url"]
+    assert "download=" in client("application/pdf").get("/documents/D/artifact-url").json()["signed_url"]
+    # HTML or SVG would run in the storage origin, so it downloads even when asked to open.
+    assert "download=" in client("text/html").get("/documents/D/artifact-url?inline=true").json()["signed_url"]
+
+
+# =============================================================================
+# Governance part 2 red team (2026-12-05)
+# =============================================================================
+
+
+def test_push_volume_gate_leaves_permit_and_critical_briefs_out_of_the_ceiling():
+    """It counted every brief, so an hour of 5 governed briefs plus 2 permits read as a breach of 6
+    while the inbox governor, which exempts both, had kept the operator within the ceiling."""
+    routine = [{"recipient_user_id": "op-1", "delivered_at": f"2026-12-01T10:0{i}:00+00:00",
+                "priority": "high", "requires_countersignature": False} for i in range(5)]
+    permits = [{"recipient_user_id": "op-1", "delivered_at": f"2026-12-01T10:3{i}:00+00:00",
+                "priority": "high", "requires_countersignature": True} for i in range(2)]
+    db = FakeSupabase(rows={"briefs": routine + permits})
+    body = _client(governance_router.router, "/governance", ENGINEER, db).get("/governance/push-volume-gate").json()
+    assert body["peak_per_operator_per_hour"] == 5
+    assert body["breach_count"] == 0 and body["within_eemua_norms"] is True
+    assert body["briefs_delivered"] == 7 and body["exempt_briefs"] == 2
+
+
+def test_timestamp_drift_report_never_writes_even_when_enforcing():
+    """The GET ran the ingest check, which opens a conflict when enforcement is on, so every page
+    view added three duplicate conflicts, the demo role's views included."""
+    siblings = [
+        {"event_id": "e1", "compound_event_id": "c-1", "source_system": "cmms", "occurred_at": "2026-12-01T10:00:00Z", "asset_id": "P-1", "event_type": "work_order"},
+        {"event_id": "e2", "compound_event_id": "c-1", "source_system": "dcs", "occurred_at": "2026-12-01T14:00:00Z", "asset_id": "P-1", "event_type": "alarm"},
+    ]
+    db = FakeSupabase(rows={"operational_events": siblings})
+    client = _client(governance_router.router, "/governance", ENGINEER, db, settings=Settings(TIMESTAMP_DRIFT_ENFORCE=True))
+    body = client.get("/governance/timestamp-drift").json()
+    assert db.writes == []
+    item = body["items"][0]
+    assert item["action"] == "flagged_at_ingest"
+    assert item["asset_id"] == "P-1" and item["event_types"] == ["alarm", "work_order"]
+
+
+def test_ingest_opens_at_most_one_drift_conflict_per_compound_event():
+    import asyncio
+
+    from api.services.timestamp_alignment import TimestampAlignmentService
+
+    siblings = [
+        {"event_id": "e1", "source_system": "cmms", "occurred_at": "2026-12-01T10:00:00Z", "asset_id": "P-1"},
+        {"event_id": "e2", "source_system": "dcs", "occurred_at": "2026-12-01T14:00:00Z", "asset_id": "P-1"},
+    ]
+    enforce = Settings(TIMESTAMP_DRIFT_ENFORCE=True)
+    fresh = FakeSupabase(rows={"operational_events": siblings})
+    assert asyncio.run(TimestampAlignmentService(fresh, enforce).check_compound_event("c-1"))["action"] == "conflict_opened"
+    assert fresh.inserted("knowledge_conflicts")[0]["source_a"]["compound_event_id"] == "c-1"
+    seen = FakeSupabase(rows={"operational_events": siblings, "knowledge_conflicts": [{"conflict_id": "k-1"}]})
+    assert asyncio.run(TimestampAlignmentService(seen, enforce).check_compound_event("c-1"))["action"] == "conflict_exists"
+    assert seen.writes == []
+
+
+def test_sla_report_counts_what_the_lists_count():
+    """The report skipped the provenance, test-asset and e2e filters the conflict and quarantine lists
+    apply, so the hub's Overdue tile and the lists could disagree."""
+    from api.services.corpus import TEST_QUARANTINE_CONTENT
+
+    db = FakeSupabase()
+    _client(governance_router.router, "/governance", ENGINEER, db).get("/governance/sla-report")
+    assert any(op[1][0] == "parameter" for op in _ops(db, "knowledge_conflicts", "in_"))
+    assert any("not.like" in op[1][0] for op in _ops(db, "knowledge_conflicts", "or_"))
+    assert ("content", TEST_QUARANTINE_CONTENT) in [op[1] for op in _ops(db, "quarantine_items", "like")]
+
+
+# =============================================================================
+# Events feed (red team, Events): priority is derived, the feed pages and filters on the server, the
+# detail page carries the caller's acknowledgement and the brief the event triggered.
+# =============================================================================
+
+_FEED = [
+    {"event_id": "alm-1", "event_type": "alarm_acknowledged", "asset_id": "P-1", "site_id": "SITE_001",
+     "occurred_at": "2026-10-01T10:00:00+00:00", "payload": {"severity": "critical", "alarm_description": "Seal pot level low"}},
+    {"event_id": "ptw-1", "event_type": "ptw_generated", "asset_id": None, "site_id": "SITE_001",
+     "occurred_at": "2026-10-01T09:00:00+00:00", "payload": {"ptw_type": "isolation"}},
+    {"event_id": "ins-1", "event_type": "inspection_complete", "asset_id": "HX-2", "site_id": "SITE_001",
+     "occurred_at": "2026-10-01T08:00:00+00:00", "payload": {"result": "failed", "findings": "Tube fouling"}},
+    {"event_id": "wo-1", "event_type": "work_order_created", "asset_id": "P-1", "site_id": "SITE_001",
+     "occurred_at": "2026-10-01T07:00:00+00:00", "payload": {"priority": "low", "description": "Replace gland packing"}},
+]
+
+
+def test_event_priority_follows_what_the_event_is():
+    """Only work orders carry `priority`; alarms, permits and failed inspections all read Normal before."""
+    p = events_router.event_priority
+    assert [p(e["event_type"], e["payload"]) for e in _FEED] == ["critical", "critical", "high", "low"]
+    assert p("alarm_acknowledged", {"severity": "medium"}) == "normal"
+    assert p("inspection_complete", {"result": "passed"}) == "normal"
+    assert p("work_order_created", {"priority": "bogus"}) == "normal"
+
+
+def test_event_feed_filters_on_derived_priority_and_the_rows_text():
+    db = FakeSupabase(rows={"operational_events": _FEED, "audit_log": [{"entity_id": "wo-1"}]})
+    client = _client(events_router.router, "/events", ENGINEER, db)
+
+    body = client.get("/events/", params={"priority": "critical"}).json()
+    assert [i["event_id"] for i in body["items"]] == ["alm-1", "ptw-1"] and body["total"] == 2
+    # The search reaches the description each row shows, not only its id and asset.
+    body = client.get("/events/", params={"q": "seal"}).json()
+    assert [i["event_id"] for i in body["items"]] == ["alm-1"]
+    # The caller's acknowledgements are read back; the column was hardcoded to pending.
+    body = client.get("/events/", params={"q": "p-1", "limit": 1, "offset": 1}).json()
+    assert body["total"] == 2 and [(i["event_id"], i["acknowledged"]) for i in body["items"]] == [("wo-1", True)]
+    assert db.writes == []
+    assert client.get("/events/", params={"priority": "urgent"}).status_code == 422
+
+
+def test_event_summary_counts_each_facet_under_the_other_filters():
+    from datetime import UTC, datetime
+
+    today = datetime.now(UTC).replace(hour=12).isoformat()
+    rows = [*_FEED, {**_FEED[0], "event_id": "alm-2", "occurred_at": today}]
+    db = FakeSupabase(rows={"operational_events": rows})
+    client = _client(events_router.router, "/events", ENGINEER, db)
+
+    body = client.get("/events/summary", params={"priority": "critical"}).json()
+    assert body["total"] == 5
+    assert body["by_priority"] == {"critical": 3, "high": 1, "low": 1}  # not narrowed by its own filter
+    assert body["by_type"] == {"alarm_acknowledged": 2, "ptw_generated": 1}
+    assert len(body["daily"]) == 14 and body["daily"][-1] == {"day": today[:10], "critical": 1}
+
+
+def test_event_summary_buckets_days_in_the_viewers_time_zone():
+    from datetime import UTC, datetime, timedelta
+
+    # 00:30 on the viewer's day in IST is 19:00 UTC the day before: it moves to the IST day's bar.
+    ist_today = (datetime.now(UTC) + timedelta(minutes=330)).date()
+    at = datetime(ist_today.year, ist_today.month, ist_today.day, tzinfo=UTC) - timedelta(hours=5)
+    db = FakeSupabase(rows={"operational_events": [{**_FEED[0], "occurred_at": at.isoformat()}]})
+    client = _client(events_router.router, "/events", ENGINEER, db)
+    by_day = lambda body: {d["day"]: d.get("critical", 0) for d in body["daily"]}  # noqa: E731
+    assert by_day(client.get("/events/summary").json())[(ist_today - timedelta(days=1)).isoformat()] == 1
+    ist = client.get("/events/summary", params={"tz_offset": 330}).json()
+    assert ist["daily"][-1]["day"] == ist_today.isoformat() and by_day(ist)[ist_today.isoformat()] == 1
+    client = _client(events_router.router, "/events", ENGINEER, FakeSupabase())
+    assert client.get("/events/summary", params={"tz_offset": 900}).status_code == 422
+
+
+def test_an_event_page_past_the_end_is_empty_with_the_true_total():
+    from postgrest.exceptions import APIError
+
+    class PastEnd(FakeSupabase):
+        def table(self, name):
+            query = super().table(name)
+            execute = query.execute
+
+            def guarded():
+                ranges = [op[1] for op in query.ops if op[0] == "range"]
+                if ranges and ranges[-1][0] >= 4:
+                    raise APIError({"code": "PGRST103", "message": "Requested range not satisfiable"})
+                return execute()
+
+            query.execute = guarded
+            return query
+
+    db = PastEnd(rows={"operational_events": _FEED}, counts={"operational_events": 4})
+    r = _client(events_router.router, "/events", ENGINEER, db).get("/events/", params={"offset": 500})
+    assert r.status_code == 200 and r.json()["items"] == [] and r.json()["total"] == 4
+
+
+def test_event_detail_carries_priority_brief_acknowledgement_and_names(monkeypatch):
+    uuid = "cad613ea-8be2-4d3d-8587-f123868dfdf1"
+
+    async def names(_db, ids):
+        return {i: "Kiran Joshi" for i in ids if i == uuid}
+
+    monkeypatch.setattr(events_router, "display_names", names)
+    wo = {**_FEED[3], "event_subtype": "recurring", "payload": {**_FEED[3]["payload"], "assigned_technician_id": uuid}}
+    db = FakeSupabase(rows={
+        "operational_events": [wo],
+        "briefs": [{"brief_id": "b-1", "recipient_user_id": "eng-1", "requires_countersignature": False}],
+        "audit_log": [{"timestamp": "2026-10-02T00:00:00+00:00"}],
+    })
+    body = _client(events_router.router, "/events", ENGINEER, db).get("/events/wo-1").json()
+    assert body["priority"] == "low" and body["event_subtype"] == "recurring"
+    assert body["brief_id"] == "b-1"
+    assert body["acknowledged"] is True and body["can_ack"] is False
+    assert body["people"] == {uuid: "Kiran Joshi"}
+
+
+def test_event_detail_offers_no_ack_the_api_would_refuse():
+    demo = {"user_id": "demo-1", "role": "demo", "site_id": "SITE_DEMO"}
+    db = FakeSupabase(rows={"operational_events": [_FEED[0]]})  # a real-site event
+    body = _client(events_router.router, "/events", demo, db).get("/events/alm-1").json()
+    assert body["can_ack"] is False
+    # Someone else's brief that is not a permit is neither linked nor a stake in the event.
+    db = FakeSupabase(rows={"operational_events": [_FEED[0]],
+                            "briefs": [{"brief_id": "b-2", "recipient_user_id": "other", "requires_countersignature": False}]})
+    body = _client(events_router.router, "/events", FIELD, db).get("/events/alm-1").json()
+    assert body["brief_id"] is None and body["can_ack"] is False
+
+
+# =============================================================================
+# Red team 2026-12-06 (audit trail, system health): the whole log, a redacted export, honest health
+# =============================================================================
+
+from api.routers import audit_log as audit_router  # noqa: E402
+from api.routers import health as health_router  # noqa: E402
+from api.services import tenant  # noqa: E402
+
+
+def _audit_client(db, user=COMPLIANCE):
+    return _client(audit_router.router, "/audit-log", user, supabase=db)
+
+
+@pytest.mark.parametrize("qs", ["limit=0", "limit=-1", "limit=201", "offset=-1"])
+def test_audit_log_paging_is_bounded(qs):
+    assert _audit_client(FakeSupabase()).get(f"/audit-log/?{qs}").status_code == 422
+
+
+def test_an_audit_page_past_the_end_is_empty_with_the_true_total():
+    class PastEnd(FakeSupabase):
+        def table(self, name):
+            query = super().table(name)
+            execute = query.execute
+
+            def guarded():
+                ranges = [op[1] for op in query.ops if op[0] == "range"]
+                if ranges and ranges[-1][0] >= 1764:
+                    raise RuntimeError("PGRST103: An offset of 999999 was requested")
+                return execute()
+
+            query.execute = guarded
+            return query
+
+    db = PastEnd(rows={"audit_log": [{"id": 1}]}, counts={"audit_log": 1764})
+    r = _audit_client(db).get("/audit-log/?offset=999999&limit=25")
+    assert r.status_code == 200
+    assert r.json()["items"] == [] and r.json()["total"] == 1764
+
+
+def test_an_audit_page_that_fails_for_another_reason_is_an_error_not_an_empty_page():
+    # Any error past page 1 used to read as "past the end": an empty table with the real total.
+    class Broken(FakeSupabase):
+        def table(self, name):
+            query = super().table(name)
+
+            def broken():
+                raise RuntimeError("Server disconnected")
+
+            query.execute = broken
+            return query
+
+    db = Broken(rows={"audit_log": [{"id": 1}]}, counts={"audit_log": 1764})
+    with pytest.raises(RuntimeError, match="Server disconnected"):
+        _audit_client(db).get("/audit-log/?offset=50&limit=25")
+
+
+def test_the_audit_summary_counts_every_entry_by_type():
+    rows = [{"entity_type": "document"}] * 3 + [{"entity_type": "query"}] * 2 + [{"entity_type": None}]
+    db = FakeSupabase(rows={"audit_log": rows}, counts={"audit_log": 6})
+    body = _audit_client(db).get("/audit-log/summary?entity_id=EQ-101").json()
+    assert body == {"total": 6, "by_entity_type": {"document": 3, "query": 2, "unknown": 1}}
+    assert db.filters("audit_log", "entity_id") == ["EQ-101"]
+
+
+def test_the_audit_export_masks_identifiers_and_records_itself():
+    rows = [
+        {"id": 2, "action": "offboarding_programme_created", "entity_type": "offboarding_session", "entity_id": "s-1",
+         "performed_by": "eng-1", "timestamp": "2026-11-01T00:00:00Z",
+         "details": {"personnel_email": "ravi.kumar@plant.in", "total_sessions": 5}},
+        {"id": 1, "action": "synthesis", "entity_type": "query", "entity_id": None, "performed_by": "eng-1",
+         "timestamp": "2026-10-01T00:00:00Z", "details": {"query": "What did ravi.kumar@plant.in log on P-101?"}},
+    ]
+    db = FakeSupabase(rows={"audit_log": rows}, counts={"audit_log": 2})
+    r = _audit_client(db).post("/audit-log/export", json={"entity_type": "query"})
+    assert r.status_code == 200
+    body = r.json()
+    assert "ravi.kumar@plant.in" not in r.text
+    # One pseudonym for one address across the whole file, and the record itself kept as written.
+    assert body["items"][0]["details"]["personnel_email"] == "[EMAIL_1]"
+    assert body["items"][1]["details"]["query"] == "What did [EMAIL_1] log on P-101?"
+    assert body["items"][0]["action"] == "offboarding_programme_created" and body["items"][0]["performed_by"] == "eng-1"
+    assert body["exported"] == 2 and body["truncated"] is False and body["pii_counts"] == {"EMAIL": 2}
+    assert db.filters("audit_log", "entity_type") == ["query"]
+    record = next(p for p in db.inserted("audit_log") if p["action"] == "audit_log_exported")
+    assert record["performed_by"] == "co-1"
+    assert record["details"]["pii_counts"] == {"EMAIL": 2} and "ravi" not in str(record)
+
+
+def test_the_audit_export_masks_people_named_in_details_not_only_performers(monkeypatch):
+    # The mask knew only the performers' display names, so a name in a query went out in clear.
+    async def graph_people(self, limit=5000):
+        return ["Rajesh Kumar"]
+
+    monkeypatch.setattr(audit_router.GraphService, "person_names", graph_people)
+    rows = [
+        {"id": 1, "action": "synthesis", "entity_type": "query", "entity_id": None, "performed_by": "Prakash Menon",
+         "timestamp": "2026-10-01T00:00:00Z", "details": {"query": "What did Rajesh Kumar log on P-101?", "signer": "Prakash Menon"}},
+    ]
+    db = FakeSupabase(rows={"audit_log": rows}, counts={"audit_log": 1})
+    r = _audit_client(db).post("/audit-log/export", json={})
+    assert r.status_code == 200
+    assert "Rajesh Kumar" not in r.text and "Prakash Menon" not in r.json()["items"][0]["details"]["signer"]
+
+
+def test_the_audit_export_is_a_read_of_the_audit_log_for_policy():
+    # A POST would fall to `write_api`, which the compliance auditor (the one who exports) lacks.
+    assert action_for("POST", "/audit-log/export") == "read_audit"
+    assert action_for("POST", "/audit-log/export", "demo") == "read_audit"
+    assert ("POST", "/audit-log/export") in tenant.DEMO_UNGUARDED
+
+
+def test_detailed_health_reports_a_temporal_outage_instead_of_failing(monkeypatch):
+    async def unreachable(_settings):
+        raise RuntimeError("Failed client connect: dns error")
+
+    monkeypatch.setattr(health_router, "get_temporal_client", unreachable)
+    app = FastAPI()
+    app.include_router(health_router.router, prefix="/health")
+    app.dependency_overrides[deps.get_current_user] = lambda: ADMIN
+    app.dependency_overrides[deps.get_supabase] = lambda: FakeSupabase()
+    for dep in (deps.get_redis, deps.get_neo4j_driver, deps.get_qdrant_client, deps.get_es_client):
+        app.dependency_overrides[dep] = lambda: None
+    r = TestClient(app).get("/health/detailed")
+    assert r.status_code == 503
+    assert r.json()["checks"]["temporal"] == "error"
+    assert r.json()["checks"]["supabase"] == "ok"

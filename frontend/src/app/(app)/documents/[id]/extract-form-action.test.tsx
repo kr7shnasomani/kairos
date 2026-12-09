@@ -4,7 +4,7 @@ import { ExtractFormAction } from "./extract-form-action";
 import { extractFormFields } from "@/lib/api";
 import { useRole } from "@/components/use-role";
 
-vi.mock("@/lib/api", () => ({ extractFormFields: vi.fn() }));
+vi.mock("@/lib/api", async (orig) => ({ errorStatus: (await orig<typeof import("@/lib/api")>()).errorStatus, extractFormFields: vi.fn() }));
 vi.mock("@/components/use-role", async (orig) => ({ ...(await orig<typeof import("@/components/use-role")>()), useRole: vi.fn() }));
 
 describe("ExtractFormAction", () => {

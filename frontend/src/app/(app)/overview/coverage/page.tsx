@@ -1,78 +1,85 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo } from "react";
-import { DataTable, EmptyState, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { useMemo, useState } from "react";
+import { DataTable, EmptyState, PageHeader, type TableColumn, Button } from "@/components/ui";
 import { getAssetCoverage } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
+import { routeAllowed, useRole } from "@/components/use-role";
 import type { AssetCoverage } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+import { Icon } from "@/components/icon";
+import { TableSkeleton } from "@/components/skeleton";
 
 // DataTable constrains its row to Record<string, unknown>; a plain interface has no
 // index signature. Same shape, same fields -- see audit/page.tsx for the precedent.
 type CoverageRow = AssetCoverage & Record<string, unknown>;
-import { cn } from "@/lib/utils";
 
-import { Icon } from "@/components/icon";
-// The four dimensions the platform can honestly report per asset. "Verified" is deliberately
-// included even though it reads zero across the estate today — that is the quarantine gate doing
-// its job (nothing is auto-promoted), and hiding the column would hide the finding.
+// The four dimensions the platform can honestly report per asset, counted on the same edges the
+// asset page reads. "Verified" is deliberately included even though it reads zero across the estate
+// today: that is the quarantine gate doing its job (nothing is auto-promoted), and hiding the column
+// would hide the finding.
 const DIMENSIONS = [
-  { key: "facts", label: "Facts", hint: "Distinct knowledge edges on the asset" },
-  { key: "authoritative_facts", label: "Authoritative", hint: "From regulatory / engineering / OEM sources (level 1-3)" },
-  { key: "verified_facts", label: "Verified", hint: "Human-promoted through the quarantine gate" },
-  { key: "documents", label: "Documents", hint: "Vault documents linked to the asset" },
+  { key: "documents", label: "Documents", hint: "Distinct documents linked to the asset" },
+  { key: "authoritative_facts", label: "Authoritative", hint: "Facts and document links from a level 1 to 3 source (regulatory, engineering, OEM)" },
+  { key: "facts", label: "Facts", hint: "Claims the asset holds; a linked document counts under Documents" },
+  { key: "verified_facts", label: "Verified", hint: "Facts and links a person promoted through the quarantine gate" },
 ] as const;
 
-/** Shade a cell by its value relative to the strongest asset in that column.
- *  Relative, not absolute: "how thin is this compared with the best-covered equipment we have"
- *  is the question a reliability engineer actually asks, and an absolute scale would paint a
- *  small corpus uniformly empty and say nothing. */
+const PILL = "inline-block min-w-[2.5rem] rounded-lg px-2 py-1 text-center tabular font-medium";
+
+// Relative to the strongest asset in the column: "how thin is this compared with the best-covered
+// equipment we have" is the question a reliability engineer actually asks, and an absolute scale would
+// paint a small corpus uniformly empty and say nothing.
+const SHADES = [
+  { test: (r: number) => r >= 0.75, cls: "bg-[color-mix(in_srgb,var(--verified)_28%,var(--surface))] text-ink", key: "75% of the best or more" },
+  { test: (r: number) => r >= 0.4, cls: "bg-[color-mix(in_srgb,var(--verified)_16%,var(--surface))] text-ink", key: "40 to 75%" },
+  { test: (r: number) => r > 0, cls: "bg-[color-mix(in_srgb,var(--caution)_14%,var(--surface))] text-ink", key: "Under 40%" },
+];
+const NONE = "bg-surface-2 text-muted";
+
 function shade(value: number, max: number): string {
-  if (value === 0) return "bg-surface-2 text-muted";
+  if (value === 0) return NONE;
   const ratio = max > 0 ? value / max : 0;
-  if (ratio >= 0.75) return "bg-[color-mix(in_srgb,var(--verified)_28%,var(--surface))] text-ink";
-  if (ratio >= 0.4) return "bg-[color-mix(in_srgb,var(--verified)_16%,var(--surface))] text-ink";
-  return "bg-[color-mix(in_srgb,var(--caution)_14%,var(--surface))] text-ink";
+  return SHADES.find((s) => s.test(ratio))?.cls ?? NONE;
 }
 
-// Stable identity for the not-yet-loaded case, so `rows` does not change on
-// every render while the fetch is in flight.
-const EMPTY_ROWS: CoverageRow[] = [];
+const isBlindSpot = (r: AssetCoverage) => r.documents === 0 || r.authoritative_facts === 0;
+
+// A plant with many blind spots listed every one; the table below has them all, paged.
+const BLIND_SPOTS_SHOWN = 5;
 
 export default function CoveragePage() {
   const state = useFetch(() => getAssetCoverage(), []);
-  // Memoised because the `[]` fallback is a fresh array on every render, which
-  // would invalidate every downstream useMemo that depends on `rows`
-  // (react-hooks/exhaustive-deps).
-  //
-  // The cast is the whole reason CoverageRow exists: an interface has no index
-  // signature, so it never structurally satisfies Record<string, unknown> even
-  // though every field is known. No shape change, no runtime effect.
+  const role = useRole();
+  const [query, setQuery] = useState("");
+  const [allSpots, setAllSpots] = useState(false);
+  const all = useMemo(() => (state.status === "live" ? (state.data.items as CoverageRow[]) : []), [state]);
+  const q = query.trim().toLowerCase();
   const rows = useMemo(
-    () => (state.status === "live" ? (state.data as CoverageRow[]) : EMPTY_ROWS),
-    [state],
+    () => (q ? all.filter((r) => r.asset_id.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)) : all),
+    [all, q],
   );
 
+  // Shading compares against the whole estate, not the filtered rows, so a search never changes a cell's tint.
   const maxima = useMemo(() => {
     const m: Record<string, number> = {};
-    for (const d of DIMENSIONS) m[d.key] = Math.max(0, ...rows.map((r) => Number(r[d.key as keyof AssetCoverage] ?? 0)));
+    for (const d of DIMENSIONS) m[d.key] = Math.max(0, ...all.map((r) => Number(r[d.key] ?? 0)));
     return m;
-  }, [rows]);
+  }, [all]);
 
-  // Review items 20 and 21: DataTable brings sorting and the compact row rhythm the
-  // rest of the app uses. The relative heat shading is the point of this page, so it
-  // moves into `render` rather than being dropped -- and every numeric column sorts on
-  // its raw value, not its rendered string.
+  // DataTable brings sorting and the compact row rhythm the rest of the app uses; the heat shading
+  // lives in `render`, and every numeric column sorts on its raw value.
   const columns: TableColumn<CoverageRow>[] = useMemo(
     () => [
       {
         key: "asset_id",
         label: "Asset",
-        className: "w-[30%]",
         sortValue: (r) => r.asset_id,
         render: (r) => (
           <>
-            <Link href={`/assets/${r.asset_id}`} className="font-medium text-link hover:underline">
+            <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="font-medium text-link hover:underline">
               {r.asset_id}
             </Link>
             <div className="text-label text-muted">{r.name}</div>
@@ -83,14 +90,10 @@ export default function CoveragePage() {
         key: d.key,
         label: d.label,
         align: "right" as const,
-        sortValue: (r: CoverageRow) => Number(r[d.key as keyof AssetCoverage] ?? 0),
+        sortValue: (r: CoverageRow) => Number(r[d.key] ?? 0),
         render: (r: CoverageRow) => {
-          const v = Number(r[d.key as keyof AssetCoverage] ?? 0);
-          return (
-            <span title={d.hint} className={cn("inline-block min-w-[2.5rem] rounded-lg px-2 py-1 text-center tabular font-medium", shade(v, maxima[d.key]))}>
-              {v}
-            </span>
-          );
+          const v = Number(r[d.key] ?? 0);
+          return <span title={d.hint} className={cn(PILL, shade(v, maxima[d.key]))}>{v}</span>;
         },
       })),
       {
@@ -98,55 +101,56 @@ export default function CoveragePage() {
         label: "Quarantined",
         align: "right" as const,
         sortValue: (r) => r.pending_quarantine,
-        render: (r) =>
-          r.pending_quarantine > 0 ? (
-            <StatusBadge tone="caution" dot={false}>{r.pending_quarantine}</StatusBadge>
-          ) : (
-            <span className="text-muted">—</span>
-          ),
+        render: (r) => (
+          <span
+            title="Items from this asset waiting for review in quarantine"
+            className={cn(PILL, r.pending_quarantine > 0 ? "bg-[color-mix(in_srgb,var(--caution)_16%,var(--surface))] text-caution-ink" : "text-muted")}
+          >
+            {r.pending_quarantine}
+          </span>
+        ),
       },
     ],
     [maxima],
   );
 
-  const blindSpots = useMemo(
-    () => rows.filter((r) => r.facts === 0 || r.documents === 0 || r.authoritative_facts === 0),
-    [rows],
-  );
+  const blindSpots = useMemo(() => all.filter(isBlindSpot), [all]);
+  const excluded = state.status === "live" ? state.data.excluded_test_assets : 0;
 
   return (
     <div data-testid="coverage-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/overview" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Overview
-      </Link>
+      {/* Overview is a staff page; the field worker and the auditor reach Coverage from the sidebar. */}
+      {role && routeAllowed("/overview", role) && (
+        <Link href="/overview" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
+          <Icon name="caret-left" size={15} />
+          Overview
+        </Link>
+      )}
 
       <PageHeader
         className="mt-4"
         title="Knowledge Coverage"
-        lede="What we know about each asset, and where we are blind. Facts, authoritative sources, verified facts and documents are counted per asset across the graph and the vault. Shading is relative to the best-covered asset, so it shows where knowledge is thin, not whether it is enough."
+        lede="What the plant knows about each asset, and where it is blind: linked documents, authoritative sources, facts and verified knowledge per asset. Shading is relative to the best-covered asset, so it shows where knowledge is thin, not whether it is enough."
       />
 
       {state.status === "loading" && (
-        <div className="mt-6 h-64 animate-pulse rounded-xl border border-line bg-surface-2" />
+        <div className="mt-6" role="status" aria-label="Loading coverage"><TableSkeleton rows={8} cols={6} /></div>
       )}
 
       {state.status === "error" && (
         <div className="mt-6 flex flex-wrap items-center gap-3 rounded-xl border border-[color-mix(in_srgb,var(--danger)_30%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_5%,var(--surface))] p-4 text-body text-ink">
           <span>Couldn&apos;t load coverage.</span>
-          <button onClick={state.retry} className="rounded-lg border border-line px-3 py-1.5 text-body hover:bg-surface-2">
-            Retry
-          </button>
+          <Button onClick={state.retry}>Retry</Button>
         </div>
       )}
 
-      {state.status === "live" && rows.length === 0 && (
+      {state.status === "live" && all.length === 0 && (
         <div className="mt-6 rounded-xl border border-line bg-surface">
           <EmptyState message="No registered assets yet." />
         </div>
       )}
 
-      {state.status === "live" && rows.length > 0 && (
+      {state.status === "live" && all.length > 0 && (
         <>
           {blindSpots.length > 0 && (
             <div
@@ -157,21 +161,31 @@ export default function CoveragePage() {
                 {blindSpots.length} asset{blindSpots.length === 1 ? "" : "s"} with a coverage blind spot
               </p>
               <p className="mt-1 text-caption leading-relaxed text-muted">
-                Missing facts, no linked document, or nothing above authority level 3. These are the
-                assets where a question is most likely to go unanswered — or to be answered from a
-                site procedure rather than an engineering source.
+                No linked document, or nothing from a level 1 to 3 source. These are the assets where a
+                question is most likely to go unanswered, or to be answered from a site procedure rather
+                than an engineering source.
               </p>
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {blindSpots.map((b) => (
+                {(allSpots ? blindSpots : blindSpots.slice(0, BLIND_SPOTS_SHOWN)).map((b) => (
                   <Link
                     key={b.asset_id}
-                    href={`/assets/${b.asset_id}`}
-                    className="border border-line bg-surface px-2.5 py-1 text-label text-ink hover:border-[color-mix(in_srgb,var(--accent)_50%,var(--line))]"
+                    href={`/assets/${encodeURIComponent(b.asset_id)}`}
+                    className="inline-flex min-h-11 items-center rounded-md border border-line bg-surface px-2.5 text-label font-medium text-link hover:border-[color-mix(in_srgb,var(--accent)_50%,var(--line))] hover:underline sm:min-h-8"
                   >
                     {b.asset_id}
                   </Link>
                 ))}
               </div>
+              {blindSpots.length > BLIND_SPOTS_SHOWN && (
+                <button
+                  type="button"
+                  aria-expanded={allSpots}
+                  onClick={() => setAllSpots((o) => !o)}
+                  className="mt-2 min-h-11 text-label font-semibold text-link hover:underline sm:min-h-0"
+                >
+                  {allSpots ? "Show fewer" : `Show all ${blindSpots.length}`}
+                </button>
+              )}
             </div>
           )}
 
@@ -180,16 +194,43 @@ export default function CoveragePage() {
               columns={columns}
               rows={rows}
               keyFn={(r) => r.asset_id}
-              emptyState={<EmptyState message="No registered assets yet." />}
+              pageSize={25}
+              minWidth={860}
+              toolbar={
+                <label className="flex h-11 w-full min-w-0 items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent sm:h-9 sm:max-w-[320px]">
+                  <Icon name="magnifying-glass" size={16} className="shrink-0 text-muted" />
+                  <input
+                    type="text"
+                    aria-label="Find an asset"
+                    placeholder="Find an asset by ID or name"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-muted"
+                  />
+                  {query && (
+                    <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="-mr-1 grid size-7 shrink-0 place-items-center rounded text-muted hover:text-ink">
+                      <Icon name="x" size={14} />
+                    </button>
+                  )}
+                </label>
+              }
+              emptyState={<EmptyState message={`No asset matches "${query.trim()}".`} />}
             />
           </div>
 
-          <p className="mt-3 text-caption leading-relaxed text-muted">
-            Counts are distinct knowledge edges, so a re-ingested asset does not appear better
-            covered than it is. <strong className="font-medium text-ink">Verified reads zero across the
-            estate</strong> because promotion through the quarantine gate is human-only and nothing has
-            been promoted yet — the column is kept visible rather than hidden, because that is the
-            finding.
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-label text-muted" aria-label="Shading key">
+            {[{ cls: NONE, key: "None" }, ...[...SHADES].reverse()].map((s) => (
+              <span key={s.key} className="flex items-center gap-1.5">
+                <span className={cn("inline-block size-3 rounded-sm border border-line", s.cls)} />
+                {s.key}
+              </span>
+            ))}
+          </div>
+          <p className="mt-2 text-caption leading-relaxed text-muted">
+            Each fact and document link is counted once however often its document was ingested, and only
+            while it is current. Documents from test runs are left out
+            {excluded > 0 ? `, and so are ${excluded} test ${excluded === 1 ? "asset" : "assets"}` : ""}. Verified
+            counts only what a person promoted through the quarantine gate, which is human-only.
           </p>
         </>
       )}

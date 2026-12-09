@@ -3,6 +3,7 @@
 // Topology side panels: selected-node inspector + verification legend.
 import type { TopologyNode } from "@/lib/types";
 import { nodeVar } from "./topo-node";
+import { label as humanLabel } from "@/lib/labels";
 
 import { Icon } from "@/components/icon";
 export function NodeDetail({ node, onClose }: { node: TopologyNode; onClose: () => void }) {
@@ -28,10 +29,14 @@ export function NodeDetail({ node, onClose }: { node: TopologyNode; onClose: () 
           <span className="w-24 shrink-0 font-medium text-muted">Verification</span>
           <span style={{ color }} className="capitalize">{node.verification_status}</span>
         </div>
-        {Object.entries(node.properties ?? {}).slice(0, 5).map(([k, v]) => (
+        {Object.entries(node.properties ?? {})
+          // The type is shown above; a second "Type" row repeated it as a raw code.
+          .filter(([k]) => k !== "type" && k !== "node_type")
+          .slice(0, 5)
+          .map(([k, v]) => (
           <div key={k} className="flex gap-2">
-            <span className="w-24 shrink-0 truncate font-medium text-muted capitalize">{k.replace(/_/g, " ")}</span>
-            <span className="min-w-0 truncate text-ink">{String(v ?? "—")}</span>
+            <span className="w-24 shrink-0 truncate font-medium text-muted">{humanLabel(k)}</span>
+            <span className="min-w-0 break-words text-ink [overflow-wrap:anywhere]">{String(v ?? "—")}</span>
           </div>
         ))}
       </div>
@@ -39,22 +44,26 @@ export function NodeDetail({ node, onClose }: { node: TopologyNode; onClose: () 
   );
 }
 
+// Elements are drawn as small node boxes, connections as lines, so "Unverified element" and
+// "Instrumentation loop" no longer share one identical dashed swatch.
 const TOPO_LEGEND = [
-  { cssVar: "var(--verified)", label: "Verified" },
-  { cssVar: "var(--caution)", dashed: true, label: "Unverified" },
-  { cssVar: "var(--danger)", label: "Disputed" },
-  { cssVar: "var(--info)", label: "Flow connection" },
-  { cssVar: "var(--caution)", dashed: true, label: "Instrumentation loop" },
-] satisfies { cssVar: string; dashed?: boolean; label: string }[];
+  { cssVar: "var(--verified)", kind: "node", label: "Verified element" },
+  { cssVar: "var(--caution)", kind: "node", dashed: true, label: "Unverified element" },
+  { cssVar: "var(--danger)", kind: "node", label: "Disputed element" },
+  // Edge swatches match EDGE_TYPE_TOKENS in topo-data.ts.
+  { cssVar: "var(--accent)", kind: "edge", label: "Flow connection" },
+  { cssVar: "var(--caution)", kind: "edge", dashed: true, label: "Instrumentation loop" },
+  { cssVar: "var(--muted)", kind: "edge", label: "Isolation link" },
+] satisfies { cssVar: string; kind: "node" | "edge"; dashed?: boolean; label: string }[];
 
 export function TopoLegend() {
   return (
-    <div className="flex flex-wrap gap-x-5 gap-y-2 text-label text-muted">
-      {TOPO_LEGEND.map(({ cssVar, dashed, label }) => (
-        <div key={label} className="flex items-center gap-1.5">
-          {dashed
-            ? <span className="inline-block h-2 w-6 border-t-2 border-dashed" style={{ borderColor: cssVar }} />
-            : <span className="inline-block h-2 w-6 rounded-full" style={{ backgroundColor: cssVar }} />}
+    <div className="grid grid-cols-2 gap-x-5 gap-y-2 text-label text-muted lg:grid-cols-1">
+      {TOPO_LEGEND.map(({ cssVar, kind, dashed, label }) => (
+        <div key={label} className="flex items-center gap-2">
+          {kind === "node"
+            ? <span className={`inline-block size-3 shrink-0 rounded-sm border-2 ${dashed ? "border-dashed" : ""}`} style={{ borderColor: cssVar }} />
+            : <span className={`inline-block h-0 w-6 shrink-0 self-center border-t-2 ${dashed ? "border-dashed" : ""}`} style={{ borderColor: cssVar }} />}
           {label}
         </div>
       ))}

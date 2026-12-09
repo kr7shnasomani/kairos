@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   promoteQuarantine: vi.fn(),
 }));
 
+const search = vi.hoisted(() => ({ value: "" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search.value) }));
 vi.mock("@/lib/api", () => ({
   getQuarantine: mocks.getQuarantine,
   promoteQuarantine: mocks.promoteQuarantine,
@@ -59,7 +61,7 @@ describe("QuarantinePage", () => {
 
     await waitFor(() => expect(screen.getByText("Observation 0")).toBeInTheDocument());
     expect(document.querySelectorAll("tbody tr").length).toBeLessThanOrEqual(25);
-    expect(screen.getByText(/Showing 1–25 of 10000/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument();
   });
 
   it("shows the cleared empty state and zeroed pills when the queue is empty", async () => {
@@ -67,7 +69,7 @@ describe("QuarantinePage", () => {
 
     render(<QuarantinePage />);
 
-    await waitFor(() => expect(screen.getByText("Quarantine is clear ✓")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Quarantine is clear.")).toBeInTheDocument());
     expect(screen.getByTestId("quarantine-workspace")).toHaveClass("max-w-[1400px]");
     expect(screen.getByTestId("quarantine-summary")).toHaveTextContent("Pending0");
   });
@@ -107,9 +109,52 @@ describe("QuarantinePage", () => {
       }),
     );
     await waitFor(() =>
-      expect(screen.getByText("Promoted q-0 to the canonical graph.")).toBeInTheDocument(),
+      expect(screen.getByText("Promoted to the canonical graph.")).toBeInTheDocument(),
     );
     expect(mocks.getQuarantine).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("quarantine-panel")).not.toBeInTheDocument();
+  });
+
+  // The API refuses Promote and Dispute on a deviation a person raised (409); only the pipeline's rows take them.
+  it("offers a raised deviation only its own resolution, and a pipeline row the review actions", async () => {
+    respond([
+      item(0, { input_type: "deviation_flag", content: "Isolation valve XV-110 passing", session_context: { reason: "Valve passes when shut" } }),
+      item(1, { input_type: "deviation_flag", submitted_by: "extraction_pipeline", content: "Unresolved asset tag: HX-301", session_context: { document_id: "DOC-1", entity: { text: "HX-301", confidence: 0.95 } } }),
+    ]);
+    render(<QuarantinePage />);
+
+    await waitFor(() => expect(screen.getByText("Isolation valve XV-110 passing")).toBeInTheDocument());
+    expect(screen.getByText("Unresolved Tag")).toBeInTheDocument();
+    expect(screen.getByText("Document extraction")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Isolation valve XV-110 passing"));
+    expect(screen.getByText("Valve passes when shut")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resolve deviation" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Promote" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Dispute" })).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    fireEvent.click(screen.getByText("Unresolved asset tag: HX-301"));
+    expect(screen.getByRole("button", { name: "Promote" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dispute" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resolve deviation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "DOC-1" })).toHaveAttribute("href", "/documents/DOC-1");
+    expect(screen.getByText("95%")).toBeInTheDocument();
+  });
+
+  it("shows no counts when the queue fails to load", async () => {
+    mocks.getQuarantine.mockRejectedValue(new Error("offline"));
+    render(<QuarantinePage />);
+    await waitFor(() => expect(screen.getByText("Could not load the quarantine queue.")).toBeInTheDocument());
+    expect(screen.getByTestId("quarantine-summary")).toBeEmptyDOMElement();
+    expect(screen.getByRole("group", { name: "Review status" })).not.toHaveTextContent(/\d/);
+  });
+
+  it("opens on the tab a link names, such as a completed handover session's", async () => {
+    search.value = "type=offboarding_response";
+    render(<QuarantinePage />);
+    // Seven input types collapse into a dropdown (FilterTabs past five options).
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Input type" })).toHaveValue("offboarding_response"));
+    search.value = "";
   });
 });

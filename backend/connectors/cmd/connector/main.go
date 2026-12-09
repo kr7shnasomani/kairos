@@ -191,7 +191,7 @@ func connectorRegistry() []connectorInfo {
 
 	piStatus, piDetail := status(piConfigured, true)
 	if !piConfigured {
-		piStatus, piDetail = "not_configured", "Implemented. No endpoint set — the mock historian is serving telemetry, and every response is stamped mock:true."
+		piStatus, piDetail = "not_configured", "Implemented. No endpoint is set, so the mock historian is serving telemetry and every response is stamped mock:true."
 	}
 	opcStatus, opcDetail := status(opcConfigured, false)
 	uniStatus, uniDetail := status(uniConfigured, false)
@@ -214,12 +214,16 @@ func listConnectors(c *gin.Context) {
 		}
 	}
 	_, isMock := historian.(*ot.MockHistorianClient)
+	note := "A configured historian is serving live telemetry."
+	if isMock {
+		note = "The mock historian is serving synthetic telemetry. Every /ot/query response carries mock:true."
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"connectors":   registry,
 		"active_count": active,
 		"serving_historian": map[string]any{
 			"mock": isMock,
-			"note": "Mock historian returns synthetic telemetry. Every /ot/query response carries mock:true.",
+			"note": note,
 		},
 	})
 }

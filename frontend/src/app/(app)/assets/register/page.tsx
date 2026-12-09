@@ -1,5 +1,7 @@
 "use client";
 
+import { visibleTo } from "@/components/use-role";
+
 // Register assets — one at a time, or the EAM golden record as a CSV (Layer 1).
 // Separate from /assets/bootstrap on purpose: registering equipment is a data-entry job for admin and
 // engineer, confirming a provisional identity is an admin review. They shared one page and both Assets
@@ -7,6 +9,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { bulkImportAssets, confirmAssetIdentity, type AssetBulkImportResult, type AssetImportRow } from "@/lib/api";
+import { plainError } from "@/lib/utils";
 import { getMe } from "@/lib/auth";
 import type { Role } from "@/lib/types";
 import { Button, PageHeader } from "@/components/ui";
@@ -21,6 +24,8 @@ const CRITICALITY: { value: Criticality; label: string }[] = [
   { value: "safety_critical", label: "Safety-critical" },
   { value: "non_critical", label: "Non-critical" },
 ];
+
+const classCode = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 
 const CSV_REQUIRED = ["tag_number", "name", "equipment_class", "criticality", "facility_id"] as const;
 const CSV_TEMPLATE = "tag_number,name,equipment_class,criticality,facility_id,site_id,parent_asset_id";
@@ -73,7 +78,7 @@ function parseAssetCsv(text: string, defaultSite: string): { rows: AssetImportRo
       asset_id: get("asset_id").toUpperCase() || tag,
       tag_number: tag,
       name: get("name"),
-      equipment_class: get("equipment_class"),
+      equipment_class: classCode(get("equipment_class")),
       criticality,
       site_id: get("site_id") || defaultSite,
       facility_id: get("facility_id"),
@@ -110,7 +115,9 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
         asset_id: tag,
         tag_number: tag,
         name: form.name.trim(),
-        equipment_class: form.equipment_class.trim(),
+        // Stored as a code (centrifugal_pump) like every other class, so a typed label does not
+        // become a separate filter option.
+        equipment_class: classCode(form.equipment_class),
         criticality: form.criticality,
         site_id: siteId,
         facility_id: form.facility_id.trim().toUpperCase(),
@@ -118,8 +125,9 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
       });
       setMessage({ ok: true, text: `${tag} registered with a confirmed identity.`, tag });
       setForm((f) => ({ ...f, tag_number: "", name: "" }));
-    } catch {
-      setMessage({ ok: false, text: `${tag} was not registered. Check the fields and try again.` });
+    } catch (err) {
+      // The server's own reason (a duplicate tag, a site you cannot write to), not a generic hint.
+      setMessage({ ok: false, text: `${tag} was not registered. ${err instanceof Error ? plainError(err) : "Try again."}` });
     } finally {
       setBusy(false);
     }
@@ -129,7 +137,7 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
     <form onSubmit={submit} className="grid gap-3 p-4 sm:grid-cols-2 sm:p-5">
       <label className="grid gap-1">
         <span className="text-label font-semibold text-muted">Tag number</span>
-        <input required value={form.tag_number} onChange={update("tag_number")} placeholder="e.g. P-205" className={FIELD} />
+        <input required value={form.tag_number} onChange={update("tag_number")} placeholder="e.g. P-205" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" title="Letters, digits, dot, dash or underscore, up to 64 characters" className={FIELD} />
       </label>
       <label className="grid gap-1">
         <span className="text-label font-semibold text-muted">Name</span>
@@ -137,7 +145,7 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
       </label>
       <label className="grid gap-1">
         <span className="text-label font-semibold text-muted">Equipment class</span>
-        <input required value={form.equipment_class} onChange={update("equipment_class")} placeholder="e.g. Rotating – Centrifugal Pump" className={FIELD} />
+        <input required value={form.equipment_class} onChange={update("equipment_class")} placeholder="e.g. centrifugal_pump" className={FIELD} />
       </label>
       <label className="grid gap-1">
         <span className="text-label font-semibold text-muted">Criticality</span>
@@ -149,13 +157,18 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
         <span className="text-label font-semibold text-muted">Facility</span>
         <input required value={form.facility_id} onChange={update("facility_id")} placeholder="Facility code, e.g. RPC" className={FIELD} />
       </label>
-      <div className="flex flex-col justify-end gap-1">
-        <span className="text-label text-muted">Site, <span className="tabular font-semibold text-ink">{siteId || "—"}</span> (from your account)</span>
-        <>
-          <Button type="submit" variant="primary" className="h-11 md:h-9" disabled={busy || !siteId}>
-            {busy ? "Registering…" : "Register asset"}
-          </Button>
-        </>
+      {/* Site is read-only, so it reads as a field, and the button sits on its own row: beside
+          Facility it stretched into a 500 px bar that looked like a sixth input. */}
+      <div className="grid gap-1">
+        <span className="text-label font-semibold text-muted">Site</span>
+        <p className="flex h-11 items-center rounded-lg border border-dashed border-line px-3 text-body text-muted md:h-9">
+          <span className="tabular font-semibold text-ink">{siteId || "None"}</span>&nbsp;(from your account)
+        </p>
+      </div>
+      <div className="flex sm:col-span-2 sm:justify-end">
+        <Button type="submit" variant="primary" className="h-11 w-full sm:w-auto md:h-9" disabled={busy || !siteId}>
+          {busy ? "Registering…" : "Register asset"}
+        </Button>
       </div>
       {message && (
         <p role="status" className={`text-caption sm:col-span-2 ${message.ok ? "text-verified" : "text-danger"}`}>
@@ -191,7 +204,7 @@ function BulkImportPanel({ siteId }: { siteId: string }) {
     try {
       setResult(await bulkImportAssets(parsed.rows));
     } catch {
-      setFailure("The import did not complete. Nothing is lost — fix the connection and import the file again.");
+      setFailure("The import did not complete. Nothing is lost: fix the connection and import the file again.");
     } finally {
       setBusy(false);
     }
@@ -203,12 +216,12 @@ function BulkImportPanel({ siteId }: { siteId: string }) {
   return (
     <div className="grid gap-3 p-4 sm:p-5">
       <p className="text-caption text-muted">
-        Columns: <code className="tabular text-ink">{CSV_TEMPLATE}</code>. <code className="tabular">site_id</code> and{" "}
+        Columns: <code className="tabular break-all text-ink">{CSV_TEMPLATE}</code>. <code className="tabular">site_id</code> and{" "}
         <code className="tabular">parent_asset_id</code> are optional. Assets already registered are skipped, not overwritten.
       </p>
       <label className="grid gap-1">
         <span className="text-label font-semibold text-muted">EAM export (CSV)</span>
-        <input type="file" accept=".csv,text/csv" onChange={choose} className="text-caption text-muted file:mr-3 file:rounded-md file:border file:border-line file:bg-surface-2 file:px-2.5 file:py-1 file:text-label file:font-semibold file:text-ink" />
+        <input type="file" accept=".csv,text/csv" onChange={choose} className="text-caption text-muted file:mr-3 file:rounded-md file:border file:border-line file:bg-surface-2 file:min-h-11 file:px-2.5 file:py-1 file:text-label md:file:min-h-0 file:font-semibold file:text-ink" />
       </label>
       {parsed && (
         <div className="grid gap-2">
@@ -260,11 +273,12 @@ export default function RegisterAssetPage() {
   }, []);
 
   if (!ready) return <PageSkeleton />;
-  const allowed = role !== null && MDM_ROLES.includes(role);
+  // Same rule as the header button: demo may register, and the API fences it to showcase rows.
+  const allowed = visibleTo(MDM_ROLES, role);
 
   return (
     <div data-testid="register-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/assets" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
+      <Link href="/assets" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
         <Icon name="caret-left" size={15} />
         Assets
       </Link>

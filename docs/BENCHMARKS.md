@@ -1,6 +1,6 @@
-# Kairos — Benchmarks & Evaluation
+# Benchmarks
 
-> Maps directly to the Problem Statement's **Evaluation Focus**. Every number here is
+> Every number here is
 > **reproducible** against the loaded golden dataset — no hand-picked figures.
 > Latest measured run (raw script output): [`../benchmark/RESULTS.md`](../benchmark/RESULTS.md).
 
@@ -38,8 +38,8 @@ Self-contained evaluation harness + evidence, in `benchmark/` (mounted into the 
 > not of the labelling effort.
 
 `run_compliance_eval.py`, `run_time_to_answer.py` and `run_load_test.py` cover evaluation criteria
-that once had **no number attached** — compliance gap accuracy and time-to-answer are named in the
-problem statement, and scalability had only single-user sequential figures behind it. All three
+that once had **no number attached** — compliance gap accuracy and time-to-answer are core evaluation
+criteria, and scalability had only single-user sequential figures behind it. All three
 have since been run against a loaded stack and their raw output is in `RESULTS.md` §4–§6.
 
 > Two harness defects were found by running them rather than reading them, both fixed 2026-08-17:
@@ -57,7 +57,7 @@ have since been run against a loaded stack and their raw output is in `RESULTS.m
 
 Grading uses **no LLM**, so every number is reproducible. An LLM judge would be non-deterministic
 (breaking that claim), circular (an LLM grading an LLM shares blind spots and rewards confident verbosity),
-and slower — a poor fit for a platform whose pitch is reproducibility and provenance.
+and slower — a poor fit for a platform built on reproducibility and provenance.
 
 - **Per-question routing** — each question pulls context from the *right* source: hybrid `/search`,
   the asset's graph `/knowledge`, and/or `/aliases`. Not everything is forced through `/search`.

@@ -11,7 +11,9 @@ const SHELL = "kairos-shell-v2";
 const DATA = "kairos-data-v2";
 
 // API paths worth caching offline (GET only)
-const DATA_PATTERNS = ["/briefs", "/assets", "/elicitation"];
+// /auth/me too: the shell will not render a page without the profile, so offline the cached briefs
+// were unreachable behind "cannot reach the server".
+const DATA_PATTERNS = ["/auth/me", "/briefs", "/assets", "/elicitation"];
 
 self.addEventListener("install", () => self.skipWaiting());
 

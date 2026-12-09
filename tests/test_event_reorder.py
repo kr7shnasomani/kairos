@@ -229,7 +229,11 @@ class _Table:
         return self
 
     def eq(self, key, value):
-        self.filters.append((key, value))
+        self.filters.append(lambda r: r.get(key) == value)
+        return self
+
+    def neq(self, key, value):
+        self.filters.append(lambda r: r.get(key) != value)
         return self
 
     def gte(self, *_a):
@@ -243,7 +247,7 @@ class _Table:
         return self
 
     def execute(self):
-        return SimpleNamespace(data=[r for r in self.rows if all(r.get(k) == v for k, v in self.filters)])
+        return SimpleNamespace(data=[r for r in self.rows if all(f(r) for f in self.filters)])
 
 
 class _Supabase:

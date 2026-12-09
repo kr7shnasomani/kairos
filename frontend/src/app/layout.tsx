@@ -1,3 +1,4 @@
+import { SITE_URL } from "@/lib/site";
 import type { Metadata } from "next";
 import { Geist_Mono, Noto_Sans_Devanagari } from "next/font/google";
 import "./globals.css";
@@ -16,10 +17,19 @@ const notoDevanagari = Noto_Sans_Devanagari({
   weight: ["400", "500", "600"],
 });
 
+const DESCRIPTION =
+  "Plant knowledge with its source: answers, briefs and root-cause packs that cite the document behind every claim, and refuse safety-critical questions the evidence cannot back.";
+
+const SHARE_TITLE = "Kairos: plant knowledge with its source";
+
 export const metadata: Metadata = {
+  // Link previews (LinkedIn, Slack, email) showed no title context or summary.
+  metadataBase: new URL(SITE_URL),
   title: "Kairos",
-  description:
-    "The right knowledge to the right person at the moment of action. Governed industrial operational intelligence.",
+  description: DESCRIPTION,
+  // The share image is app/opengraph-image.tsx, a 1200x630 card; the 192 px logo read as a stamp.
+  openGraph: { type: "website", siteName: "Kairos", title: SHARE_TITLE, description: DESCRIPTION },
+  twitter: { card: "summary_large_image", title: SHARE_TITLE, description: DESCRIPTION },
   icons: { icon: "/logo.png", apple: "/logo.png" },
 };
 

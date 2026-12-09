@@ -3,10 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import GovernancePage from "./page";
 
 const mocks = vi.hoisted(() => ({
-  conflicts: {
-    data: { total: 2, items: [
-      { conflict_id: "C-1", status: "open", track: "engineering", is_overdue: true },
-      { conflict_id: "C-2", status: "pending_moc", track: "engineering", is_overdue: false },
+  totals: { "status=open": 2, "overdue=true": 1 } as Record<string, number>,
+  moc: {
+    data: { total: 3, items: [
+      { moc_id: "M-1", status: "draft" },
+      { moc_id: "M-2", status: "approved" },
+      { moc_id: "M-3", status: "pending_approval" },
     ] },
     source: "live",
   },
@@ -17,12 +19,19 @@ const mocks = vi.hoisted(() => ({
     ] },
     source: "live",
   },
+  fail: false,
 }));
 
-// The page asks the server for the open and pending items only (B33), so the mock returns just those.
+// Conflict counts are server totals per filter; the MoC count is drafts plus those awaiting approval.
 vi.mock("@/lib/api", () => ({
-  getPendingConflicts: vi.fn(async () => mocks.conflicts),
+  getConflictTotal: vi.fn(async (filter: string) => {
+    if (mocks.fail) throw new Error("down");
+    return mocks.totals[filter];
+  }),
+  getMocList: vi.fn(async () => mocks.moc),
   getPendingQuarantine: vi.fn(async () => mocks.quarantine),
+  // Overdue is the SLA report's two totals, the same rows the lists count.
+  getSlaReport: vi.fn(async () => ({ data: { overdue_conflicts_total: 1, overdue_quarantine_total: 1 }, source: "live" })),
 }));
 
 describe("GovernancePage", () => {
@@ -61,9 +70,9 @@ describe("GovernancePage", () => {
     expect(ctas).toEqual([
       "Review 2 open conflicts ›",
       "Review 2 pending inputs ›",
-      "Review 1 pending changes ›",
+      "Review 2 pending changes ›",
       "Inspect 2 overdue decisions ›",
-      "Inspect anomaly gates ›",
+      "Inspect the breaker ›",
       "Review model validation ›",
     ]);
     expect(new Set(ctas).size).toBe(surfaces.length);
@@ -75,9 +84,19 @@ describe("GovernancePage", () => {
   });
 
   it("shows the query total, not the page length, when the queue is longer than one page", async () => {
-    mocks.conflicts = { ...mocks.conflicts, data: { ...mocks.conflicts.data, total: 250 } };
+    mocks.totals["status=open"] = 250;
     render(<GovernancePage />);
     await waitFor(() => expect(screen.getByTestId("governance-surface-conflicts")).toHaveTextContent("250 open"));
-    mocks.conflicts = { ...mocks.conflicts, data: { ...mocks.conflicts.data, total: 2 } };
+    mocks.totals["status=open"] = 2;
+  });
+
+  it("shows no counts and offers a retry when the live counts fail", async () => {
+    mocks.fail = true;
+    render(<GovernancePage />);
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Live counts are unavailable."));
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.getByTestId("governance-surface-conflicts")).toHaveTextContent("Review conflicts");
+    expect(screen.getByTestId("governance-surface-conflicts")).not.toHaveTextContent(/\d/);
+    mocks.fail = false;
   });
 });

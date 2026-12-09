@@ -11,14 +11,20 @@ const EDGE_TYPE_TOKENS: Record<string, keyof CanvasTokens> = {
 };
 
 export function buildLayout(topo: TopologyGraph, tokens: CanvasTokens): { nodes: Node[]; edges: Edge[] } {
-  const center = topo.nodes.find((n) => CENTER_TYPES.has(n.node_type)) ?? topo.nodes[0];
+  // Centre the best-connected node, preferring equipment on a tie. Centring the first pump even
+  // when it had no edges drew a straight ring-to-ring edge through it, so it looked wired in.
+  const degree = (id: string) => topo.edges.filter((e) => e.source_id === id || e.target_id === id).length;
+  const center = [...topo.nodes].sort(
+    (a, b) => degree(b.node_id) - degree(a.node_id) || Number(CENTER_TYPES.has(b.node_type)) - Number(CENTER_TYPES.has(a.node_type)),
+  )[0];
   const others = topo.nodes.filter((n) => n.node_id !== center.node_id);
 
   const rfNodes: Node[] = [
     { id: center.node_id, type: "topo", position: { x: 0, y: 0 }, data: center as unknown as Record<string, unknown>, draggable: true },
     ...others.map((n, i) => {
       const angle = (i / (others.length || 1)) * 2 * Math.PI - Math.PI / 2;
-      const r = 280;
+      // Sized to the ring, so fitView does not shrink a small drawing's labels to 5 px.
+      const r = 110 + others.length * 14;
       return {
         id: n.node_id,
         type: "topo",

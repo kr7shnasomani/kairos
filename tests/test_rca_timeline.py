@@ -183,3 +183,134 @@ async def test_sister_equipment_comes_from_the_same_plant_as_the_asset():
         await agent._tool_sister_assets(inv, "SEAL-FAIL", _dt(2026, 7, 15, tzinfo=_UTC))
         tail = sb.log[sb.log.index(("neq", "asset_id", asset)) + 1:]
         assert all(op in tail for op in expected), tail
+
+
+# =============================================================================
+# Red team 2026-11-30 (RCA page): window, evidence and the safety gate
+# =============================================================================
+
+from api.models.document import RCAPackRequest  # noqa: E402
+from api.services.llm import rca_refusal  # noqa: E402
+from api.services.timeline import rca_window_end  # noqa: E402
+
+
+def test_the_window_ends_with_the_incident_day():
+    assert rca_window_end(_dt(2026, 11, 20, tzinfo=_UTC)).isoformat() == "2026-11-21T00:00:00+00:00"
+    assert rca_window_end(_dt(2026, 11, 20, 15, 30)).isoformat() == "2026-11-21T00:00:00+00:00"  # naive is UTC
+
+
+async def test_failure_history_stops_at_the_incident_day_and_orders_on_one_clock():
+    sb = _SB()
+    agent = RcaAgent(llm=None, graph=None, vector_store=None, supabase=sb, settings=None, user={"role": "engineer"},
+                     asset_id="EQ-101", asset_class="pump", site_pin=None, include_quarantine=False)
+    inv = rca_agent.Investigation(timeline=[
+        {"event_id": "B", "occurred_at": "2026-07-15T01:00:00+00:00"},
+        {"event_id": "A", "occurred_at": "2026-07-15T05:58:00+05:30"},  # 00:28 UTC, before B
+    ], evidence=[])
+    await agent._tool_failure_history(inv, "SEAL-FAIL", _dt(2026, 7, 15, tzinfo=_UTC))
+    assert ("lt", "occurred_at", "2026-07-16T00:00:00+00:00") in sb.log
+    assert [e["event_id"] for e in inv.timeline] == ["A", "B"]
+
+
+async def test_graph_timeline_is_bounded_by_the_incident_and_keeps_the_newest():
+    from api.services.graph import GraphService
+
+    seen = {}
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def run(self, cypher, **params):
+            seen.update(cypher=cypher, params=params)
+
+            class _R:
+                def __aiter__(self):
+                    return self
+
+                async def __anext__(self):
+                    raise StopAsyncIteration
+            return _R()
+
+    class _Driver:
+        def session(self, **_k):
+            return _Session()
+
+    await GraphService(_Driver(), "neo4j").get_event_timeline("EQ-101", "2026-08-01", "2026-11-21T00:00:00+00:00")
+    assert "e.occurred_at < $window_end" in seen["cypher"] and "ORDER BY e.occurred_at DESC" in seen["cypher"]
+    assert seen["params"]["window_end"] == "2026-11-21T00:00:00+00:00"
+
+
+async def test_fixture_topology_documents_never_become_rca_evidence(monkeypatch):
+    async def rows(_sb, ids, *_columns):
+        return [{"document_id": i, "file_name": f"{i}.pdf"} for i in ids]
+
+    async def fixtures(_sb):
+        return {"DOC-PID-FIXTURE"}
+
+    monkeypatch.setattr(rca_agent, "document_rows", rows)
+    monkeypatch.setattr(rca_agent, "fixture_document_ids", fixtures)
+    inv = rca_agent.Investigation(timeline=[], evidence=[])
+    added = await _agent(_LLM([]))._add_documents(inv, [
+        {"document_id": "DOC-PID-FIXTURE", "text": "CONTAINS_TOPOLOGY_ELEMENT XV-1 (verified)", "authority_level": 2},
+        {"document_id": "DOC-REAL", "text": "seal wear", "authority_level": 3},
+    ])
+    assert added == 1 and [e["document_id"] for e in inv.evidence] == ["DOC-REAL"]
+
+
+async def test_failed_fixture_lookup_drops_every_pid_drawing_from_rca(monkeypatch):
+    async def rows(_sb, ids, *_columns):
+        return [{"document_id": i, "file_name": f"{i}.pdf", "document_type": "pid_drawing" if "PID" in i else "procedure"} for i in ids]
+
+    async def failed(_sb):
+        return None
+
+    monkeypatch.setattr(rca_agent, "document_rows", rows)
+    monkeypatch.setattr(rca_agent, "fixture_document_ids", failed)
+    inv = rca_agent.Investigation(timeline=[], evidence=[])
+    added = await _agent(_LLM([]))._add_documents(inv, [
+        {"document_id": "DOC-PID-ANY", "text": "CONTAINS_TOPOLOGY_ELEMENT XV-1 (verified)", "authority_level": 2},
+        {"document_id": "DOC-REAL", "text": "seal wear", "authority_level": 3},
+    ])
+    assert added == 1 and [e["document_id"] for e in inv.evidence] == ["DOC-REAL"]
+
+
+def _hyp(*sources):
+    return [{"hypothesis": "h", "sources": list(sources)}]
+
+
+L1 = {"document_id": "DOC-L1", "authority_level": 1}
+L4 = {"document_id": "DOC-L4", "authority_level": 4}
+
+
+def test_a_routine_failure_code_is_never_refused():
+    assert not rca_refusal("SEAL-FAIL", None, _hyp(), [])
+    assert not rca_refusal("GASKET-LEAK", 0.1, _hyp(), [])  # GAS only as a whole token
+
+
+def test_codes_the_old_seven_words_missed_are_safety_critical():
+    for code in ("LOTO", "H2S-LEAK", "FIRE", "PSV-STUCK", "ESD-TRIP"):
+        assert rca_refusal(code, 0.95, _hyp("DOC-L4"), [L4]), code
+
+
+def test_a_safety_pack_needs_both_confidence_and_a_cited_verified_authoritative_source():
+    assert rca_refusal("RELIEF-SET", 0.9, _hyp("DOC-L4"), [L1, L4])  # self-confidence alone used to clear it
+    assert rca_refusal("RELIEF-SET", 0.5, _hyp("DOC-L1"), [L1])
+    assert rca_refusal("RELIEF-SET", None, _hyp("DOC-L1"), [L1])
+    assert rca_refusal("RELIEF-SET", 0.9, _hyp("DOC-L1"), [{**L1, "is_quarantine": True}])
+    assert not rca_refusal("RELIEF-SET", 0.9, _hyp("DOC-L1"), [L1, L4])
+
+
+def test_an_empty_asset_or_failure_code_is_rejected_before_any_model_call():
+    import pytest
+    from pydantic import ValidationError
+
+    ok = RCAPackRequest(asset_id=" EQ-101 ", failure_code=" SEAL-FAIL ", incident_date="2026-11-20T00:00:00Z")
+    assert (ok.asset_id, ok.failure_code) == ("EQ-101", "SEAL-FAIL")
+    for bad in ({"asset_id": "", "failure_code": "X"}, {"asset_id": "EQ-101", "failure_code": "  "},
+                {"asset_id": "x" * 65, "failure_code": "X"}, {"asset_id": "EQ 101; DROP", "failure_code": "X"}):
+        with pytest.raises(ValidationError):
+            RCAPackRequest(incident_date="2026-11-20T00:00:00Z", **bad)

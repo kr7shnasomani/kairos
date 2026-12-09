@@ -2,13 +2,14 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { getDoc, listDocs } from "@/lib/docs";
+import { docsRoot, getDoc, listDocs } from "@/lib/docs";
 import { renderMarkdown } from "@/lib/markdown";
 
 type Params = { slug: string[] };
 
-// Only the published documents exist; anything else is a 404, not a build-time guess.
-export const dynamicParams = false;
+// The published documents are built ahead; any other slug renders once, finds no document and calls
+// notFound(), so the reader gets docs/not-found.tsx in this frame. `dynamicParams = false` answered
+// with the root 404 instead, whose way out is the workspace a public reader cannot open.
 
 export function generateStaticParams(): Params[] {
   return listDocs().map((d) => ({ slug: d.slug.split("/") }));
@@ -16,7 +17,15 @@ export function generateStaticParams(): Params[] {
 
 export async function generateMetadata({ params }: { params: Promise<Params> }): Promise<Metadata> {
   const doc = getDoc((await params).slug.join("/"));
-  return doc ? { title: `${doc.meta.label} | Kairos documentation`, description: doc.meta.summary } : {};
+  if (!doc) return {};
+  const title = `${doc.meta.label} | Kairos documentation`;
+  const url = `/docs/${doc.meta.slug}`;
+  return {
+    title,
+    description: doc.meta.summary,
+    alternates: { canonical: url },
+    openGraph: { type: "article", siteName: "Kairos", title, description: doc.meta.summary, url, images: ["/logo.png"] },
+  };
 }
 
 /** Diagram ids with a pre-rendered SVG (tools/render_diagrams.sh writes them from docs/DIAGRAMS.md). */
@@ -32,10 +41,11 @@ export default async function DocPage({ params }: { params: Promise<Params> }) {
     file: doc.meta.file,
     slugs: new Set(listDocs().map((d) => d.slug)),
     diagrams: renderedDiagrams(),
+    root: docsRoot() ?? undefined,
   });
   return (
     <div className="mx-auto max-w-5xl xl:grid xl:grid-cols-[minmax(0,1fr)_200px] xl:gap-12">
-      <article className="min-w-0 max-w-3xl">{content}</article>
+      <article className="doc-prose min-w-0 max-w-3xl">{content}</article>
       {headings.length > 2 && (
         <nav aria-label="On this page" className="hidden xl:block">
           <div className="sticky top-20 max-h-[calc(100dvh-7rem)] overflow-y-auto">
@@ -43,7 +53,7 @@ export default async function DocPage({ params }: { params: Promise<Params> }) {
             <ul className="mt-3 space-y-1.5">
               {headings.map((h) => (
                 <li key={h.id} className={h.depth === 3 ? "pl-3" : undefined}>
-                  <a href={`#${h.id}`} className="block text-[12.5px] leading-5 text-(--lp-muted) hover:text-(--lp-ink)">{h.text}</a>
+                  <a href={`#${h.id}`} className="block wrap-break-word text-[12.5px] leading-5 text-(--lp-muted) hover:text-(--lp-ink)">{h.text}</a>
                 </li>
               ))}
             </ul>

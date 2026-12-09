@@ -703,8 +703,9 @@ async def test_the_graph_endpoint_builds_a_network_and_hides_test_documents(monk
     class FakeGraph:
         def __init__(self, driver): ...
 
-        async def get_asset_neighbourhood(self, asset_id, *, hide_demo, as_of=None):
-            assert asset_id == "DEMO-P-1" and hide_demo is True
+        async def get_asset_neighbourhood(self, asset_id, *, hide_demo, site_id=None, as_of=None):
+            # The caller's own site reaches the neighbourhood reads, not just the centre asset's check.
+            assert asset_id == "DEMO-P-1" and hide_demo is True and site_id == "SITE-A"
             return {
                 "asset": {"asset_id": "DEMO-P-1", "tag_number": "P-1"}, "parent": {"asset_id": "DEMO-UNIT", "name": "CDU"},
                 "children": [{"asset_id": "DEMO-PT-1", "tag_number": "PT-1"}], "documents": [doc(1), doc(2), doc(3)],
@@ -728,18 +729,77 @@ async def test_the_graph_endpoint_builds_a_network_and_hides_test_documents(monk
     monkeypatch.setattr(router, "resolve_canonical_asset_id", canonical)
     monkeypatch.setattr(router, "scoped_asset", allowed)
     monkeypatch.setattr(router, "document_rows", rows)
-    out = await router.get_asset_graph("DEMO-P-1", {"role": "engineer"}, object(), object(), None)
+    out = await router.get_asset_graph("DEMO-P-1", {"role": "engineer", "site_id": "SITE-A"}, object(), object(), None)
 
     kinds = Counter(n["kind"] for n in out["nodes"])
     assert kinds == {"Asset": 4, "Document": 2, "Person": 1, "Event": 1}  # the test document and its mention are gone
     assert out["excluded_test_documents"] == 1
     structural = {e["label"] for e in out["edges"] if e["structural"]}
     assert structural == {"PARENT_OF", "OCCURRED_ON"}  # position and events are not knowledge facts
+    # ...so they carry no authority, verification or validity, rather than an invented "verified" at 100%.
+    for e in out["edges"]:
+        if e["structural"]:
+            assert e["verification_status"] is e["authority_level"] is e["confidence"] is e["valid_from"] is None
+    related = next(e for e in out["edges"] if e["source"] == "DEMO-P-2")
+    assert related["verification_status"] == "unverified" and related["confidence"] is None  # a bare edge is the weakest claim
     person_edges = [e for e in out["edges"] if e["target"] == "p1"]
     assert {e["source"] for e in person_edges} == {"DOC-1", "DOC-2"}  # one person joins two documents: a network, not a star
     assert len(person_edges) == 2  # DOC-1 names the person twice: one line, one React key
     assert len({e["id"] for e in out["edges"]}) == len(out["edges"])
     assert next(n for n in out["nodes"] if n["id"] == "DOC-1")["label"] == "SOP-pump"
+
+
+async def test_every_hop_of_the_graph_answers_for_the_chosen_date_and_the_callers_scope():
+    """Time travel cut only the documents: events from 2026 drew on a 2010 snapshot, and the
+    neighbouring assets skipped the test-asset, showcase and site filters every asset list applies."""
+    from api.services.graph import GraphService
+
+    seen: list[tuple[str, dict]] = []
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        async def single(self):
+            return self.rows[0] if self.rows else None
+
+        def __aiter__(self):
+            async def gen():
+                for r in self.rows:
+                    yield r
+            return gen()
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def run(self, query, **params):
+            seen.append((query, params))
+            if "RETURN a\n" in query + "\n" and "PARENT_OF" not in query:
+                return Result([{"a": {"asset_id": "DEMO-P-1"}}])
+            if "(d:Document)\n" in query and "$docs" not in query:
+                return Result([{"d": {"document_id": "DOC-1"}, "r": {"authority_level": 3}}])
+            return Result([])
+
+    class Driver:
+        def session(self, database=None):
+            return Session()
+
+    out = await GraphService(Driver()).get_asset_neighbourhood(
+        "DEMO-P-1", hide_demo=True, site_id="SITE-A", as_of=datetime(2010, 1, 1, tzinfo=UTC),
+    )
+    assert out["asset"] == {"asset_id": "DEMO-P-1"}
+    hops = {q: p for q, p in seen if "RETURN a\n" not in q + "\n" or "PARENT_OF" in q}
+    assert len(hops) == 6  # parent, children, documents, mentions, related, events
+    for query, params in hops.items():
+        assert "$now" in query and params["now"].startswith("2010-01-01"), query
+    for query, params in hops.items():
+        if "PARENT_OF" in query or "a.asset_id <> $id" in query:  # the hops that reach other assets
+            assert "QA-TEST-" in query and "$hide_demo" in query and "$site_id" in query, query
+            assert params["site_id"] == "SITE-A" and params["hide_demo"] is True
 
 
 def test_recurring_failure_assets_have_a_history_card_that_matches_their_work_orders(docs, sc):

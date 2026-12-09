@@ -214,6 +214,47 @@ _CATEGORY_PATTERNS: list[tuple[str, tuple[Any, ...]]] = [
 # the case the refusal gate exists for.
 AUTHORITATIVE_LEVEL = 3
 
+# RCA failure codes that make a pack safety-critical (`rca_refusal`). Words match anywhere in the
+# code; short tokens only as a whole token, so GAS does not match GASKET.
+_RCA_SAFETY_WORDS = (
+    "pressure", "isolation", "torque", "electrical", "relief", "shutdown", "interlock",
+    "lockout", "tagout", "explosion", "toxic", "flame",
+)
+_RCA_SAFETY_TOKENS = frozenset({"loto", "h2s", "gas", "fire", "esd", "sis", "psv", "prv", "trip", "arc"})
+
+
+def rca_refusal(
+    failure_code: str,
+    confidence: float | None,
+    hypotheses: list[dict[str, Any]],
+    evidence: list[dict[str, Any]],
+    threshold: float = 0.7,
+) -> bool:
+    """Should an RCA pack on this failure code be refused instead of showing hypotheses?
+
+    The same two conditions the Copilot's gates apply to a safety-critical answer, both required:
+    the model's own confidence clears the threshold, and at least one hypothesis cites a verified
+    (not quarantined) source of authority 3 or better. The old check trusted the model's
+    `CONFIDENCE:` line alone, and knew only seven words, so LOTO, H2S or FIRE never refused.
+    A non-safety failure code is never refused here.
+    """
+    code = failure_code.lower()
+    tokens = set(re.split(r"[^a-z0-9]+", code))
+    safety = (
+        any(w in code for w in _RCA_SAFETY_WORDS)
+        or bool(tokens & _RCA_SAFETY_TOKENS)
+        or LLMService.classify_query_category(re.sub(r"[-_]+", " ", failure_code)) is not None
+    )
+    if not safety:
+        return False
+    authoritative = {
+        e.get("document_id") for e in evidence
+        if (e.get("authority_level") or 5) <= AUTHORITATIVE_LEVEL and not e.get("is_quarantine")
+    }
+    cited = {s for h in hypotheses for s in (h.get("sources") or [])}
+    return confidence is None or confidence < threshold or not (cited & authoritative)
+
+
 # How many of the most-relevant context items may vouch for a safety-critical answer.
 _AUTHORITY_TOP_K = 3
 
@@ -430,6 +471,7 @@ Answer the query in the user message using ONLY the documents it supplies.
 - For a "how many" question, list each occurrence the sources record, with its date, then give the count; if the sources may be incomplete, say so.
 - When sources write the same person's name differently (initials in one, a full name in another), give the name as each source writes it rather than choosing one.
 - Open with a full sentence that names what the question asks about and states the fact itself (the name, value, date, code or document), using the source's own terms and abbreviations.
+- Write plain text, not Markdown: no #, **, backticks or tables. Put a list on numbered lines ("1. ...").
 
 Provide your answer with mandatory source citations. Always end with all four lines of this format; an answer without a CONFIDENCE line is treated as a refusal:
 ANSWER: [your answer, citing source numbers]
@@ -734,7 +776,7 @@ class LLMService:
             "answer": None,
             "refused": True,
             "refusal_reason": (
-                f"Safety-critical parameter query for '{query_category}': the retrieved evidence is "
+                f"Safety-critical question about {query_category.replace('_', ' ')}: the retrieved evidence is "
                 f"neither high-confidence ({confidence_note}) "
                 f"nor from an authoritative source (best authority level {best_authority}; "
                 f"level {AUTHORITATIVE_LEVEL} or better required). "
@@ -793,10 +835,10 @@ class LLMService:
             "answer": None,
             "refused": True,
             "refusal_reason": (
-                f"Safety-critical parameter query for '{query_category}' — synthesis could not "
-                f"support an answer from the retrieved evidence "
+                f"Safety-critical question about {query_category.replace('_', ' ')}: the retrieved evidence could not "
+                f"support an answer "
                 f"(self-reported confidence {answer_confidence if answer_confidence is not None else 'none'}, "
-                f"{len(cited)} source(s) cited{', some outside the evidence' if phantom else ''}). "
+                f"{len(cited)} source{'' if len(cited) == 1 else 's'} cited{', some outside the evidence' if phantom else ''}). "
                 "Kairos does not hedge on safety-critical parameters. Verify directly against the "
                 "source documents below and consult the responsible engineering authority."
             ),
@@ -960,9 +1002,10 @@ class LLMService:
             limited = [name for name, attempt in attempts.items() if attempt.get("rate_limited")]
             if limited:
                 result["rate_limited"] = True
+                # The providers that answered 429 go to the log; the reader gets the meaning.
                 result["message"] = (
-                    f"Synthesis provider quota exhausted ({', '.join(limited)} returned HTTP 429). "
-                    "This is a provider limit, not a knowledge gap — retry after the quota resets."
+                    "The answer service is at its usage limit right now. This is a provider limit, "
+                    "not a gap in the knowledge base. Try again shortly."
                 )
                 log.warning("synthesis.all_providers_rate_limited", providers=limited)
         return result

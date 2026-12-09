@@ -15,8 +15,9 @@ describe("VoiceCapturePage", () => {
     expect(screen.getByTestId("field-voice-workspace")).toHaveClass("max-w-[1400px]");
     expect(screen.getByTestId("field-voice-layout")).toHaveClass("lg:grid-cols-[minmax(0,1fr)_300px]");
     expect(screen.getByTestId("field-voice-capture")).toHaveTextContent("Start recording");
-    expect(screen.getByTestId("field-voice-context")).toHaveTextContent("Engineering review");
-    expect(screen.getByLabelText(/Asset \/ work-order tag/)).toHaveClass("min-h-11");
+    expect(screen.getByTestId("field-voice-context")).toHaveTextContent("From field note to governed fact");
+    expect(screen.getByLabelText(/Asset or work order tag/)).toHaveClass("min-h-[52px]", "text-[16px]");
+    expect(screen.getByLabelText(/Asset or work order tag/)).toHaveAttribute("aria-required", "true");
   });
 
   it("uses the full workspace title size, not the compact detail-view size", () => {

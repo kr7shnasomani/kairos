@@ -10,8 +10,10 @@ vi.mock("@/lib/api", () => ({
   getToken: () => null,
 }));
 
+// One source: an answer with none is withheld (no claim without provenance).
 const answer = (text: string): CopilotAnswer => ({
-  answer: text, sources: [], confidence: 0.9, refused: false, safety_critical: false,
+  answer: text, sources: [{ document_id: "DOC-1", title: "Seal record", authority_level: 4, excerpt: "" }],
+  confidence: 0.9, refused: false, safety_critical: false,
 });
 
 describe("CopilotPage", () => {
@@ -30,6 +32,20 @@ describe("CopilotPage", () => {
     expect(screen.getByTestId("copilot-composer")).toBeInTheDocument();
     expect(screen.getByLabelText("Ask the copilot")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+  });
+
+  // The composer is a growing text box: Enter sends, Shift+Enter adds a line.
+  it("sends on Enter and keeps Shift+Enter for a new line", async () => {
+    vi.mocked(synthesize).mockResolvedValueOnce(answer("ENTER ANSWER"));
+    render(<CopilotPage />);
+    const box = screen.getByLabelText("Ask the copilot");
+
+    fireEvent.change(box, { target: { value: "Seal history of P-1101A" } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(synthesize).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(await screen.findByText("ENTER ANSWER")).toBeInTheDocument();
   });
 
   it("drops a late answer from a conversation the user already left with New chat", async () => {

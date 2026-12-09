@@ -25,7 +25,7 @@ describe("CrossSiteAlertsPage", () => {
     });
     render(<CrossSiteAlertsPage />);
     const card = await screen.findByTestId("cross-site-pattern");
-    expect(within(card).getByRole("heading")).toHaveTextContent("Seal on Rotating centrifugal pump");
+    expect(within(card).getByRole("heading")).toHaveTextContent("Seal failures on Rotating centrifugal pump");
     expect(card).toHaveTextContent("Advisory");
     const rows = within(card).getAllByRole("row").slice(1);
     expect(rows[0]).toHaveTextContent("SITE_A");
@@ -33,10 +33,21 @@ describe("CrossSiteAlertsPage", () => {
     expect(rows[1]).toHaveTextContent("Not seen here");
   });
 
+  it("names sites from the server's map and keeps the card a warning, not an alarm", async () => {
+    live({
+      site_names: { SITE_A: "Bharuch Complex" },
+      patterns: [{ equipment_class: "pump", failure_family: "seal", kind: "shared", total_events: 4, sites: [{ site_id: "SITE_A", events: 4, assets_affected: 1, assets_in_class: 1, last_seen: null }] }],
+    });
+    render(<CrossSiteAlertsPage />);
+    const card = await screen.findByTestId("cross-site-pattern");
+    expect(within(card).getAllByRole("row")[1]).toHaveTextContent("Bharuch Complex");
+    expect(within(card).getByText("Seen at more than one site").className).not.toMatch(/danger/);
+  });
+
   it("shows an unmapped failure code in sentence case, not capitals", async () => {
     live({ patterns: [{ equipment_class: "valve_isolation", failure_family: "ACTUATOR", kind: "shared", total_events: 4, sites: [] }] });
     render(<CrossSiteAlertsPage />);
-    expect(await screen.findByRole("heading", { level: 2 })).toHaveTextContent("Actuator on Valve isolation");
+    expect(await screen.findByRole("heading", { level: 2 })).toHaveTextContent("Actuator failures on Valve isolation");
   });
 
   it("says there is nothing to compare when the account covers one site (no fabricated alerts)", async () => {

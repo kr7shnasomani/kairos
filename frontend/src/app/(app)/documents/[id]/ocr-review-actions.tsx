@@ -15,13 +15,13 @@ const COPY: Record<Decision, { title: string; body: string; confirm: string; don
     title: "Release for extraction",
     body: "You have checked the original scan and it is legible. Extraction runs again past the confidence gate. What it reads still enters the graph unverified, and low-confidence entities still go to quarantine.",
     confirm: "Release scan",
-    done: "Released — extraction is running again.",
+    done: "Released. Extraction is running again.",
   },
   reject: {
     title: "Reject scan",
     body: "The scan is not legible enough to extract from. Nothing is read from it. The original stays in the vault; ingest a clearer rescan as a new document.",
     confirm: "Reject scan",
-    done: "Rejected — nothing will be extracted from this scan.",
+    done: "Rejected. Nothing will be extracted from this scan.",
   },
 };
 
@@ -68,7 +68,7 @@ export function OcrReviewActions({ documentId }: { documentId: string }) {
           <p className="text-body text-muted">{COPY[open].body}</p>
           <label className="mt-4 flex flex-col gap-1 text-caption">
             <span className="font-semibold text-ink">Review note</span>
-            <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={1000} placeholder="optional — recorded in the audit trail" className="rounded-lg border border-line bg-surface px-2.5 py-2 text-body" />
+            <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={1000} placeholder="Optional, recorded in the audit trail" className="rounded-lg border border-line bg-surface px-2.5 py-2 text-body" />
           </label>
           {error && <p role="alert" className="mt-3 text-caption text-danger">{error}</p>}
           <div className="mt-4 flex justify-end gap-2">

@@ -7,6 +7,8 @@ a hardcoded `"verification_status": "unverified"` string, so no reviewer action 
 what the drawing reported.
 """
 
+import asyncio
+
 from api.services.topology import SAFETY_CRITICAL_GROUPS, TopologyVerificationService
 
 DOC = "DOC-PID-1"
@@ -251,26 +253,34 @@ def _element(label, group, auth=3):
     }
 
 
-async def test_topology_evidence_is_anchored_to_the_asset_in_the_question():
+async def _no_fixtures(_sb):
+    return set()
+
+
+async def test_topology_evidence_is_anchored_to_the_asset_in_the_question(monkeypatch):
     """Evidence must carry the queried tag as `asset_id`, or `_authority_candidates`' same-asset
     filter drops it and admitting topology achieves nothing."""
+    from api.routers import search as search_router
     from api.routers.search import _verified_topology_evidence
 
     graph = _FakeGraph({"V-247": [_element("XV-203", "isolation_valves")]})
-    ev = await _verified_topology_evidence("isolation boundary for V-247?", graph)
+    monkeypatch.setattr(search_router, "fixture_document_ids", _no_fixtures)
+    ev = await _verified_topology_evidence("isolation boundary for V-247?", graph, None, supabase=object())
 
     assert graph.asked == ["V-247"]
     assert [e["asset_id"] for e in ev] == ["V-247"]
     assert ev[0]["relevance_score"] is not None  # or the scored branch is skipped entirely
 
 
-async def test_topology_evidence_keeps_the_edges_own_authority():
+async def test_topology_evidence_keeps_the_edges_own_authority(monkeypatch):
     """Topology is not privileged for being topology — it clears the gate only if the edge it came
     from already would. An authority-4 edge must not arrive as authority 3."""
+    from api.routers import search as search_router
     from api.routers.search import _verified_topology_evidence
 
     graph = _FakeGraph({"V-247": [_element("XV-203", "isolation_valves", auth=4)]})
-    ev = await _verified_topology_evidence("isolate V-247", graph)
+    monkeypatch.setattr(search_router, "fixture_document_ids", _no_fixtures)
+    ev = await _verified_topology_evidence("isolate V-247", graph, None, supabase=object())
 
     assert ev[0]["authority_level"] == 4
 
@@ -308,3 +318,79 @@ def test_only_isolation_queries_admit_topology():
     from api.routers.search import _TOPOLOGY_EVIDENCE_CATEGORIES
 
     assert _TOPOLOGY_EVIDENCE_CATEGORIES == {"isolation_interlock_sequence"}
+
+
+def test_a_fixture_topology_is_never_verified_or_canonical():
+    """Red team 2026-11-30: a demo fixture on a real drawing showed "Canonical, 11 of 11 verified",
+    because the loader confirmed every element. A fixture never counts."""
+    from api.services.topology import as_fixture, is_fixture
+
+    statuses = {
+        "V-1": {"element_group": "isolation_boundaries", "verification_status": "verified"},
+        "F-1": {"element_group": "instrumentation_loops", "verification_status": "verified"},
+    }
+    summary = TopologyVerificationService.summarize(statuses)
+    assert summary["canonical_ready"] is True  # what the stored rows say
+
+    assert is_fixture({"topology_source": "demo_fixture"})
+    assert not is_fixture({"topology_source": "vision_model"})
+    assert not is_fixture({})
+    fixed, elements = as_fixture(summary, statuses)
+    assert fixed["canonical_ready"] is False
+    assert fixed["elements_verified"] == 0 and fixed["safety_critical_verified"] == 0
+    assert {e["verification_status"] for e in elements.values()} == {"unverified"}
+
+
+def test_fixture_elements_never_reach_copilot_evidence_or_permit_briefs(monkeypatch):
+    """Red team 2026-11-30: the demo loader once marked a fixture's elements verified in the graph,
+    and two readers took verified topology at face value: the Copilot's topology evidence and the
+    isolation section of permit briefs."""
+    import asyncio
+
+    from api.routers import search as search_router
+    from api.services import brief_engine as brief_module
+
+    rows = [
+        {"element_id": "XV-1", "label": "XV-1", "element_type": "valve", "document_id": "DOC-FIX", "authority_level": 3, "confidence": 0.9},
+        {"element_id": "XV-2", "label": "XV-2", "element_type": "valve", "document_id": "DOC-REAL", "authority_level": 3, "confidence": 0.9},
+    ]
+
+    class Graph:
+        async def get_verified_topology_for_asset(self, _tag, limit=20):
+            return rows
+
+    async def fixtures(_sb):
+        return {"DOC-FIX"}
+
+    monkeypatch.setattr(search_router, "fixture_document_ids", fixtures)
+    monkeypatch.setattr(brief_module, "fixture_document_ids", fixtures)
+
+    evidence = asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, supabase=object()))
+    assert {e["document_id"] for e in evidence} == {"DOC-REAL"}
+
+    engine = object.__new__(brief_module.BriefEngine)
+    engine.graph, engine.supabase = Graph(), object()
+    elements = asyncio.run(engine._asset_pid_topology("V-247"))
+    assert [e["element"] for e in elements] == ["XV-2"]
+
+
+def test_failed_fixture_lookup_admits_no_topology(monkeypatch):
+    """A Supabase blip used to return an empty fixture set, letting a stand-in drawing's isolation
+    points into permit briefs and answers. Unknown now means none."""
+    from api.routers import search as search_router
+    from api.services import brief_engine as brief_module
+
+    class Graph:
+        async def get_verified_topology_for_asset(self, _tag, limit=20):
+            return [{"element_id": "XV-1", "label": "XV-1", "element_type": "valve", "document_id": "DOC-FIX", "authority_level": 3, "confidence": 0.9}]
+
+    async def failed(_sb):
+        return None
+
+    monkeypatch.setattr(search_router, "fixture_document_ids", failed)
+    monkeypatch.setattr(brief_module, "fixture_document_ids", failed)
+
+    assert asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, supabase=object())) == []
+    engine = object.__new__(brief_module.BriefEngine)
+    engine.graph, engine.supabase = Graph(), object()
+    assert asyncio.run(engine._asset_pid_topology("V-247")) == []

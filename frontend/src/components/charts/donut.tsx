@@ -32,9 +32,14 @@ export function Donut({
   const total = data.reduce((sum, d) => sum + (Number.isFinite(d.value) ? d.value : 0), 0);
   if (data.length === 0 || total <= 0) return null;
 
+  // One readable summary instead of Recharts' accessibility layer, which made the SVG a tab stop
+  // named by its concatenated text ("657total gaps") that did nothing on Enter.
+  const summary = `${centerLabel ? `${fmtCompact(total)} ${centerLabel}: ` : ""}${data.map((d) => `${d.label} ${d.value}`).join(", ")}`;
+
   return (
+    <div role="img" aria-label={summary}>
     <ResponsiveContainer width="100%" height={height}>
-      <PieChart>
+      <PieChart accessibilityLayer={false}>
         <Pie
           data={data}
           dataKey="value"
@@ -80,5 +85,6 @@ export function Donut({
         <Tooltip content={<ChartTooltip />} />
       </PieChart>
     </ResponsiveContainer>
+    </div>
   );
 }

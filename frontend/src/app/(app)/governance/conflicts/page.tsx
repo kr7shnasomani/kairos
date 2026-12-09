@@ -2,29 +2,48 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { getConflicts, resolveConflict } from "@/lib/api";
+import { getConflictTotal, getConflicts, getMocList, resolveConflict } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { Button, DataTable, EmptyState, FilterTabs, PageHeader } from "@/components/ui";
+import { plainError } from "@/lib/utils";
+import { Button, DataTable, EmptyState, FilterTabs, Modal, PageHeader } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
-import { buildColumns, type ConflictRow } from "./_components/columns";
+import { buildColumns, winningLabel, type ConflictRow } from "./_components/columns";
 
 import { Icon } from "@/components/icon";
-const TEST_PREFIXES = ["ASSET-TEST-", "ASSET-EV-", "ASSET-DEDUP-"];
-const isTestData = (c: ConflictRow) => TEST_PREFIXES.some((p) => c.asset_id?.startsWith(p));
 
+/** The Undecided tab is open plus pending MoC, so it asks for both undecided statuses. */
+const STATUS_QUERY: Record<string, string | undefined> = { open: "open,pending_moc", resolved: "resolved", all: undefined };
 
 export default function ConflictsPage() {
-  // Spec §5: params unchanged — same zero-arg getConflicts() call as before.
-  const state = useFetch(() => getConflicts(), []);
+  const [statusFilter, setStatusFilter] = useState("open");
+  const [trackFilter, setTrackFilter] = useState("all");
+  // The list is filtered by the server, so a status tab is never cut short by a page limit.
+  const state = useFetch(() => getConflicts(STATUS_QUERY[statusFilter]), [statusFilter]);
   const loading = state.status === "loading";
   const hasData = state.status === "live";
 
+  // Counts are server totals (limit=1), the same queries the governance hub reads.
+  const [reloadCounts, setReloadCounts] = useState(0);
+  const totals = useFetch(async () => {
+    const [open, pendingMoc, resolvedTotal, overdue] = await Promise.all(
+      ["status=open", "status=pending_moc", "status=resolved", "overdue=true"].map((f) => getConflictTotal(f)),
+    );
+    return { data: { open, pendingMoc, resolved: resolvedTotal, overdue }, source: "live" as const };
+  }, [reloadCounts]);
+  const counts = totals.status === "live" ? totals.data : null;
+
+  // Engineering conflicts link straight to their own MoC when one exists.
+  const mocs = useFetch(() => getMocList(), []);
+  const mocByConflict = useMemo(() => {
+    const map = new Map<string, string>();
+    if (mocs.status === "live") for (const m of mocs.data.items) if (m.conflict_id) map.set(m.conflict_id, m.moc_id);
+    return map;
+  }, [mocs]);
+
   const [resolved, setResolved] = useState<ReadonlySet<string>>(new Set());
+  const [confirm, setConfirm] = useState<ConflictRow | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState("open");
-  const [trackFilter, setTrackFilter] = useState("all");
-  const [showTestData, setShowTestData] = useState(false);
   const [nowMs, setNowMs] = useState(0);
 
   useEffect(() => {
@@ -41,35 +60,31 @@ export default function ConflictsPage() {
   }, [state, hasData, resolved]);
 
   async function resolve(c: ConflictRow) {
+    setConfirm(null);
     setBusy(c.conflict_id);
     setError(null);
     setResolved((s) => new Set(s).add(c.conflict_id));
     try {
       await resolveConflict(c.conflict_id, { decision: "accept_higher_authority" });
-    } catch {
+      setReloadCounts((n) => n + 1);
+    } catch (e) {
       setResolved((s) => { const next = new Set(s); next.delete(c.conflict_id); return next; });
-      setError(`Could not resolve ${c.conflict_id} — backend offline or rejected.`);
+      setError(`Could not resolve the conflict. ${e instanceof Error ? plainError(e) : ""}`.trim());
     } finally {
       setBusy(null);
     }
   }
 
-  const scoped = useMemo(() => items.filter((c) => showTestData || !isTestData(c)), [items, showTestData]);
-  const counts = useMemo(() => ({
-    open: scoped.filter((c) => c.status === "open").length,
-    pendingMoc: scoped.filter((c) => c.status === "pending_moc").length,
-    resolved: scoped.filter((c) => c.status === "resolved").length,
-    overdue: scoped.filter((c) => c.status !== "resolved" && c.is_overdue).length,
-  }), [scoped]);
-
-  const rows = useMemo(() => scoped.filter((c) => {
+  const rows = useMemo(() => items.filter((c) => {
     if (statusFilter === "open" && c.status === "resolved") return false;
     if (statusFilter === "resolved" && c.status !== "resolved") return false;
-    if (trackFilter !== "all" && c.track !== trackFilter) return false;
-    return true;
-  }), [scoped, statusFilter, trackFilter]);
+    return trackFilter === "all" || c.track === trackFilter;
+  }), [items, statusFilter, trackFilter]);
 
-  const columns = useMemo(() => buildColumns(nowMs, busy, resolve), [nowMs, busy]);
+  const columns = useMemo(
+    () => buildColumns(nowMs, busy, setConfirm, (id) => mocByConflict.get(id)),
+    [nowMs, busy, mocByConflict],
+  );
   const hasFilters = statusFilter !== "all" || trackFilter !== "all";
 
   return (
@@ -86,28 +101,32 @@ export default function ConflictsPage() {
       />
 
       <section data-testid="conflicts-summary" className="mt-5">
-        <StatPills
-          loading={loading}
-          pills={[
-            { key: "open", label: "Open", value: counts.open },
-            { key: "pending_moc", label: "Pending MoC", value: counts.pendingMoc },
-            { key: "resolved", label: "Resolved", value: counts.resolved },
-            { key: "overdue", label: "SLA overdue", value: counts.overdue, tone: "danger" },
-          ]}
-        />
+        {(totals.status === "loading" || counts) && (
+          <StatPills
+            loading={totals.status === "loading"}
+            pills={[
+              { key: "open", label: "Open", value: counts?.open ?? 0 },
+              { key: "pending_moc", label: "Pending MoC", value: counts?.pendingMoc ?? 0 },
+              { key: "resolved", label: "Resolved", value: counts?.resolved ?? 0 },
+              { key: "overdue", label: "SLA overdue", value: counts?.overdue ?? 0, tone: "danger" },
+            ]}
+          />
+        )}
       </section>
 
       <section data-testid="conflicts-filters" className="mt-4 flex flex-wrap items-center gap-3">
         <FilterTabs
+          label="Status"
           tabs={[
-            { key: "all", label: "All" },
-            { key: "open", label: "Open", count: counts.open + counts.pendingMoc },
-            { key: "resolved", label: "Resolved" },
+            { key: "all", label: "All", count: counts ? counts.open + counts.pendingMoc + counts.resolved : undefined },
+            { key: "open", label: "Undecided", count: counts ? counts.open + counts.pendingMoc : undefined },
+            { key: "resolved", label: "Resolved", count: counts?.resolved },
           ]}
           active={statusFilter}
           onChange={setStatusFilter}
         />
         <FilterTabs
+          label="Track"
           tabs={[
             { key: "all", label: "All tracks" },
             { key: "administrative", label: "Administrative" },
@@ -116,14 +135,10 @@ export default function ConflictsPage() {
           active={trackFilter}
           onChange={setTrackFilter}
         />
-        <label className="ml-auto flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-label text-muted hover:bg-surface-2">
-          <input type="checkbox" checked={showTestData} onChange={(e) => setShowTestData(e.target.checked)} className="size-4 rounded accent-accent" />
-          Show test data
-        </label>
       </section>
 
       {error && (
-        <p className="mt-3 rounded-lg border border-[color-mix(in_srgb,var(--danger)_35%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_8%,var(--surface))] px-3 py-2 text-caption text-danger">
+        <p role="alert" className="mt-3 rounded-lg border border-[color-mix(in_srgb,var(--danger)_35%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_8%,var(--surface))] px-3 py-2 text-caption text-danger">
           {error}
         </p>
       )}
@@ -136,17 +151,32 @@ export default function ConflictsPage() {
           </div>
         ) : (
           <DataTable<ConflictRow>
-            key={`${statusFilter}:${trackFilter}:${showTestData}`}
+            key={`${statusFilter}:${trackFilter}`}
             columns={columns}
             rows={rows}
             keyFn={(r) => r.conflict_id}
             pageSize={25}
             loading={loading}
-            emptyState={<EmptyState message={hasFilters && scoped.length > 0 ? "No conflicts match the current filters." : "No conflicts — knowledge is consistent ✓"} />}
+            minWidth={960}
+            emptyState={<EmptyState message={hasFilters && items.length > 0 ? "No conflicts match the current filters." : "No conflicts. Knowledge is consistent."} />}
           />
         )}
-        {hasData && <p className="tabular mt-2 text-label text-muted">{rows.length} of {scoped.length} conflicts</p>}
       </section>
+
+      {confirm && (
+        <Modal title="Resolve conflict" onClose={() => setConfirm(null)}>
+          <div className="flex flex-col gap-3">
+            <p className="text-caption text-muted">
+              The higher-authority source stands: <span className="font-semibold text-ink">{winningLabel(confirm)}</span> becomes
+              the accepted value, and the decision is recorded in the audit trail.
+            </p>
+            <div className="flex items-center gap-2">
+              <Button variant="primary" onClick={() => resolve(confirm)}>Keep {winningLabel(confirm)}</Button>
+              <Button variant="ghost" onClick={() => setConfirm(null)}>Cancel</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

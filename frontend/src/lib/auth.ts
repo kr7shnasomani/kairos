@@ -1,4 +1,4 @@
-import { API_BASE, clearSession, fetchWithSession, getToken, storeSession } from "./api";
+import { API_BASE, clearSession, expireSession, fetchWithSession, getToken, storeSession } from "./api";
 import type { User } from "./types";
 
 // Real auth against POST /auth/login (Supabase-backed). Tokens live in localStorage;
@@ -22,10 +22,25 @@ export async function login(email: string, password: string): Promise<void> {
       signal: AbortSignal.timeout(8000),
     });
   } catch {
-    throw new Error("Sign-in timed out — backend unreachable.");
+    throw new Error("Cannot reach the server. Check your connection and try again.");
   }
-  if (!res.ok) throw new Error(res.status === 401 ? "Invalid email or password." : `Sign-in failed (${res.status}).`);
+  if (!res.ok) {
+    throw new Error(
+      res.status === 401
+        ? "Invalid email or password."
+        : res.status === 429
+          ? "Too many failed attempts. Try again in 15 minutes."
+          : res.status === 503
+            ? "Sign-in is unavailable right now. Try again shortly."
+            : "Sign-in failed. Try again shortly.",
+    );
+  }
   const data = (await res.json()) as LoginResponse;
+  // A fresh sign-in is a clean slate for this tab. Signing in over a live session used to keep
+  // the previous user's Copilot history and leave their session unrevoked; expireSession ends it
+  // but keeps the offline queue, whose entries only replay for their own user (idb.ts).
+  if (getToken()) expireSession();
+  try { sessionStorage.clear(); } catch { /* storage disabled */ }
   storeSession(data.access_token, data.refresh_token);
   
   const { flushQueue } = await import("./idb");

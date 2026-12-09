@@ -1,4 +1,4 @@
-# Kairos — Database Reference
+# Databases
 
 Four persistence systems, each with a distinct responsibility. No system is interchangeable with another.
 
@@ -10,7 +10,7 @@ Four persistence systems, each with a distinct responsibility. No system is inte
 | **Elasticsearch 8.13** | Full-text exact search — keyword, tag, document retrieval | Local container · `9200` |
 | **Redis 7.2** | Event streams · EEMUA governor · Celery broker · dedup cache | Local container · `6379` |
 
-> **Aura note:** the Neo4j database is named after the instance (e.g. `2016aa75`), **not** `neo4j` — always
+> **Aura note:** the Neo4j database is named after the instance id (eight hex characters), **not** `neo4j` — always
 > open sessions with `database=settings.NEO4J_DATABASE`. Cloud Qdrant **requires payload indexes** on any
 > filter field (`asset_id`, `document_id`, `is_quarantine`) — `init_qdrant.py` creates them.
 

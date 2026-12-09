@@ -96,7 +96,9 @@ def test_a_network_failure_is_not_cached_as_a_rejection(monkeypatch):
         raise ConnectionError("supabase unreachable")
 
     monkeypatch.setattr(deps, "create_client", _down)
-    assert asyncio.run(resolve_token("good-tok", _settings())) is None
+    # Unavailable, not invalid: a 503 the client retries, never a 401 that signs the user out.
+    with pytest.raises(deps.AuthUnavailable):
+        asyncio.run(resolve_token("good-tok", _settings()))
     assert not deps._rejected_recently("good-tok")
 
 
@@ -174,7 +176,8 @@ def test_internal_key_uses_compare_digest(monkeypatch):
 
 def test_internal_key_mismatch_and_non_ascii_do_not_authenticate(monkeypatch):
     def _no_supabase(*a, **k):
-        raise RuntimeError("rejected")
+        from gotrue.errors import AuthInvalidJwtError
+        raise AuthInvalidJwtError("rejected")
 
     monkeypatch.setattr(deps, "create_client", _no_supabase)
     deps._auth_cache.clear()
@@ -263,6 +266,7 @@ class _MemRedis:
 
     def __init__(self):
         self.store: dict[str, int] = {}
+        self.ttl: dict[str, int] = {}
 
     async def mget(self, *keys):
         return [self.store.get(k) for k in keys]
@@ -271,11 +275,23 @@ class _MemRedis:
         self.store[key] = self.store.get(key, 0) + 1
         return self.store[key]
 
-    async def expire(self, *_a):
+    async def expire(self, key, seconds, nx=False):
+        if not (nx and key in self.ttl):
+            self.ttl[key] = seconds
         return True
 
     async def delete(self, key):
         self.store.pop(key, None)
+        self.ttl.pop(key, None)
+
+    def lapse(self):
+        """The window ends: every counter expires."""
+        self.store.clear()
+        self.ttl.clear()
+
+    async def decr(self, key):
+        self.store[key] = self.store.get(key, 0) - 1
+        return self.store[key]
 
 
 def _login_request(ip="203.0.113.9"):
@@ -283,11 +299,19 @@ def _login_request(ip="203.0.113.9"):
 
 
 def test_login_does_not_echo_upstream_error(monkeypatch):
-    monkeypatch.setattr(auth_router, "create_client", _raising_client("Invalid login credentials: no such user"))
+    monkeypatch.setattr(auth_router, "create_client", _rejecting_client())
     with pytest.raises(HTTPException) as exc:
         asyncio.run(auth_router.login(auth_router.LoginRequest(email="a@b.c", password="x"), _login_request(), _settings(), _MemRedis()))
     assert exc.value.status_code == 401
     assert exc.value.detail == "Invalid credentials"
+
+
+def test_an_outage_says_sign_in_is_unavailable_without_echoing_upstream(monkeypatch):
+    monkeypatch.setattr(auth_router, "create_client", _raising_client("Invalid login credentials: no such user"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(auth_router.login(auth_router.LoginRequest(email="a@b.c", password="x"), _login_request(), _settings(), _MemRedis()))
+    assert exc.value.status_code == 503
+    assert "no such user" not in exc.value.detail
 
 
 def _login_codes(redis, attempts, ip="203.0.113.9"):
@@ -325,7 +349,7 @@ def test_an_upstream_failure_is_not_counted_as_a_wrong_password(monkeypatch):
 
     monkeypatch.setattr(auth_router, "create_client", _raising_client("connection reset by peer"))
     assert _login_codes(_MemRedis(), login_throttle.MAX_FAILURES_PER_ACCOUNT + 2) == (
-        [401] * (login_throttle.MAX_FAILURES_PER_ACCOUNT + 2)
+        [503] * (login_throttle.MAX_FAILURES_PER_ACCOUNT + 2)
     )
 
 
@@ -333,10 +357,50 @@ def test_login_throttle_fails_open_when_redis_is_down():
     from api.services import login_throttle
 
     class _Down:
-        async def mget(self, *_a):
+        async def incr(self, *_a):
             raise ConnectionError("redis down")
 
-    assert asyncio.run(login_throttle.blocked(_Down(), "203.0.113.9", "a@b.c")) is False
+    assert asyncio.run(login_throttle.reserve(_Down(), "203.0.113.9", "a@b.c")) is False
+
+
+def test_a_parallel_burst_cannot_pass_the_check_together():
+    """The check used to read the counters before Supabase answered, so N concurrent attempts all
+    saw zero failures. Reserving first means the sixth concurrent attempt is already over."""
+    from api.services import login_throttle
+
+    redis = _MemRedis()
+
+    async def burst():
+        return await asyncio.gather(*(login_throttle.reserve(redis, "203.0.113.9", "a@b.c") for _ in range(8)))
+
+    over = asyncio.run(burst())
+    assert over.count(False) == login_throttle.MAX_FAILURES_PER_ACCOUNT
+    assert over.count(True) == 8 - login_throttle.MAX_FAILURES_PER_ACCOUNT
+
+
+def test_a_lost_expiry_heals_on_the_next_attempt():
+    """The expiry was set only on the first count, so a failed EXPIRE left a counter that never reset."""
+    from api.services import login_throttle
+
+    redis = _MemRedis()
+    asyncio.run(login_throttle.reserve(redis, "203.0.113.9", "a@b.c"))
+    redis.ttl.clear()  # the first EXPIRE was lost
+    asyncio.run(login_throttle.reserve(redis, "203.0.113.9", "a@b.c"))
+    assert set(redis.ttl) == set(redis.store)
+    assert set(redis.ttl.values()) == {login_throttle.WINDOW_SECONDS}
+
+
+def test_a_give_back_after_the_window_ended_never_goes_negative():
+    """DECR on an expired counter recreated it at -1 with no expiry: an extra guess for good."""
+    from api.services import login_throttle
+
+    redis = _MemRedis()
+    asyncio.run(login_throttle.reserve(redis, "203.0.113.9", "a@b.c"))
+    redis.lapse()
+    asyncio.run(login_throttle.release(redis, "203.0.113.9", "a@b.c"))
+    asyncio.run(login_throttle.clear_account(redis, "203.0.113.9", "a@b.c"))
+    assert all(v == 0 for v in redis.store.values())
+    assert set(redis.ttl) == set(redis.store)
 
 
 def test_refresh_does_not_echo_upstream_error(monkeypatch):

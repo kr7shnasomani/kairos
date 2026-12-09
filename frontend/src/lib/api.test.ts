@@ -236,7 +236,6 @@ describe("empty lists and the stream error frame", () => {
   it("rejects the answer when the stream carries an error frame", async () => {
     const sse = 'event: delta\ndata: {"text":"The pump"}\n\nevent: error\ndata: {"message":"Synthesis stream failed."}\n\n';
     vi.stubGlobal("fetch", vi.fn()
-      .mockResolvedValueOnce(json({ results: [{ document_id: "D-1", snippet: "s", title: "T" }] }))
       .mockResolvedValueOnce(new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } })));
 
     const { synthesize } = await import("./api");
@@ -248,7 +247,6 @@ describe("empty lists and the stream error frame", () => {
     localStorage.setItem("kairos-refresh", "refresh-token");
     const sse = 'event: done\ndata: {"answer":"ok","sources":[],"confidence":0.9,"refused":false,"safety_critical":false}\n\n';
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(json({ results: [{ document_id: "D-1", snippet: "s", title: "T" }] }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(json({ access_token: "fresh-token" }))
       .mockResolvedValueOnce(new Response(sse, { status: 200 }));
@@ -256,17 +254,59 @@ describe("empty lists and the stream error frame", () => {
 
     const { synthesize } = await import("./api");
     await expect(synthesize("why", undefined, undefined, () => {})).resolves.toMatchObject({ answer: "ok" });
-    expect(fetchMock.mock.calls[3][1].headers).toMatchObject({ Authorization: "Bearer fresh-token" });
+    expect(fetchMock.mock.calls[2][1].headers).toMatchObject({ Authorization: "Bearer fresh-token" });
     expect(localStorage.getItem("kairos-token")).toBe("fresh-token");
   });
 
   it("skips a frame it cannot parse and still finishes on done", async () => {
     const sse = 'event: delta\ndata: {not json\n\nevent: done\ndata: {"answer":"ok","sources":[],"confidence":0.9,"refused":false,"safety_critical":false}\n\n';
     vi.stubGlobal("fetch", vi.fn()
-      .mockResolvedValueOnce(json({ results: [{ document_id: "D-1", snippet: "s", title: "T" }] }))
       .mockResolvedValueOnce(new Response(sse, { status: 200 })));
 
     const { synthesize } = await import("./api");
     await expect(synthesize("why", undefined, undefined, () => {})).resolves.toMatchObject({ answer: "ok" });
+  });
+
+  // Red team 2026-11-30: the client ran GET /search first and posted it as `context`, which the
+  // server ignores, so every question ran the hybrid search twice.
+  it("asks the server once, and keeps its titles, citations and the reason text is withheld", async () => {
+    const sse =
+      'event: status\ndata: {"stage":"synthesizing","reason":"Safety-critical category"}\n\n' +
+      'event: done\ndata: {"answer":"ok","sources":[{"document_id":"D-1","title":"OEM manual","text":"Torque 40 Nm","authority_level":3,"vault_url":"v"},{"document_id":"D-2","title":"Field note","text":"x","authority_level":5}],"sources_used":[1],"confidence":0.9,"refused":false,"safety_critical":true}\n\n';
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(sse, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const onSources = vi.fn();
+
+    const { synthesize } = await import("./api");
+    const answer = await synthesize("torque?", undefined, onSources, () => {});
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/search/synthesize/stream");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ query: "torque?" });
+    expect(onSources).toHaveBeenCalledWith(expect.objectContaining({ is_synthesizing: true, status_reason: "Safety-critical category" }));
+    expect(answer.sources.map((x) => [x.title, x.excerpt, x.cited])).toEqual([["OEM manual", "Torque 40 Nm", true], ["Field note", "x", false]]);
+    expect(answer.sources[0].vault_url).toBe("v");
+  });
+});
+
+describe("overview adapters", () => {
+  beforeEach(() => vi.resetModules());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the cross-site site names, so the page shows names rather than ids", async () => {
+    const body = { patterns: [], sites: ["SITE_DEMO"], site_names: { SITE_DEMO: "Bharuch Complex" }, window_days: 180, min_events: 2 };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 200 })));
+    const { getCrossSitePatterns } = await import("./api");
+    expect((await getCrossSitePatterns()).data.site_names).toEqual({ SITE_DEMO: "Bharuch Complex" });
+  });
+
+  it("asks for the event summary in the viewer's days", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ total: 0, by_priority: {}, by_type: {}, daily: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { getEventSummary } = await import("./api");
+    await getEventSummary({ priority: "high" });
+    const url = new URL(String(fetchMock.mock.calls[0][0]), "http://x");
+    expect(url.searchParams.get("tz_offset")).toBe(String(-new Date().getTimezoneOffset()));
+    expect(url.searchParams.get("priority")).toBe("high");
   });
 });

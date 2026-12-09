@@ -9,6 +9,8 @@ vi.mock("@/lib/api", () => ({
   getToken: () => null,
   getConflicts: mocks.getConflicts,
   resolveConflict: mocks.resolveConflict,
+  getConflictTotal: vi.fn(async (filter: string) => ({ "status=open": 4, "status=pending_moc": 6, "status=resolved": 3, "overdue=true": 10 })[filter]),
+  getMocList: vi.fn(async () => ({ data: { items: [{ moc_id: "MOC-9", conflict_id: "CONF-2", status: "draft" }], total: 1 }, source: "live" })),
 }));
 
 function item(i: number, over: Partial<Conflict> = {}): Conflict {
@@ -37,8 +39,11 @@ describe("ConflictsPage", () => {
 
     await waitFor(() => expect(screen.getByText("CONF-0")).toBeInTheDocument());
     expect(document.querySelectorAll("tbody tr").length).toBeLessThanOrEqual(25);
-    expect(screen.getByText(/Showing 1–25 of 10000/)).toBeInTheDocument();
-    expect(screen.getByTestId("conflicts-summary")).toHaveTextContent("Open");
+    expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument();
+    // Counts are the server's totals, not the length of the fetched page.
+    await waitFor(() => expect(screen.getByTestId("conflicts-summary")).toHaveTextContent("Open4"));
+    expect(screen.getByTestId("conflicts-summary")).toHaveTextContent("SLA overdue10");
+    expect(mocks.getConflicts).toHaveBeenCalledWith("open,pending_moc");
   });
 
   it("resolves an administrative conflict optimistically and hides engineering resolve", async () => {
@@ -49,9 +54,12 @@ describe("ConflictsPage", () => {
 
     await waitFor(() => expect(screen.getByText("CONF-1")).toBeInTheDocument());
     // Engineering row routes to MoC instead of exposing a resolve action.
-    expect(screen.getByRole("link", { name: "MoC required ›" })).toHaveAttribute("href", "/governance/moc");
+    await waitFor(() => expect(screen.getByRole("link", { name: "MoC required ›" })).toHaveAttribute("href", "/governance/moc/MOC-9"));
 
+    // Resolving asks first, naming the value that will stand.
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(mocks.resolveConflict).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Keep 1" }));
     await waitFor(() => expect(mocks.resolveConflict).toHaveBeenCalledWith("CONF-1", { decision: "accept_higher_authority" }));
     // Optimistic: still under the default "Open" tab the row drops out.
     await waitFor(() => expect(screen.queryByText("CONF-1")).not.toBeInTheDocument());
@@ -60,7 +68,7 @@ describe("ConflictsPage", () => {
   it("shows the tailored empty state and an error surface with retry", async () => {
     respond([]);
     render(<ConflictsPage />);
-    await waitFor(() => expect(screen.getByText("No conflicts — knowledge is consistent ✓")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("No conflicts. Knowledge is consistent.")).toBeInTheDocument());
     cleanup();
 
     mocks.getConflicts.mockRejectedValueOnce(new Error("offline"));

@@ -16,7 +16,7 @@ export const MDM_ROLES: Role[] = ["engineer", "admin"];
 export function RegisterAssetAction() {
   const role = useRole();
   if (!visibleTo(MDM_ROLES, role)) return null;
-  return <ButtonLink href="/assets/register">Register asset</ButtonLink>;
+  return <ButtonLink href="/assets/register" variant="primary">Register asset</ButtonLink>;
 }
 
 export function IdentityConfirmAction() {

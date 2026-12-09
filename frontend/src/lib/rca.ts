@@ -28,8 +28,8 @@ const SEAL_PACK: RcaPack = {
     { hypothesis: "Incorrect seal variant (MS-4470-A) installed at the last overhaul.", evidence_weight: 0.37, sources: ["OEM-BULL-MS44-r3"] },
   ],
   supporting_documents: [
-    { document_id: "DOC-P101-FAILURE-HIST", title: "EQ-101 Failure History Report", authority_level: 2, confidence: 0.91 },
-    { document_id: "OEM-BULL-MS44-r3", title: "Seal Series MS-44 Service Bulletin r3", authority_level: 3, confidence: 0.88 },
+    { document_id: "DOC-P101-FAILURE-HIST", title: "EQ-101 Failure History Report", authority_level: 2, match: 0.91 },
+    { document_id: "OEM-BULL-MS44-r3", title: "Seal Series MS-44 Service Bulletin r3", authority_level: 3, match: 0.88 },
   ],
   confidence: 0.85,
   refused: false,
@@ -50,7 +50,7 @@ const FOUL_PACK: RcaPack = {
     { hypothesis: "Clean-in-place interval is too long for current water quality.", evidence_weight: 0.48, sources: ["DOC-HX3-FOULING"] },
   ],
   supporting_documents: [
-    { document_id: "DOC-HX3-FOULING", title: "HX-3xx fouling trend analysis", authority_level: 2, confidence: 0.86 },
+    { document_id: "DOC-HX3-FOULING", title: "HX-3xx fouling trend analysis", authority_level: 2, match: 0.86 },
   ],
   confidence: 0.8,
   refused: false,
@@ -66,8 +66,8 @@ const REFUSED_PACK: RcaPack = {
   ],
   hypotheses: [],
   supporting_documents: [
-    { document_id: "OISD-117-6.4", title: "OISD-117 §6.4 — Relief device setting", authority_level: 1, confidence: 0.97 },
-    { document_id: "SOP-PSV-004", title: "Pressure-relief device procedure", authority_level: 4, confidence: 0.9 },
+    { document_id: "OISD-117-6.4", title: "OISD-117 §6.4 — Relief device setting", authority_level: 1, match: 0.97 },
+    { document_id: "SOP-PSV-004", title: "Pressure-relief device procedure", authority_level: 4, match: 0.9 },
   ],
   confidence: 0.4,
   refused: true,

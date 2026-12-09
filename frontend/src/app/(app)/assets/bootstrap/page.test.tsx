@@ -56,6 +56,10 @@ describe("BootstrapPage", () => {
     expect(screen.getByTestId("alias-queue")).toHaveClass("rounded-xl", "bg-surface");
     expect(await screen.findByTestId("provisional-P-207")).toHaveClass("grid", "md:grid-cols-[minmax(0,1fr)_minmax(150px,0.55fr)_auto]");
     expect(screen.getByText("FSL-2240A")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "EQ-101" })).toHaveAttribute("href", "/assets/EQ-101");
+    // Red, not ink: a className text-danger used to lose to the ghost variant's text-ink.
+    expect(screen.getByRole("button", { name: "Reject alias FSL-2240A" })).toHaveClass("text-danger");
+    expect(screen.getByRole("button", { name: "Reject alias FSL-2240A" })).not.toHaveClass("text-ink");
   });
 
   it("confirms an identity with the record's own fields and refetches", async () => {
@@ -118,5 +122,6 @@ describe("BootstrapPage", () => {
 
     expect(await screen.findByText(/requires the/)).toHaveTextContent("requires the engineer or admin role");
     expect(screen.queryByRole("button", { name: "Confirm identity" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("identity-guardrail")).not.toBeInTheDocument();
   });
 });

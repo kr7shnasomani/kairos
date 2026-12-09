@@ -1,6 +1,6 @@
 """RCA timeline assembly — one entry per event, on one clock."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 _EPOCH = datetime.min.replace(tzinfo=UTC)
@@ -45,3 +45,10 @@ def merge_timeline(*sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     timeline = [*merged.values(), *unkeyed]
     timeline.sort(key=lambda e: as_utc(e.get("occurred_at")) or _EPOCH)
     return timeline
+
+
+def rca_window_end(incident: datetime) -> datetime:
+    """Exclusive end of an RCA window: the start of the day after the incident (naive means UTC).
+    The page sends the incident date at midnight, so the incident day itself stays in."""
+    inc = incident if incident.tzinfo else incident.replace(tzinfo=UTC)
+    return datetime.combine(inc.date(), time.min, tzinfo=inc.tzinfo) + timedelta(days=1)

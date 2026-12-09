@@ -53,6 +53,14 @@ def test_the_output_carries_no_free_text_or_person():
     assert set(out[0]) == {"equipment_class", "failure_family", "kind", "total_events", "sites"}
 
 
+
+def test_a_showcase_site_is_no_sister_of_a_real_one():
+    assets = [*ASSETS, {"asset_id": "D1", "equipment_class": "pump", "site_id": "SITE_DEMO"}]
+    # Recurring on the showcase pump: S1 and S2 run pumps but are real, so nothing warns them.
+    assert find_patterns([_wo("D1", "SEAL-FAIL"), _wo("D1", "SEAL-FAIL")], assets) == []
+    out = find_patterns([_wo("A1", "SEAL-FAIL"), _wo("A1", "SEAL-FAIL"), _wo("B1", "SEAL-FAIL")], assets)
+    assert [s["site_id"] for s in out[0]["sites"]] == ["S1", "S2"]
+
 async def test_search_with_another_sites_asset_id_is_404_before_any_read(monkeypatch):
     """`GET /search/?asset_id=` fed that asset straight to the graph arm, so a site-pinned role could
     read another site's facts by naming the asset."""

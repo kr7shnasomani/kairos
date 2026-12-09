@@ -245,6 +245,7 @@ async def run_ocr(
     import os
 
     from api.services.ocr import OCRService
+    from api.services.tenant import PIPELINE_SUBMITTER
 
     supabase = _get_supabase()
 
@@ -324,7 +325,7 @@ async def run_ocr(
                 "asset_id": None,
                 "content": f"PID element: {elem_id} ({elem_group})",
                 "input_type": "deviation_flag",
-                "submitted_by": "extraction_pipeline",
+                "submitted_by": PIPELINE_SUBMITTER,
                 "session_context": ctx,
             }, "source_document_id", document_id)
             element_count += 1
@@ -334,7 +335,7 @@ async def run_ocr(
             "asset_id": None,
             "content": f"PID_TOPOLOGY_MANIFEST:{document_id}",
             "input_type": "deviation_flag",
-            "submitted_by": "extraction_pipeline",
+            "submitted_by": PIPELINE_SUBMITTER,
             "session_context": {
                 "source_document_id": document_id,
                 "element_type": "topology_manifest",
@@ -540,6 +541,7 @@ async def link_to_graph(
     """
     from api.services.graph import GraphService
     from api.services.ner import NERService
+    from api.services.tenant import PIPELINE_SUBMITTER
 
     supabase = _get_supabase()
     graph = GraphService(_get_neo4j_driver())
@@ -685,7 +687,7 @@ async def link_to_graph(
                             "action": "ingest_lag_recorded",
                             "entity_type": "document",
                             "entity_id": document_id,
-                            "performed_by": "extraction_pipeline",
+                            "performed_by": PIPELINE_SUBMITTER,
                             "details": {
                                 "source_ts": _occurred_str,
                                 "ingested_ts": _ingested_str,
@@ -748,7 +750,7 @@ async def link_to_graph(
                             "action": "timestamp_drift_detected",
                             "entity_type": "document",
                             "entity_id": document_id,
-                            "performed_by": "extraction_pipeline",
+                            "performed_by": PIPELINE_SUBMITTER,
                             "details": {
                                 **a,
                                 "correlated_events": [r["event_id"] for r in _rows],
@@ -845,7 +847,7 @@ async def link_to_graph(
                 "asset_id": asset_id,
                 "content": f"Low-confidence entity: '{raw_tag}' (confidence={confidence:.2f})",
                 "input_type": "deviation_flag",
-                "submitted_by": "extraction_pipeline",
+                "submitted_by": PIPELINE_SUBMITTER,
                 "session_context": {"document_id": document_id, "entity": entity},
             }, "document_id", document_id):
                 quarantine_count += 1
@@ -962,7 +964,7 @@ async def link_to_graph(
                     "asset_id": asset_id,
                     "content": f"Unresolved asset tag: '{rt}'",
                     "input_type": "deviation_flag",
-                    "submitted_by": "extraction_pipeline",
+                    "submitted_by": PIPELINE_SUBMITTER,
                     "session_context": {"document_id": document_id, "entity": e},
                 }).execute()
             )

@@ -1,74 +1,83 @@
-// Graph context-panel helpers: authority legend + validity-window mapping.
-import type { GraphEdgeData } from "@/lib/types";
-import type { TimelineEvent } from "@/components/ui";
+// Graph context panels: the key to the canvas, and every relationship on it in words.
+import { AuthorityBadge, DataTable, StatusBadge, type TableColumn } from "@/components/ui";
+import { Icon } from "@/components/icon";
+import { GRAPH_KINDS, relationshipLabel, utcDay } from "@/components/knowledge-graph";
+import { label } from "@/lib/labels";
+import type { AuthorityLevel, GraphEdgeData, KnowledgeGraphData } from "@/lib/types";
 
-const LEGEND_ITEMS = [
-  { var: "var(--verified)", label: "L1–L2 verified" },
-  { var: "var(--info)",     label: "L3 standard" },
-  { var: "var(--caution)",  label: "L4–L5 field" },
-  { var: "var(--muted)",    label: "Unverified", dashed: true },
-  { var: "var(--danger)",   label: "Disputed" },
-] satisfies { var: string; label: string; dashed?: boolean }[];
-
-// What each node colour means (the same tokens the canvas uses in `knowledge-graph.tsx`).
-const NODE_ITEMS = [
-  { var: "var(--accent)", label: "Asset" },
-  { var: "var(--caution)", label: "Document" },
-  { var: "var(--info)", label: "Person" },
-  { var: "var(--verified)", label: "Organisation" },
-  { var: "var(--danger)", label: "Event" },
-] satisfies { var: string; label: string }[];
+// What a line says, matching `edgeStyle` in knowledge-graph.tsx: colour is the source's authority,
+// the dash is the verification state, and grey is a position or an event rather than a fact.
+const LINE_ITEMS = [
+  { color: "var(--verified)", label: "L1–L2 source" },
+  { color: "var(--info)", label: "L3 source" },
+  { color: "var(--caution)", label: "L4–L5 source" },
+  { color: "var(--danger)", label: "Disputed" },
+  { color: "var(--muted)", label: "Not yet verified", dash: "dashed" },
+  { color: "var(--muted)", label: "Superseded", dash: "dotted", faint: true },
+  { color: "var(--muted)", label: "Position or event", faint: true },
+] satisfies { color: string; label: string; dash?: "dashed" | "dotted"; faint?: boolean }[];
 
 export function GraphLegend() {
   return (
-    <div className="grid gap-2 text-label text-muted">
-      <div className="mb-1 flex flex-wrap gap-x-3 gap-y-1.5 border-b border-line pb-2.5">
-        {NODE_ITEMS.map(({ var: c, label }) => (
-          <span key={label} className="flex items-center gap-1.5">
-            <span className="inline-block h-3 w-1.5 rounded-sm" style={{ backgroundColor: c }} />
-            {label}
+    <div className="grid gap-3 text-label text-muted">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-b border-line pb-3 sm:grid-cols-4 xl:grid-cols-2">
+        {GRAPH_KINDS.map(({ kind, icon }) => (
+          <span key={kind} className={kind === "Asset" ? "flex items-center gap-1.5 text-accent" : "flex items-center gap-1.5"}>
+            <Icon name={icon} size={14} />
+            {kind}
           </span>
         ))}
       </div>
-      {LEGEND_ITEMS.map(({ var: c, label, dashed }) => (
-        <div key={label} className="flex items-center gap-1.5">
-          {dashed
-            ? <span className="inline-block h-2 w-6 border-t-2 border-dashed" style={{ borderColor: c }} />
-            : <span className="inline-block h-2 w-6" style={{ backgroundColor: c }} />}
-          {label}
-        </div>
-      ))}
+      <p>A line&apos;s colour is the authority of the source behind the fact; a dashed line, in any colour, is not yet verified.</p>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-4 xl:grid-cols-2">
+        {LINE_ITEMS.map(({ color, label: text, dash, faint }) => (
+          <span key={text} className="flex items-center gap-1.5">
+            <span
+              className={dash ? "inline-block w-6 border-t-2" : "inline-block h-0.5 w-6"}
+              style={dash ? { borderColor: color, borderStyle: dash, opacity: faint ? 0.5 : 1 } : { backgroundColor: color, opacity: faint ? 0.6 : 1 }}
+            />
+            {text}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
 
-const SENTINEL_YEAR = 9999;
+type RelationshipRow = { edge: GraphEdgeData; from: string; to: string } & Record<string, unknown>;
 
-function edgeTone(e: GraphEdgeData): TimelineEvent["tone"] {
-  if (e.verification_status === "disputed") return "danger";
-  if (e.verification_status === "superseded") return "neutral";
-  if (e.authority_level <= 2) return "verified";
-  if (e.authority_level === 3) return "info";
-  return "caution";
-}
+const VERIF_TONE = { verified: "verified", unverified: "caution", disputed: "danger", superseded: "neutral" } as const;
 
-/** Map graph edges to shared Timeline events (validity windows). */
-export function validityEvents(edges: GraphEdgeData[], labelOf?: (id: string) => string | undefined): TimelineEvent[] {
-  return edges.map((e) => {
-    const end = new Date(e.valid_to);
-    const open = end.getFullYear() >= SENTINEL_YEAR;
-    // Label with the distinguishing TARGET node (the doc/concept the edge points to)
-    // — most edges share the same relationship type (e.g. DOCUMENTED_BY) and the same
-    // provenance document, so those repeat for every row. Relationship stays as a caption.
-    const rel = e.label ? e.label.replace(/_/g, " ").toLowerCase() : "relationship";
-    const target = labelOf?.(e.target);
-    return {
-      id: e.id,
-      label: target || e.document_id || e.label || "relationship",
-      timestamp: new Date(e.valid_from).toLocaleDateString("en-IN", { month: "short", year: "numeric" }),
-      meta: open ? "Current" : `until ${end.toLocaleDateString("en-IN", { month: "short", year: "2-digit" })}`,
-      description: rel,
-      tone: edgeTone(e),
-    };
-  });
+/** Every relationship on the canvas as a table: the text alternative to the drawing. */
+export function RelationshipList({ graph }: { graph: KnowledgeGraphData }) {
+  const name = (id: string) => graph.nodes.find((n) => n.id === id)?.label ?? id;
+  const rows: RelationshipRow[] = graph.edges.map((edge) => ({ edge, from: name(edge.source), to: name(edge.target) }));
+  const columns: TableColumn<RelationshipRow>[] = [
+    { key: "from", label: "From", sortValue: (r) => r.from, render: (r) => <span className="break-words">{r.from}</span> },
+    { key: "relationship", label: "Relationship", sortValue: (r) => r.edge.label, render: (r) => relationshipLabel(r.edge.label) },
+    { key: "to", label: "To", sortValue: (r) => r.to, render: (r) => <span className="break-words">{r.to}</span> },
+    {
+      key: "authority",
+      label: "Authority",
+      sortValue: (r) => r.edge.authority_level ?? 9,
+      render: (r) => r.edge.structural ? <span className="text-muted">Not a fact</span> : <AuthorityBadge level={r.edge.authority_level as AuthorityLevel} />,
+    },
+    {
+      key: "verification",
+      label: "Verification",
+      sortValue: (r) => r.edge.verification_status ?? "",
+      render: (r) => r.edge.structural ? null : <StatusBadge tone={VERIF_TONE[r.edge.verification_status]}>{label(r.edge.verification_status)}</StatusBadge>,
+    },
+    {
+      key: "valid",
+      label: "Valid",
+      sortValue: (r) => r.edge.valid_from ?? "",
+      render: (r) => r.edge.structural ? null : (
+        <span className="tabular whitespace-nowrap">
+          {utcDay(r.edge.valid_from)} to {r.edge.valid_to.startsWith("9999") ? "now" : utcDay(r.edge.valid_to)}
+        </span>
+      ),
+    },
+  ];
+  return <DataTable<RelationshipRow> columns={columns} rows={rows} keyFn={(r) => r.edge.id} pageSize={10} minWidth={680} />;
 }

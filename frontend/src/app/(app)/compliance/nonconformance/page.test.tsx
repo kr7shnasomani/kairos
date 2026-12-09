@@ -3,15 +3,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import NonConformancePage from "./page";
 
 const mocks = vi.hoisted(() => ({
-  getConflicts: vi.fn(),
+  getPendingConflicts: vi.fn(),
   getQuarantine: vi.fn(),
-  getEvents: vi.fn(),
+  getAllEvents: vi.fn(),
+  role: "engineer" as string | null,
 }));
 
 vi.mock("@/lib/api", () => ({
-  getConflicts: mocks.getConflicts,
+  getPendingConflicts: mocks.getPendingConflicts,
   getQuarantine: mocks.getQuarantine,
-  getEvents: mocks.getEvents,
+  getAllEvents: mocks.getAllEvents,
+}));
+vi.mock("@/components/use-role", async (orig) => ({
+  ...(await orig<typeof import("@/components/use-role")>()),
+  useRole: () => mocks.role,
 }));
 
 function conflict(i: number) {
@@ -19,9 +24,9 @@ function conflict(i: number) {
 }
 
 function respond(conflicts: unknown[], quarantine: unknown[] = [], events: unknown[] = []) {
-  mocks.getConflicts.mockResolvedValue({ data: { items: conflicts }, source: "live" });
+  mocks.getPendingConflicts.mockResolvedValue({ data: { items: conflicts }, source: "live" });
   mocks.getQuarantine.mockResolvedValue({ data: { items: quarantine }, source: "live" });
-  mocks.getEvents.mockResolvedValue({ data: { items: events }, source: "live" });
+  mocks.getAllEvents.mockResolvedValue({ data: { items: events }, source: "live" });
 }
 
 describe("NonConformancePage", () => {
@@ -37,7 +42,7 @@ describe("NonConformancePage", () => {
 
     await waitFor(() => expect(screen.getAllByText("Conflict on seal pressure").length).toBeGreaterThan(0));
     expect(document.querySelectorAll("tbody tr").length).toBeLessThanOrEqual(25);
-    expect(screen.getByText(/Showing 1–25 of 10000/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument();
   });
 
   it("composes sources into pills, filters by source, and links to RCA", async () => {
@@ -51,7 +56,9 @@ describe("NonConformancePage", () => {
 
     await waitFor(() => expect(screen.getByText("Conflict on seal pressure")).toBeInTheDocument());
     expect(screen.getByTestId("nonconformance-summary")).toHaveTextContent("Urgent");
-    expect(screen.getAllByRole("link", { name: "Root-cause analysis" })[0]).toHaveAttribute("href", "/rca");
+    // Each row opens RCA on its own asset, not the page default.
+    expect(screen.getByRole("link", { name: "Root-cause analysis for P-101" })).toHaveAttribute("href", "/rca?asset_id=P-101");
+    expect(screen.getByRole("link", { name: "Root-cause analysis for V-247" })).toHaveAttribute("href", "/rca?asset_id=V-247");
 
     fireEvent.click(screen.getByRole("button", { name: /Inspections/ }));
     await waitFor(() => expect(screen.queryByText("Conflict on seal pressure")).not.toBeInTheDocument());
@@ -63,6 +70,63 @@ describe("NonConformancePage", () => {
 
     render(<NonConformancePage />);
 
-    await waitFor(() => expect(screen.getByText("No nonconformances open ✓")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("No open non-conformances")).toBeInTheDocument());
+  });
+
+  // The auditor reads this queue but cannot open /rca, so it gets no dead link.
+  it("offers no Open RCA to the compliance auditor", async () => {
+    mocks.role = "compliance";
+    respond([conflict(1)]);
+
+    render(<NonConformancePage />);
+
+    await waitFor(() => expect(screen.getByText("Conflict on seal pressure")).toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: /Root-cause analysis/ })).not.toBeInTheDocument();
+    mocks.role = "engineer";
+  });
+
+  // Its Source links all bounced back to /compliance: plain text for a role that cannot open them.
+  it("gives the auditor the source as text, not a link it cannot follow", async () => {
+    mocks.role = "compliance";
+    respond([conflict(1)]);
+
+    render(<NonConformancePage />);
+
+    await screen.findByText("Conflict on seal pressure");
+    expect(screen.queryByRole("link", { name: /Open conflict/ })).not.toBeInTheDocument();
+    expect(screen.getByText("Conflict", { selector: "span" })).toBeInTheDocument();
+    mocks.role = "engineer";
+  });
+
+  it("asks for open conflicts and every inspection event, and says why a row is urgent", async () => {
+    respond([conflict(1)]);
+
+    render(<NonConformancePage />);
+
+    await screen.findByText("Conflict on seal pressure");
+    expect(mocks.getPendingConflicts).toHaveBeenCalled();
+    expect(mocks.getAllEvents).toHaveBeenCalledWith("inspection_complete");
+    expect(screen.getByText(/overdue$/)).toBeInTheDocument();
+  });
+
+  it("keeps the sources that loaded when one fails, and names the missing one", async () => {
+    respond([conflict(1)]);
+    mocks.getAllEvents.mockRejectedValueOnce(new Error("boom"));
+
+    render(<NonConformancePage />);
+
+    expect(await screen.findByText("Conflict on seal pressure")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load inspections");
+  });
+
+  it("shows no counts when every source fails", async () => {
+    mocks.getPendingConflicts.mockRejectedValueOnce(new Error("a"));
+    mocks.getQuarantine.mockRejectedValueOnce(new Error("b"));
+    mocks.getAllEvents.mockRejectedValueOnce(new Error("c"));
+
+    render(<NonConformancePage />);
+
+    expect(await screen.findByText("Could not load non-conformances.")).toBeInTheDocument();
+    expect(screen.queryByTestId("nonconformance-summary")).not.toBeInTheDocument();
   });
 });

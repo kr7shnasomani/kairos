@@ -2,83 +2,98 @@
 
 // Management overview — KPI strip (deep-linked), 14-day event trend, ranked
 // attention queue, live signals feed, system health. One useFetch drives
-// every zone: loading skeletons → live/demo → error + retry.
+// every zone: loading skeletons → live data → error + retry.
 import Link from "next/link";
-import { useMemo } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 import { AXIS, ChartCard, GRID, TOOLTIP } from "@/components/charts";
-import { ButtonLink, MetricCard, PageHeader, StatusBadge } from "@/components/ui";
+import { Button, ButtonLink, MetricCard, PageHeader, StatusBadge } from "@/components/ui";
 import type { Fetched } from "@/lib/api";
-import { getComplianceDashboard, getPendingConflicts, getEvents, getHealthDetailed, getPendingQuarantine, getSlaReport } from "@/lib/api";
-import { label } from "@/lib/labels";
+import { getComplianceDashboard, getEventSummary, getEvents, getHealthDetailed, getPendingConflictTotal, getPendingQuarantineTotal, getPlantState, getSlaReport } from "@/lib/api";
+import { getMe } from "@/lib/auth";
 import { useReducedMotion, useScrollReveal } from "@/lib/motion";
-import type { ComplianceDashboard, OperationalEvent, SlaReport } from "@/lib/types";
+import type { ComplianceDashboard, EventSummary, OperationalEvent, PlantState, SlaReport } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
-import { nowMs } from "@/lib/utils";
 import { AttentionList } from "./_components/attention-list";
+import { STATE_META } from "./plant-state/_components/state-meta";
 import { HealthStrip } from "./_components/health-strip";
 import { SignalsFeed } from "./_components/signals-feed";
 
-const DAY_MS = 86_400_000;
-const TREND_DAYS = 14;
-
+/** Each source is null when its request failed, so a tile can say so instead of showing a dash. */
 interface Overview {
   conflictsTotal: number | null;
   quarantineTotal: number | null;
   sla: SlaReport | null;
   compliance: ComplianceDashboard | null;
-  events: OperationalEvent[];
+  events: OperationalEvent[] | null;
+  daily: EventSummary["daily"] | null;
 }
 
-/** The five core situational-awareness sources in parallel; demo when any fell back.
- *  System health is fetched separately (see ManagementPage) — it pings every cloud
- *  store (~2.5s) and must never block the core data or blank the page when a cloud
- *  ping spikes. */
+const FEED_SIZE = 30;
+
+/** The core situational-awareness sources in parallel. System health is fetched separately (see
+ *  ManagementPage): it pings every cloud store (~2.5s) and must never block the core data. */
 async function fetchOverview(): Promise<Fetched<Overview>> {
-  const [cr, qr, sr, dr, er] = await Promise.all([
-    getPendingConflicts(),
-    getPendingQuarantine(),
+  // allSettled: one slow or failing source used to blank every tile on the page. A source that
+  // fails now reads as unavailable in its own tile; only all of them failing is a page error.
+  const settled = await Promise.allSettled([
+    getPendingConflictTotal(),
+    getPendingQuarantineTotal(),
     getSlaReport(),
     getComplianceDashboard(),
-    getEvents({ limit: 200 }),
-  ]);
+    getEvents({ limit: FEED_SIZE }),
+    // The chart counts the server's day buckets over every event, in the viewer's days, as the
+    // Events page does: paging the list here capped a busy fortnight and drew a different chart.
+    getEventSummary(),
+  ] as const);
+  if (settled.every((r) => r.status === "rejected")) throw (settled[0] as PromiseRejectedResult).reason;
+  const [cr, qr, sr, dr, er, sm] = settled.map((r) => (r.status === "fulfilled" ? r.value.data : null)) as [
+    { total: number | null } | null,
+    { total: number | null } | null,
+    SlaReport | null,
+    ComplianceDashboard | null,
+    { items: OperationalEvent[] } | null,
+    EventSummary | null,
+  ];
   return {
     data: {
-      conflictsTotal: cr.data?.total ?? null,
-      quarantineTotal: qr.data?.total ?? null,
-      sla: sr.data,
-      compliance: dr.data,
-      events: er.data?.items ?? [],
+      conflictsTotal: cr?.total ?? null,
+      quarantineTotal: qr?.total ?? null,
+      sla: sr,
+      compliance: dr,
+      events: er?.items ?? null,
+      daily: sm?.daily ?? null,
     },
     source: "live",
   };
 }
 
-/** End of the trend window: now, unless the newest event is older than the whole window. Demo data
- *  keeps its in-story dates, so a window ending today was all empty days and read as "no activity". */
-function trendEnd(events: OperationalEvent[]) {
-  const now = nowMs();
-  const newest = Math.max(...events.map((e) => Date.parse(e.occurred_at)).filter((t) => !Number.isNaN(t)));
-  return Number.isFinite(newest) && now - newest > TREND_DAYS * DAY_MS ? newest : now;
+/** The plant operating state for the caller's site, for the header badge. */
+async function fetchPlantState(): Promise<Fetched<PlantState | null>> {
+  const me = await getMe();
+  return me?.site_id ? getPlantState(me.site_id) : { data: null, source: "live" };
 }
 
-/** Bucket events into daily counts for the TREND_DAYS days ending at `endMs`. */
-function dailyCounts(events: OperationalEvent[], endMs: number) {
-  const start = endMs - (TREND_DAYS - 1) * DAY_MS;
-  const buckets = Array.from({ length: TREND_DAYS }, (_, i) => {
-    const d = new Date(start + i * DAY_MS);
-    return { day: d.toLocaleDateString(undefined, { month: "short", day: "numeric" }), count: 0 };
-  });
-  for (const ev of events) {
-    const t = Date.parse(ev.occurred_at);
-    if (Number.isNaN(t) || t < start - DAY_MS) continue;
-    buckets[Math.min(TREND_DAYS - 1, Math.max(0, Math.floor((t - start) / DAY_MS)))].count += 1;
-  }
-  return buckets;
-}
+const dayLabel = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+
+const PHONE = "(max-width: 639px)";
+const subscribePhone = (cb: () => void) => {
+  const mq = window.matchMedia(PHONE);
+  mq.addEventListener("change", cb);
+  return () => mq.removeEventListener("change", cb);
+};
+
+/** A dropped request surfaces as a bare `TypeError` (Chrome "Failed to fetch", Firefox
+ *  "NetworkError…", Safari "Load failed"); say what it means. Any other TypeError is a bug, shown as is. */
+const errorText = (e: Error) =>
+  e instanceof TypeError && /fetch|network|load failed/i.test(e.message) ? "Can't reach the server." : e.message;
 
 export default function ManagementPage() {
-  const state = useFetch(fetchOverview);
+  // A partial failure is a live state with nulls, which has no `retry` of its own: refetch by key.
+  const [reload, setReload] = useState(0);
+  const state = useFetch(fetchOverview, [reload]);
+  const retry = () => setReload((n) => n + 1);
   const loading = state.status === "loading";
   const data = state.status === "live" ? state.data : null;
 
@@ -87,19 +102,19 @@ export default function ManagementPage() {
   const healthState = useFetch(getHealthDetailed);
   const health = healthState.status === "live" ? healthState.data : null;
   const healthLoading = healthState.status === "loading";
-  const plantState = health?.overall ? label(health.overall) : healthState.status === "error" ? "Unavailable" : null;
-  const plantTone = health?.overall === "healthy" ? "verified" : health?.overall === "degraded" ? "caution" : health?.overall === "down" ? "danger" : "info";
+  // The badge links to the plant-state page, so it shows the operating state (normal, turnaround,
+  // shutdown, emergency), not system health: it read "Healthy" during a shutdown.
+  const plantFetch = useFetch(fetchPlantState);
+  const plantMeta = plantFetch.status === "live" && plantFetch.data ? STATE_META[plantFetch.data.state] : null;
+  const plantFailed = plantFetch.status === "error";
 
   const reduced = useReducedMotion();
-  const trendEndMs = useMemo(() => (data ? trendEnd(data.events) : null), [data]);
+  // Every date label fits a desktop axis; a phone shows every third so they never collide.
+  const phone = useSyncExternalStore(subscribePhone, () => window.matchMedia(PHONE).matches, () => false);
   const trend = useMemo(
-    () => (data && trendEndMs !== null ? dailyCounts(data.events, trendEndMs) : null),
-    [data, trendEndMs],
+    () => data?.daily?.map((d) => ({ day: dayLabel(d.day), count: (d.critical ?? 0) + (d.high ?? 0) + (d.normal ?? 0) + (d.low ?? 0) })) ?? null,
+    [data],
   );
-  const trendSub =
-    trendEndMs !== null && nowMs() - trendEndMs > DAY_MS
-      ? `Daily volume, ${TREND_DAYS} days to ${new Date(trendEndMs).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`
-      : `Daily volume, last ${TREND_DAYS} days`;
   // All-zero series draws a misleading flat line — show nothing instead.
   const spark = useMemo(() => {
     const s = trend?.map((b) => b.count);
@@ -108,6 +123,7 @@ export default function ManagementPage() {
 
   const overdueSla = data?.sla ? data.sla.overdue_conflicts_total + data.sla.overdue_quarantine_total : null;
   const criticalGaps = data?.compliance?.total_gaps.critical ?? null;
+  const missing = (v: number | null) => (v === null ? "Unavailable" : v);
 
   const { ref: attentionRef, revealed: attentionRevealed } = useScrollReveal<HTMLDivElement>();
   const { ref: signalsRef, revealed: signalsRevealed } = useScrollReveal<HTMLDivElement>();
@@ -118,14 +134,20 @@ export default function ManagementPage() {
     <div data-testid="overview-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Plant Overview"
-        lede="The state of the plant at a glance: what needs a decision, how much sits in review, which deadlines are overdue, where compliance evidence is missing, and what the plant has been doing over the last two weeks."
+        lede="The state of the plant at a glance: what needs a decision, what sits in review, which deadlines are overdue and where compliance evidence is missing. The chart below shows what the plant has been doing over the last two weeks."
         actions={
-          <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-col items-start gap-2 lg:items-end">
             <Link
               href="/overview/plant-state"
-              className="inline-flex min-h-11 items-center rounded-lg outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent"
+              // 44 px tall on touch screens only: with a mouse, the padding around a 24 px badge read
+              // as a gap of about 20 px between it and the button below.
+              className="inline-flex min-h-11 items-center rounded-lg outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent lg:min-h-0"
             >
-              <StatusBadge tone={plantTone}>Plant state{plantState ? `: ${plantState}` : ""}</StatusBadge>
+              {plantFailed ? (
+                <StatusBadge tone="neutral">Plant state: Unavailable</StatusBadge>
+              ) : (
+                <StatusBadge dot tone={plantMeta?.tone ?? "info"}>Plant state{plantMeta ? `: ${plantMeta.label}` : ""}</StatusBadge>
+              )}
             </Link>
             <ButtonLink href="/overview/cross-site" className="min-h-11 text-caption">
               Cross-site patterns
@@ -137,40 +159,36 @@ export default function ManagementPage() {
       {state.status === "error" ? (
         <section data-testid="overview-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
           <p className="text-body font-medium text-ink">Couldn&apos;t load the overview.</p>
-          <p className="mt-1 text-caption text-muted">{state.error.message}</p>
-          <button
-            type="button"
-            onClick={state.retry}
-            className="mt-4 inline-flex min-h-11 items-center rounded-lg border border-line bg-surface-2 px-4 text-caption font-medium text-ink transition-colors hover:bg-canvas"
-          >
-            Retry
-          </button>
+          <p className="mt-1 text-caption text-muted">{errorText(state.error)}</p>
+          <Button onClick={retry} className="mt-4 min-h-11">Retry</Button>
         </section>
       ) : (
         <>
           {/* KPI strip — deep-linked tiles; numbers count up as live data lands */}
           <div data-testid="overview-kpis" className="mt-6 mesh stagger grid-cols-2 lg:grid-cols-4">
-            <MetricCard label="Open conflicts" value={data?.conflictsTotal} sub="awaiting resolution" tone="caution" href="/governance/conflicts" loading={loading} />
-            <MetricCard label="Quarantine backlog" value={data?.quarantineTotal} sub="items in review queue" tone="info" href="/governance/quarantine" loading={loading} />
-            <MetricCard label="Overdue SLA items" value={overdueSla} sub="past deadline" tone="danger" href="/governance/sla" loading={loading} />
-            <MetricCard label="Critical gaps" value={criticalGaps} sub="compliance findings" tone={criticalGaps === 0 ? "verified" : "danger"} href="/compliance" loading={loading} />
+            <MetricCard label="Unresolved conflicts" value={data && missing(data.conflictsTotal)} sub="open or pending MoC" tone={data?.conflictsTotal === null ? "neutral" : "caution"} href="/governance/conflicts" loading={loading} />
+            <MetricCard label="Quarantine backlog" value={data && missing(data.quarantineTotal)} sub="items in review queue" tone={data?.quarantineTotal === null ? "neutral" : "info"} href="/governance/quarantine" loading={loading} />
+            <MetricCard label="Overdue SLA items" value={data && missing(overdueSla)} sub="past deadline" tone={overdueSla === null ? "neutral" : "danger"} href="/governance/sla" loading={loading} />
+            <MetricCard label="Critical gaps" value={data && missing(criticalGaps)} sub="compliance findings" tone={criticalGaps === null ? "neutral" : criticalGaps === 0 ? "verified" : "danger"} href="/compliance" loading={loading} />
           </div>
 
           {/* Event volume trend — the page's live pulse (AC10 waived: chart stays) */}
           <div className="mt-4">
             <ChartCard
               title="Operational events"
-              sub={trendSub}
+              sub="Daily volume, last 14 days"
               height={180}
-              loading={trend === null}
+              loading={loading}
+              error={data !== null && trend === null && "Couldn't load the event counts."}
+              onRetry={retry}
               empty={trend !== null && trend.every((b) => b.count === 0) && "No events in this window."}
             >
               {/* Daily counts are discrete, so bars: a smoothed area drew a hump of
                   fractional events between integer days. Every bar is the full brand accent. */}
-              <BarChart data={trend ?? []} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="22%">
+              <BarChart data={trend ?? []} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="22%" accessibilityLayer title="Operational events per day, last 14 days">
                 <CartesianGrid {...GRID} />
-                <XAxis dataKey="day" {...AXIS} interval="preserveStartEnd" minTickGap={40} />
-                <YAxis {...AXIS} allowDecimals={false} width={36} />
+                <XAxis dataKey="day" {...AXIS} interval={phone ? 2 : 0} />
+                <YAxis {...AXIS} allowDecimals={false} interval={0} width={36} />
                 <Tooltip {...TOOLTIP} cursor={{ fill: "var(--surface-2)" }} />
                 <Bar dataKey="count" name="Events" fill="var(--accent)" isAnimationActive={!reduced} />
               </BarChart>
@@ -181,11 +199,27 @@ export default function ManagementPage() {
               short attention card never strands blank space beside the feed. */}
           <div data-testid="overview-priority-layout" className="mt-4 grid items-stretch gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <div ref={attentionRef} className={revealCls(attentionRevealed)}>
-              <AttentionList sla={data?.sla ?? null} compliance={data?.compliance ?? null} loading={loading} />
-              <HealthStrip health={health} loading={healthLoading} />
+              <AttentionList
+                sla={data?.sla ?? null}
+                compliance={data?.compliance ?? null}
+                loading={loading}
+                failed={data === null ? [] : [...(data.sla === null ? ["overdue items"] : []), ...(data.compliance === null ? ["compliance gaps"] : [])]}
+                onRetry={retry}
+              />
+              <HealthStrip health={health} loading={healthLoading} onRetry={healthState.status === "error" ? healthState.retry : undefined} />
             </div>
-            <div ref={signalsRef} className={`${revealCls(signalsRevealed)} h-full`} style={{ transitionDelay: "100ms" }}>
-              <SignalsFeed events={data?.events ?? []} spark={spark} loading={loading} />
+            {/* The left column sets the row height; on lg the feed fills that height and scrolls
+                inside it (absolute inset-0). A grid row otherwise grows to the tallest child, so the
+                30-row feed ran 1,300 px past the left column. Below lg it stacks at natural height. */}
+            <div ref={signalsRef} className={`${revealCls(signalsRevealed)} lg:relative`} style={{ transitionDelay: "100ms" }}>
+              <div className="lg:absolute lg:inset-0">
+                <SignalsFeed
+                  events={data?.events ?? []}
+                  spark={spark}
+                  loading={loading}
+                  onRetry={data !== null && data.events === null ? retry : undefined}
+                />
+              </div>
             </div>
           </div>
         </>

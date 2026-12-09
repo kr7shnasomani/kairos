@@ -12,7 +12,7 @@ function item(i: number, over: Partial<MocItem> = {}): MocItem {
   return {
     moc_id: `MOC-${i}`, asset_id: `P-${i}`, parameter: "operating_pressure",
     source_a: { value: "1" }, source_b: { value: "2" }, blast_radius_count: 0,
-    status: "pending", created_at: "2026-07-01T00:00:00Z", draft_content: null, ...over,
+    status: "draft", created_at: "2026-07-01T00:00:00Z", draft_content: null, ...over,
   };
 }
 
@@ -29,7 +29,7 @@ describe("MocListPage", () => {
 
     await waitFor(() => expect(screen.getByText("MOC-0")).toBeInTheDocument());
     expect(document.querySelectorAll("tbody tr").length).toBeLessThanOrEqual(25);
-    expect(screen.getByText(/Showing 1–25 of 10000/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument();
   });
 
   it("renders an honest empty state for an empty live list — never fabricated rows", async () => {
@@ -41,7 +41,7 @@ describe("MocListPage", () => {
 
     render(<MocListPage />);
 
-    await waitFor(() => expect(screen.getByText("No changes under review")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("No changes under review.")).toBeInTheDocument());
     expect(screen.queryByText("MOC-2024-001")).not.toBeInTheDocument();
     expect(screen.queryByText("Demo data")).not.toBeInTheDocument();
   });
@@ -65,5 +65,15 @@ describe("MocListPage", () => {
     const retry = await screen.findByRole("button", { name: "Retry" });
     fireEvent.click(retry);
     await waitFor(() => expect(screen.getByText("MOC-1")).toBeInTheDocument());
+  });
+
+  it("links each change and its asset, and names the status in words", async () => {
+    mocks.getMocList.mockResolvedValue({ data: { items: [item(1, { status: "pending_approval" })], total: 1 }, source: "live" });
+
+    render(<MocListPage />);
+
+    expect(await screen.findByRole("link", { name: "MOC-1" })).toHaveAttribute("href", "/governance/moc/MOC-1");
+    expect(screen.getByRole("link", { name: "P-1" })).toHaveAttribute("href", "/assets/P-1");
+    expect(screen.getByText("Awaiting Approval")).toBeInTheDocument();
   });
 });

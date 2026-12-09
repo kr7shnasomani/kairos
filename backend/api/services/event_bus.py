@@ -17,6 +17,15 @@ from api.config import Settings
 log = structlog.get_logger(__name__)
 
 
+def governor_exempt(brief: dict) -> bool:
+    """Critical and permit (PTW) briefs always pass the EEMUA governor and never count against it.
+
+    A permit can carry priority "high", so the countersignature flag is checked as well. The inbox
+    (`routers/briefs.page_inbox`) and the push-volume report share this one predicate.
+    """
+    return brief.get("priority") == "critical" or bool(brief.get("requires_countersignature"))
+
+
 class EventBusService:
     """
     Publishes events to Redis Streams and manages the EEMUA 191 push governor.

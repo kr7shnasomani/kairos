@@ -1,10 +1,12 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AssetDetailPage from "./page";
 
 const mocks = vi.hoisted(() => ({ getAssetDetail: vi.fn() }));
 
 vi.mock("@/lib/api", () => ({ getAssetDetail: mocks.getAssetDetail }));
+const auth = vi.hoisted(() => ({ getMe: vi.fn() }));
+vi.mock("@/lib/auth", () => auth);
 vi.mock("./asset-search", () => ({ AssetSearch: () => <div>Asset search</div> }));
 vi.mock("./hierarchy-panel", () => ({ HierarchyPanel: () => <div>Hierarchy</div> }));
 vi.mock("@/components/lazy", () => ({
@@ -12,6 +14,7 @@ vi.mock("@/components/lazy", () => ({
 }));
 
 describe("AssetDetailPage", () => {
+  beforeEach(() => auth.getMe.mockResolvedValue({ user_id: "u", role: "engineer", site_id: "SITE_001" }));
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
@@ -25,7 +28,7 @@ describe("AssetDetailPage", () => {
         name: "Primary feed pump",
         equipment_class: "centrifugal_pump",
         criticalityLabel: "Critical",
-        criticalityColor: "#dc2626",
+        criticalityTone: "caution",
         parent: "TRAIN-A",
         open_work_orders: 4,
         compliance_gaps: 1,
@@ -36,6 +39,8 @@ describe("AssetDetailPage", () => {
           authority_level: 2,
           verification: "verified",
           source_doc: "SOP-PUMP-04",
+          relationship: "HAS_REQUIREMENT",
+          relationshipLabel: "Has requirement",
         }],
       },
     });
@@ -58,7 +63,7 @@ describe("AssetDetailPage", () => {
       source: "live",
       data: {
         asset_id: "P-207", name: "Primary feed pump", equipment_class: "centrifugal_pump",
-        criticalityLabel: "Critical", criticalityColor: "#dc2626", parent: null,
+        criticalityLabel: "Critical", criticalityTone: "caution", parent: null,
         open_work_orders: 0, compliance_gaps: 0, last_inspection: null,
         aliases: null, knowledge: null,
       },
@@ -68,6 +73,41 @@ describe("AssetDetailPage", () => {
 
     expect(screen.getByText(/Knowledge for this asset could not be loaded/)).toBeInTheDocument();
     expect(screen.getByText("Aliases could not be loaded")).toBeInTheDocument();
-    expect(screen.queryByText(/No knowledge edges recorded/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Nothing is linked to this asset yet/)).not.toBeInTheDocument();
+  });
+
+  const withDocs = {
+    source: "live",
+    data: {
+      asset_id: "P-207", name: "Primary feed pump", equipment_class: "centrifugal_pump",
+      criticalityLabel: "Critical", criticalityTone: "caution", parent: null,
+      open_work_orders: 0, compliance_gaps: 0, last_inspection: null, aliases: [],
+      knowledge: [
+        { claim: "pump-manual.pdf", authority_level: 3, verification: "unverified", source_doc: "DOC-1", relationship: "HAS_PROCEDURE", relationshipLabel: "Has procedure" },
+        { claim: "Seal datasheet", authority_level: 3, verification: "verified", source_doc: "DOC-2", relationship: "DOCUMENTED_BY", relationshipLabel: "Documented by" },
+      ],
+    },
+  };
+
+  // A field worker cannot open /documents; the titles used to vanish with the links, leaving bare badges.
+  it("keeps linked-document titles as text for a role that cannot open documents", async () => {
+    auth.getMe.mockResolvedValue({ user_id: "u", role: "field_worker", site_id: "SITE_001" });
+    mocks.getAssetDetail.mockResolvedValue(withDocs);
+
+    render(await AssetDetailPage({ params: Promise.resolve({ id: "P-207" }) }));
+
+    expect(await screen.findByText("Seal datasheet")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Seal datasheet" })).not.toBeInTheDocument();
+  });
+
+  it("names a fact's relationship and links its source for a role that can open it", async () => {
+    mocks.getAssetDetail.mockResolvedValue(withDocs);
+
+    render(await AssetDetailPage({ params: Promise.resolve({ id: "P-207" }) }));
+
+    const fact = screen.getByText("pump-manual.pdf").closest("article")!;
+    expect(fact).toHaveTextContent("Has procedure: pump-manual.pdf");
+    expect(await within(fact).findByRole("link", { name: "DOC-1" })).toHaveAttribute("href", "/documents/DOC-1");
+    expect(await screen.findByRole("link", { name: "Seal datasheet" })).toHaveAttribute("href", "/documents/DOC-2");
   });
 });

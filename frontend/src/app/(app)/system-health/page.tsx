@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { getHealthDetailed, getOtConnectors, probeEndpoint, probeModel, type OtConnectorRegistry, type ProbeResult, type ModelProbe } from "@/lib/api";
 import { getMe } from "@/lib/auth";
 import { ADMIN_VIEW_ROLES } from "@/components/use-role";
-import { PageHeader, StatusBadge } from "@/components/ui";
+import { Button, PageHeader, StatusBadge } from "@/components/ui";
 import { SystemTabs } from "@/components/system-tabs";
 import { Skeleton } from "@/components/skeleton";
 import { capitalize, cn, providerName } from "@/lib/utils";
@@ -19,6 +19,11 @@ const POLL_MS = 30000;
 // Model providers are rate-limited (each probe spends quota) — opt-in, and only once/minute when on.
 const MODEL_POLL_MS = 60000;
 const MODELS_LS_KEY = "kairos-health-models";
+// An API that answers but takes this long is reported as slow, not OK: a page waiting on it is
+// already past its 4 s read budget by the time a second call stacks up.
+const SLOW_MS = 2000;
+// FastAPI itself plus the seven checks `/health/detailed` runs.
+const STORE_COUNT = 8;
 
 // Every API surface (docs/API.md) with a cheap, side-effect-free read-only GET we probe live.
 // Search is NOT here: it embeds via Jina on every call (rate-limited) → covered by the Jina toggle.
@@ -44,7 +49,7 @@ const MODELS: { key: string; sub: string }[] = [
   { key: "nim", sub: "LLM synthesis, nemotron-3-ultra-550b" },
   { key: "openrouter", sub: "LLM fallback, llama-3.1-70b" },
   { key: "gemini", sub: "LLM fallback, gemini-2.5-flash-lite" },
-  { key: "jina", sub: "Embeddings, powers Search & RAG" },
+  { key: "jina", sub: "Embeddings for Search and the Copilot" },
   { key: "groq", sub: "Whisper STT, voice notes" },
 ];
 
@@ -68,18 +73,24 @@ function StatusDot({ tone }: { tone: keyof typeof DOT }) {
 
 function Toggle({ on, onClick, label }: { on: boolean; onClick: () => void; label: string }) {
   return (
+    // The 44 px button is the hit area; the pill inside is what is drawn. The off state takes the
+    // muted text colour for its border and thumb, so it reads against a white card (3:1).
     <button
       type="button"
       role="switch"
       aria-checked={on}
       aria-label={label}
       onClick={onClick}
-      className={cn(
-        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150 ease-out",
-        on ? "bg-accent" : "bg-surface-2 border border-line",
-      )}
+      className="group -m-2 inline-flex size-11 shrink-0 items-center justify-center disabled:cursor-not-allowed disabled:opacity-50"
     >
-      <span className={cn("inline-block size-3.5 rounded-full bg-canvas shadow-sm transition-transform duration-150 ease-out", on ? "translate-x-[18px]" : "translate-x-[3px]")} />
+      <span
+        className={cn(
+          "relative inline-flex h-5 w-9 items-center border transition-colors duration-150 ease-out",
+          on ? "border-accent bg-accent" : "border-muted bg-surface",
+        )}
+      >
+        <span className={cn("inline-block size-3.5 transition-transform duration-150 ease-out", on ? "translate-x-[17px] bg-canvas" : "translate-x-[2px] bg-muted")} />
+      </span>
     </button>
   );
 }
@@ -124,18 +135,25 @@ export default function SystemHealthPage() {
     let alive = true;
     const load = async () => {
       setRefreshing(true);
-      const [health, results, registry] = await Promise.all([
-        getHealthDetailed(),
-        Promise.all(API_GROUPS.map((g) => probeEndpoint(g.probe))),
-        getOtConnectors().then((r) => r.data).catch(() => null),
-      ]);
-      if (!alive) return;
-      setStores(health.data);
-      setConnectors(registry);
-      setApis(API_GROUPS.map((g, i) => ({ ...g, result: results[i] })));
-      setCheckedAt(new Date().toISOString());
-      setLoading(false);
-      setRefreshing(false);
+      try {
+        const [health, results, registry] = await Promise.all([
+          // A failed readiness call is a state to show, not a reason to stop: it used to reject the
+          // whole load, leaving "Checking all systems" up forever or the last healthy result on screen.
+          getHealthDetailed().then((r) => r.data).catch(() => null),
+          Promise.all(API_GROUPS.map((g) => probeEndpoint(g.probe))),
+          getOtConnectors().then((r) => r.data).catch(() => null),
+        ]);
+        if (!alive) return;
+        setStores(health);
+        setConnectors(registry);
+        setApis(API_GROUPS.map((g, i) => ({ ...g, result: results[i] })));
+        setCheckedAt(new Date().toISOString());
+      } finally {
+        if (alive) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
     };
     runRef.current = () => { void load(); };
     void load();
@@ -173,7 +191,8 @@ export default function SystemHealthPage() {
   if (authorized === null || authorized === false) return null;
 
   const services = [...(stores?.services ?? [])].sort((a, b) => STORE_RANK[a.status] - STORE_RANK[b.status]);
-  const apiUp = apis.filter((a) => a.result?.ok).length;
+  const isSlow = (r?: ProbeResult) => !!r?.ok && r.latencyMs > SLOW_MS;
+  const apiUp = apis.filter((a) => a.result?.ok && !isSlow(a.result)).length;
   const storesUp = services.filter((s) => s.status === "healthy").length;
   const allUp = !loading && apiUp === apis.length && stores?.overall === "healthy";
   const overall: keyof typeof TONE = loading ? "degraded" : allUp ? "healthy" : "degraded";
@@ -183,17 +202,12 @@ export default function SystemHealthPage() {
       <SystemTabs />
       <PageHeader
         title="System Health"
-        lede="Live status and response time of every API surface and datastore behind the platform, grouped by domain. It refreshes every 30 seconds, so a slow or failing dependency shows up here before anyone notices it in a page."
+        lede="Live status of every API surface and dependency behind the platform, with each API's response time. It refreshes every 30 seconds, so a slow or failing dependency shows up here before anyone notices it in a page."
         actions={
-          <button
-            type="button"
-            onClick={() => runRef.current()}
-            disabled={refreshing}
-            className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-caption font-semibold text-ink transition-[transform,background-color] duration-150 ease-out hover:bg-surface-2 active:scale-[0.97] disabled:opacity-60"
-          >
+          <Button onClick={() => runRef.current()} disabled={refreshing} className="h-11 gap-2 sm:h-9">
             <Icon name="arrow-clockwise" className={cn("size-3.5", refreshing && "animate-spin")} />
             {refreshing ? "Checking…" : "Refresh"}
-          </button>
+          </Button>
         }
       />
 
@@ -209,12 +223,12 @@ export default function SystemHealthPage() {
         <div className="flex items-center gap-3">
           <StatusDot tone={overall} />
           <p className="text-body font-semibold text-ink">
-            {loading ? "Checking all systems…" : allUp ? "All systems operational" : "Attention needed — one or more checks are failing"}
+            {loading ? "Checking all systems…" : allUp ? "All systems operational" : "Attention needed. One or more checks are failing or slow."}
           </p>
         </div>
         <div className="flex items-center gap-4 text-caption text-muted">
           <span className="tabular font-medium">{apiUp}/{apis.length} APIs</span>
-          <span className="tabular font-medium">{storesUp}/{services.length || 5} datastores</span>
+          <span className="tabular font-medium">{storesUp}/{services.length || STORE_COUNT} dependencies</span>
           {checkedAt && <span>Checked {fmtRelTime(checkedAt)}</span>}
         </div>
       </div>
@@ -243,11 +257,12 @@ export default function SystemHealthPage() {
                     ))
                   : apis.map((a) => {
                       const ok = a.result?.ok ?? false;
+                      const slow = isSlow(a.result);
                       return (
                         <tr key={a.group} className="border-b border-line last:border-0">
                           <td className="px-4 py-3">
                             <div className="flex items-center gap-2.5">
-                              <StatusDot tone={ok ? "healthy" : "down"} />
+                              <StatusDot tone={slow ? "degraded" : ok ? "healthy" : "down"} />
                               <div className="min-w-0">
                                 <p className="truncate text-body font-medium text-ink">{a.group}</p>
                                 <p className="truncate text-label text-muted">{a.layer}</p>
@@ -261,8 +276,8 @@ export default function SystemHealthPage() {
                               : <span className="text-caption text-muted">—</span>}
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <StatusBadge tone={ok ? "verified" : "danger"}>
-                              {ok ? "OK" : a.result?.status ? `HTTP ${a.result.status}` : "Unreachable"}
+                            <StatusBadge dot tone={slow ? "caution" : ok ? "verified" : "danger"}>
+                              {slow ? "Slow" : ok ? "OK" : a.result?.status ? `HTTP ${a.result.status}` : "Unreachable"}
                             </StatusBadge>
                           </td>
                         </tr>
@@ -271,7 +286,7 @@ export default function SystemHealthPage() {
               </tbody>
             </table>
           </div>
-          <p className="mt-2 text-label text-muted">Search &amp; retrieval run on Jina embeddings + the datastores below — monitor them in AI models.</p>
+          <p className="mt-2 text-label text-muted">Search and retrieval run on Jina embeddings and the dependencies listed here. Jina is checked under AI models.</p>
         </section>
 
         {/* Datastores */}
@@ -287,7 +302,7 @@ export default function SystemHealthPage() {
               </thead>
               <tbody>
                 {loading
-                  ? Array.from({ length: 6 }).map((_, i) => (
+                  ? Array.from({ length: STORE_COUNT }).map((_, i) => (
                       <tr key={i} className="border-b border-line last:border-0">
                         <td className="px-4 py-3" colSpan={2}><Skeleton className="h-5 w-full rounded" /></td>
                       </tr>
@@ -301,12 +316,13 @@ export default function SystemHealthPage() {
                               <StatusDot tone={s.status} />
                               <div className="min-w-0">
                                 <p className="truncate text-body font-medium text-ink">{s.name}</p>
-                                {s.details && <p className="truncate text-label text-danger" title={s.details}>{s.details}</p>}
+                                {/* The API reports a failed check as the bare word "error", which the badge already says. */}
+                                {s.details && s.details !== "error" && <p className="truncate text-label text-danger" title={s.details}>{s.details}</p>}
                               </div>
                             </div>
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <StatusBadge tone={TONE[s.status]}>{capitalize(s.status)}</StatusBadge>
+                            <StatusBadge dot tone={TONE[s.status]}>{capitalize(s.status)}</StatusBadge>
                           </td>
                         </tr>
                       ))}
@@ -348,7 +364,10 @@ export default function SystemHealthPage() {
                       </td>
                       <td className="hidden px-4 py-3 md:table-cell"><code className="text-caption text-muted">{c.config_var}</code></td>
                       <td className="px-4 py-3 text-right">
-                        <StatusBadge tone={CONNECTOR_TONE[c.status as keyof typeof CONNECTOR_TONE] ?? "neutral"}>{CONNECTOR_LABEL[c.status] ?? c.status}</StatusBadge>
+                        {/* A configuration label, not live state: no dot. */}
+                        <span className="whitespace-nowrap">
+                          <StatusBadge tone={CONNECTOR_TONE[c.status as keyof typeof CONNECTOR_TONE] ?? "neutral"}>{CONNECTOR_LABEL[c.status] ?? c.status}</StatusBadge>
+                        </span>
                       </td>
                     </tr>
                   ))}
@@ -356,9 +375,7 @@ export default function SystemHealthPage() {
               </table>
             </div>
             {connectors.serving_historian.note && (
-              <p className="mt-2 text-label text-muted">
-                {connectors.serving_historian.mock ? "Telemetry is served by the mock historian — " : ""}{connectors.serving_historian.note}
-              </p>
+              <p className="mt-2 text-label text-muted">{connectors.serving_historian.note}</p>
             )}
           </>
         )}
@@ -368,31 +385,31 @@ export default function SystemHealthPage() {
       <section className="mt-8">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-label font-bold uppercase tracking-[0.1em] text-muted">AI models &amp; rate-limited services</h2>
-          <p className="text-label text-muted">Off by default — each probe spends provider quota. When on, checks once per minute.</p>
+          <p className="text-label text-muted">Off by default, because each probe spends provider quota. When on, it checks once a minute.</p>
         </div>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
           {MODELS.map((m) => {
             const on = !!enabled[m.key];
             const res = modelResults[m.key];
             const busy = !!modelBusy[m.key];
             const name = providerName(m.key);
             return (
-              <div key={m.key} className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface p-4">
-                <div className="flex min-w-0 items-center gap-2.5">
+              <div key={m.key} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-line bg-surface p-4">
+                <div className="flex min-w-0 flex-1 basis-48 items-center gap-2.5">
                   <StatusDot tone={!on ? "idle" : res?.ok ? "healthy" : busy ? "degraded" : "down"} />
                   <div className="min-w-0">
-                    <p className="truncate text-body font-medium text-ink">{name}</p>
-                    <p className="truncate text-label text-muted">{m.sub}</p>
+                    <p className="text-body font-medium text-ink">{name}</p>
+                    <p className="text-label text-muted [overflow-wrap:anywhere]">{m.sub}</p>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-3">
+                <div className="ml-auto flex shrink-0 items-center gap-3">
                   {on && (
                     busy
                       ? <span className="text-caption text-muted">Checking…</span>
                       : res
                         ? <>
                             {res.latencyMs != null && <span className="tabular text-caption text-muted">{res.latencyMs} ms</span>}
-                            <StatusBadge tone={res.ok ? "verified" : "danger"}>{res.ok ? "OK" : res.detail === "not configured" ? "No key" : "Down"}</StatusBadge>
+                            <StatusBadge dot tone={res.ok ? "verified" : "danger"}>{res.ok ? "OK" : res.detail === "not configured" ? "No key" : "Down"}</StatusBadge>
                           </>
                         : <span className="text-caption text-muted">—</span>
                   )}

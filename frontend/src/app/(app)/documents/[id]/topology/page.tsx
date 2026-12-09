@@ -6,19 +6,17 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import {
   ReactFlow,
-  Background,
   Controls,
   useNodesState,
   useEdgesState,
   type Node,
   type Edge,
-  type NodeMouseHandler,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { getDocumentTopology, verifyTopologyElements } from "@/lib/api";
+import { getDocumentTopology, isNotFound, verifyTopologyElements } from "@/lib/api";
 import type { TopologyNode } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
-import { useCanvasTokens } from "@/lib/graph-theme";
+import { CanvasGrid, useCanvasTokens } from "@/lib/graph-theme";
 import { RESOLVE_ROLES, useRole, visibleTo } from "@/components/use-role";
 import { Button, EmptyState, PageHeader } from "@/components/ui";
 import { nodeTypes, edgeTypes, nodeVar } from "./_components/topo-node";
@@ -26,6 +24,8 @@ import { NodeDetail, TopoLegend } from "./_components/topo-panels";
 import { buildLayout } from "./_components/topo-data";
 
 import { Icon } from "@/components/icon";
+import { Spinner } from "@/components/skeleton";
+
 export default function TopologyPage() {
   return <TopologyPageInner />;
 }
@@ -41,7 +41,7 @@ function TopologyPageInner() {
   // Bumped after a verification decision to re-read derived status rather than guess it locally.
   const [refreshKey, setRefreshKey] = useState(0);
   const role = useRole();
-  const canVerify = visibleTo(RESOLVE_ROLES, role);
+  const canVerifyRole = visibleTo(RESOLVE_ROLES, role);
 
   // Live-only via the shared hook: loading → live → error+retry. There used to be a
   // `data ?? FIXTURE` here, which would have rendered fabricated elements — some labelled
@@ -54,6 +54,16 @@ function TopologyPageInner() {
   // The backend pipeline can fall back to its own demo fixture when the vision model is
   // unreachable. That returns source:"live" with plausible elements, so it must be disclosed.
   const isDemo = topo?.topology_source === "demo_fixture";
+  // A fixture is not this drawing's topology: nothing on it can be confirmed (the API refuses).
+  const canVerify = canVerifyRole && !isDemo;
+
+  // Escape closes the element panel, as it would any other overlay.
+  useEffect(() => {
+    if (!selectedNode) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSelectedNode(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedNode]);
 
   async function decide(elementId: string, decision: "confirmed" | "rejected") {
     if (busyElement) return;
@@ -63,7 +73,7 @@ function TopologyPageInner() {
       await verifyTopologyElements(id, [{ element_id: elementId, decision }]);
       setRefreshKey((k) => k + 1);
     } catch {
-      setSaveError("Verification failed to save. Your decision was not recorded — try again.");
+      setSaveError("Verification failed to save. Your decision was not recorded, so try again.");
     } finally {
       setBusyElement(null);
     }
@@ -79,8 +89,10 @@ function TopologyPageInner() {
     setEdges(e);
   }, [topo, tokens, setNodes, setEdges]);
 
-  const onNodeClick = useCallback<NodeMouseHandler>((_evt, node) => {
-    setSelectedNode(node.data as unknown as TopologyNode);
+  // Selection, not click: a node selected from the keyboard (Tab, then Enter) used to highlight
+  // without ever opening its panel.
+  const onSelectionChange = useCallback(({ nodes: picked }: { nodes: Node[] }) => {
+    setSelectedNode(picked[0] ? (picked[0].data as unknown as TopologyNode) : null);
   }, []);
 
   const onPaneClick = useCallback(() => setSelectedNode(null), []);
@@ -89,19 +101,19 @@ function TopologyPageInner() {
     <div data-testid="topology-workspace" className="mx-auto max-w-[1400px]">
       <div className="flex items-center justify-between">
         <Link
-          href={`/documents/${id}`}
-          className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink"
+          href={`/documents/${encodeURIComponent(id)}`}
+          className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0"
         >
           <Icon name="caret-left" size={15} />
-          Document
+          Back to document
         </Link>
         {isDemo && (
           <span
-            title="This topology was not extracted from the drawing — do not treat it as engineering data."
+            title="This topology was not extracted from the drawing. Do not treat it as engineering data."
             className="inline-flex items-center gap-1.5 border border-line bg-surface-2 px-2 py-0.5 text-label text-muted"
           >
             <span className="size-1.5 rounded-full bg-caution" aria-hidden="true" />
-            {topo?.topology_source === "demo_fixture" ? "Fixture — vision model unavailable" : "Demo topology"}
+            Fixture, the vision model was unavailable
           </span>
         )}
       </div>
@@ -109,24 +121,28 @@ function TopologyPageInner() {
       <PageHeader
         compact
         className="mt-4 mb-5"
-        title={id}
-        lede="Equipment, valves, instruments, and flow connections extracted from the P&ID drawing. Candidate topology until an engineer confirms it element by element — confirm or reject each element below."
+        title={state.status === "error" ? "P&ID Topology" : id}
+        lede={isDemo
+          ? "A stand-in topology stored when the vision model was unavailable, not read from this drawing. It is not engineering data, and nothing on it can be confirmed."
+          : "Equipment, valves, instruments and flow connections read from the P&ID drawing. It stays candidate topology until an engineer confirms or rejects each element below."}
       />
 
-      <div data-testid="topology-layout" className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <div data-testid="topology-layout" className={`grid items-start gap-4 ${state.status === "error" ? "" : "lg:grid-cols-[minmax(0,1fr)_280px]"}`}>
         <div data-testid="topology-canvas" className="relative min-h-[420px] h-[min(62dvh,680px)] overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
           {loading ? (
             <div className="flex h-full items-center justify-center">
-              <span className="inline-flex gap-1.5">
-                {[0, 1, 2].map((i) => (
-                  <span key={i} className="size-2 animate-pulse rounded-full bg-muted" style={{ animationDelay: `${i * 0.15}s` }} />
-                ))}
-              </span>
+              <Spinner label="Loading the topology" className="size-8" />
             </div>
           ) : state.status === "error" ? (
             <div data-testid="topology-error" className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center">
-              <EmptyState message="No P&ID topology for this document. Only drawings ingested as 'pid_drawing' have extracted topology." />
-              <Button variant="ghost" onClick={state.retry}>Retry</Button>
+              {isNotFound(state.error) ? (
+                <EmptyState message="No P&ID topology for this document. Only documents ingested as P&ID drawings have one." />
+              ) : (
+                <>
+                  <p role="alert" className="text-body text-muted">Couldn&apos;t load the topology. {state.error.message}</p>
+                  <Button variant="ghost" onClick={state.retry}>Retry</Button>
+                </>
+              )}
             </div>
           ) : !topo || topo.nodes.length === 0 ? (
             <div className="flex h-full items-center justify-center p-4"><EmptyState message="No topology extracted from this document yet." /></div>
@@ -139,13 +155,13 @@ function TopologyPageInner() {
                 edgeTypes={edgeTypes}
                 onNodesChange={onNodesChange}
                 onEdgesChange={onEdgesChange}
-                onNodeClick={onNodeClick}
+                onSelectionChange={onSelectionChange}
                 onPaneClick={onPaneClick}
                 fitView
-                fitViewOptions={{ padding: 0.35 }}
+                fitViewOptions={{ padding: 0.15, minZoom: 0.75 }}
                 proOptions={{ hideAttribution: true }}
               >
-                <Background gap={24} size={1} color={tokens["--line"]} />
+                <CanvasGrid />
                 <Controls showInteractive={false} />
               </ReactFlow>
               {selectedNode && (
@@ -155,7 +171,8 @@ function TopologyPageInner() {
           )}
         </div>
 
-        <aside data-testid="topology-context" className="rounded-xl border border-line bg-surface p-4 shadow-sm lg:sticky lg:top-6">
+        {/* No legend beside "no topology": a bad id used to render the full key next to nothing. */}
+        {state.status !== "error" && <aside data-testid="topology-context" className="rounded-xl border border-line bg-surface p-4 shadow-sm lg:sticky lg:top-6">
           <h2 className="text-label font-bold uppercase tracking-[0.1em] text-muted">Verification key</h2>
           <div className="mt-3"><TopoLegend /></div>
           {topo && (
@@ -182,14 +199,16 @@ function TopologyPageInner() {
                     topo.canonical_ready ? "bg-verified/10 text-verified" : "bg-surface-2 text-muted"
                   }`}
                 >
-                  {topo.canonical_ready
-                    ? "Canonical — safety-critical topology confirmed."
-                    : "Candidate topology — not canonical until every safety-critical element is confirmed."}
+                  {isDemo
+                    ? "Fixture, not engineering data. Nothing here is verified."
+                    : topo.canonical_ready
+                      ? "Canonical: every safety-critical element is confirmed."
+                      : "Candidate topology, not canonical until every safety-critical element is confirmed."}
                 </p>
               </div>
             </>
           )}
-        </aside>
+        </aside>}
       </div>
 
       {topo && (
@@ -208,7 +227,7 @@ function TopologyPageInner() {
               return (
                 <div key={n.node_id} className="flex flex-wrap items-center gap-3 px-4 py-3 bg-surface">
                   <span className="size-2 rounded-full shrink-0" style={{ backgroundColor: color }} aria-hidden="true" />
-                  <span className="text-caption font-semibold w-24 shrink-0">{n.label}</span>
+                  <span className="min-w-24 shrink-0 whitespace-nowrap text-caption font-semibold">{n.label}</span>
                   <span className="text-label text-muted">{n.node_type}</span>
                   <span className="ml-auto text-label capitalize" style={{ color }}>{n.verification_status}</span>
                   {canVerify && n.verification_status === "unverified" && (

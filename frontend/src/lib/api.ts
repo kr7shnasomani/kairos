@@ -2,6 +2,7 @@ import type {
   Brief,
   BriefsResponse,
   ComplianceDashboard,
+  ComplianceGap,
   ComplianceGapsResponse,
   AssetsResponse,
   Conflict,
@@ -30,6 +31,7 @@ import type {
   OffboardingProgramme,
   OperationalEvent,
   EventsResponse,
+  EventSummary,
   PlantState,
   PlantOperatingState,
   GovernorEventState,
@@ -52,6 +54,7 @@ import type {
 } from "./types";
 import { type CopilotAnswer } from "./copilot";
 import { criticalityMeta } from "./utils";
+import { label } from "./labels";
 
 // Live in dev mode: no Authorization header → backend treats the caller as
 // dev-user / engineer (docs/API.md §Auth).
@@ -252,9 +255,37 @@ async function refreshOnce(): Promise<boolean> {
 
 /** Full navigation to sign-in from module code, which has no router. A hard load also drops every
  *  in-memory cache the signed-out session filled. */
+/** Only a same-origin path is a return address. Prefix checks alone are not enough: browsers strip
+ *  tabs and newlines from URLs, so "/\t/evil.example" becomes "//evil.example". Control characters
+ *  and backslashes are refused, then the value is parsed the way the browser will navigate it and
+ *  its origin compared with this one. */
+export function safeNext(next: string | null | undefined): string | null {
+  if (!next || typeof window === "undefined") return null;
+  if (!next.startsWith("/") || /[\u0000-\u001F\u007F\\]/.test(next)) return null;
+  let url: URL;
+  try {
+    url = new URL(next, window.location.origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== window.location.origin || url.pathname.startsWith("/login")) return null;
+  return url.pathname + url.search + url.hash;
+}
+
+/** The sign-in page, remembering where the user was, and saying when a session ended on its own.
+ *  An expired session used to drop the user on a bare form with their page forgotten. */
+export function loginUrl(expired = false): string {
+  if (typeof window === "undefined") return "/login";
+  const here = safeNext(window.location.pathname + window.location.search);
+  const qs = new URLSearchParams();
+  if (here) qs.set("next", here);
+  if (expired) qs.set("expired", "1");
+  return qs.size ? `/login?${qs}` : "/login";
+}
+
 function goToLogin(): void {
-  // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- module scope, no router
-  if (typeof window !== "undefined") window.location.assign("/login");
+  // Module scope, no router: a full navigation to the sign-in page.
+  if (typeof window !== "undefined") window.location.assign(loginUrl(true));
 }
 
 export async function fetchWithSession(path: string, init: RequestInit, timeoutMs = WRITE_TIMEOUT_MS): Promise<Response> {
@@ -284,6 +315,51 @@ const WRITE_TIMEOUT_MS = 8000;
  *  `NVIDIA_NIM_TIMEOUT` (60s) so the backend's own cascade gets to run before the client aborts. */
 const SYNTHESIS_TIMEOUT_MS = 90_000;
 
+/** An HTTP failure from the API. The message is written for the person reading it: the server's
+ *  own `detail` when it sent one (it explains a 429 demo limit, a 422 or a lockout), otherwise a
+ *  plain sentence for the status. The `(HTTP NNN)` suffix stays because callers branch on it.
+ *  It used to be `/search/synthesize/stream → HTTP 429`, an API path shown to plant users. */
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+const STATUS_TEXT: Record<number, string> = {
+  400: "The request was not accepted",
+  401: "Your session has ended. Sign in again",
+  403: "You do not have access to this",
+  404: "Not found",
+  409: "This was already done, or someone changed it first",
+  413: "The file is too large",
+  422: "Some of the input is not valid",
+  429: "Too many requests. Try again shortly",
+};
+
+function apiError(status: number, detail = ""): ApiError {
+  const base = detail || STATUS_TEXT[status] || (status >= 500 ? "The server had a problem. Try again" : "The request failed");
+  return new ApiError(status, `${base.replace(/\.$/, "")} (HTTP ${status})`);
+}
+
+async function httpError(res: Response): Promise<ApiError> {
+  let detail = "";
+  try {
+    const body = await res.clone().json();
+    if (typeof body?.detail === "string") detail = body.detail;
+  } catch {
+    /* not JSON */
+  }
+  return apiError(res.status, detail);
+}
+
+/** The HTTP status an error carries, from an ApiError or a message ending in "HTTP NNN". */
+export function errorStatus(e: unknown): number | null {
+  if (e instanceof ApiError) return e.status;
+  const m = e instanceof Error ? /HTTP (\d{3})\)?$/.exec(e.message) : null;
+  return m ? Number(m[1]) : null;
+}
+
 /** Authenticated write from the browser. Retries once after a silent token refresh on 401. */
 export async function postJson<T>(path: string, body: unknown, timeoutMs = WRITE_TIMEOUT_MS): Promise<T> {
   const makeReq = (tok: string | null) =>
@@ -305,7 +381,7 @@ export async function postJson<T>(path: string, body: unknown, timeoutMs = WRITE
       // clear session and redirect — no router available outside components
       expireSession();
       goToLogin();
-      throw new Error(`${path} → HTTP 401`);
+      throw apiError(401);
     }
     res = await makeReq(getToken());
   }
@@ -313,7 +389,7 @@ export async function postJson<T>(path: string, body: unknown, timeoutMs = WRITE
     expireSession();
     goToLogin();
   }
-  if (!res.ok) throw new Error(`${path} → HTTP ${res.status}`);
+  if (!res.ok) throw await httpError(res);
   return (await res.json()) as T;
 }
 
@@ -332,6 +408,7 @@ async function postSse(
   body: unknown,
   timeoutMs: number,
   onEvent: (event: string, data: Record<string, unknown>) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   // Through the shared refresh path: an expired token used to bounce the presenter to /login
   // mid-question, while every other helper refreshed silently and retried.
@@ -341,12 +418,14 @@ async function postSse(
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify(body),
+      // The caller's cancel (a new chat, leaving the page) as well as the time budget.
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : undefined,
     },
     timeoutMs,
   );
   if (res.status === 401) goToLogin();
-  if (!res.ok) throw new Error(`${path} → HTTP ${res.status}`);
-  if (!res.body) throw new Error(`${path} → no response body to stream`);
+  if (!res.ok) throw await httpError(res);
+  if (!res.body) throw new Error("The server sent no answer stream. Try again.");
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -393,7 +472,7 @@ const UPLOAD_TIMEOUT_MS = 120_000;
 
 async function postMultipart<T>(path: string, body: FormData): Promise<T> {
   const res = await fetchWithSession(path, { method: "POST", body }, UPLOAD_TIMEOUT_MS);
-  if (!res.ok) throw new Error(`${path} → HTTP ${res.status}`);
+  if (!res.ok) throw await httpError(res);
   return (await res.json()) as T;
 }
 
@@ -405,7 +484,7 @@ export function ackBrief(briefId: string, body: { signature?: string; notes?: st
     brief_id: string;
     acknowledged_by: string;
     signature: string;
-  }>(`/briefs/${encodeURIComponent(briefId)}/ack`, { user_id: "dev-user", ...body });
+  }>(`/briefs/${encodeURIComponent(briefId)}/ack`, body);  // the server signs with the token user
 }
 
 /**
@@ -441,6 +520,10 @@ export interface KnowledgeEdge {
   authority_level: AuthorityLevel;
   verification: "verified" | "unverified" | "disputed";
   source_doc: string;
+  /** The edge type. DOCUMENTED_BY only links a document; it asserts nothing. */
+  relationship: string;
+  /** The edge type for display ("Has procedure"), so a fact whose target is a file says what it is. */
+  relationshipLabel: string;
 }
 
 export type DataSource = "live";
@@ -454,7 +537,9 @@ export interface Fetched<T> {
 // ~1s+). A genuine down/hanging backend still surfaces as an error+retry after the
 // timeout — we never substitute fabricated data. Slow endpoints pass an even
 // longer timeout (e.g. compliance gaps at 5s).
-async function getJson<T>(path: string, timeoutMs = 4000, requireAuth = false): Promise<T> {
+/** `bodyOn` lists error statuses whose body is the answer (a readiness probe reports a down store as
+ *  a 503 with the per-check detail), so they are read instead of thrown. */
+async function getJson<T>(path: string, timeoutMs = 4000, requireAuth = false, bodyOn: number[] = []): Promise<T> {
   const makeRequest = async () => {
     // `getStrictReadToken()` withholds the token outside strict-auth mode (most reads run on
     // the backend's dev-bypass instead, deliberately a low-privilege "engineer" mock user).
@@ -478,7 +563,7 @@ async function getJson<T>(path: string, timeoutMs = 4000, requireAuth = false): 
     if (!await refreshAccessToken()) {
       expireSession();
       goToLogin();
-      throw new Error(`${path} → HTTP 401`);
+      throw apiError(401);
     }
     res = await makeRequest();
   }
@@ -486,7 +571,7 @@ async function getJson<T>(path: string, timeoutMs = 4000, requireAuth = false): 
     expireSession();
     goToLogin();
   }
-  if (!res.ok) throw new Error(`${path} → HTTP ${res.status}`);
+  if (!res.ok && !bodyOn.includes(res.status)) throw await httpError(res);
   return (await res.json()) as T;
 }
 
@@ -546,25 +631,51 @@ export async function getComplianceGaps(framework?: string): Promise<Fetched<Com
   // ~1s+ cold), so allow a generous 5s abort. A genuine failure propagates to the
   // caller so the page shows a retry state, not fabricated gaps. An empty result
   // is a valid state ("no gaps found"), not an error.
-  const qs = framework && framework !== "All" ? `?framework=${encodeURIComponent(framework)}` : "";
-  const data = await getJson<ComplianceGapsResponse>(`/compliance/gaps${qs}`, 5000);
-  return { data, source: "live" };
+  // Every finding, page by page: the register filters, counts and sorts on the client, and a single
+  // default page of 100 showed "100 of 100" out of 872 with the Major tab empty.
+  const PAGE = 500;
+  const items: ComplianceGap[] = [];
+  let first: ComplianceGapsResponse | null = null;
+  for (let offset = 0; ; offset += PAGE) {
+    const qs = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
+    if (framework && framework !== "All") qs.set("framework", framework);
+    const page = await getJson<ComplianceGapsResponse>(`/compliance/gaps?${qs}`, 10_000);
+    first ??= page;
+    items.push(...page.items);
+    if (page.items.length < PAGE || items.length >= page.total) break;
+  }
+  return { data: { ...first!, items, total: items.length, limit: items.length, offset: 0 }, source: "live" };
 }
 
 // --- Assets ---
 // Fixture assets carry a richer shape; project them onto the live list envelope.
 
-export async function getAssets(limit = 100): Promise<Fetched<AssetsResponse>> {
-  const qs = new URLSearchParams({ limit: String(limit) });
-  const data = await getJson<AssetsResponse>(`/assets/?${qs}`);
+/** Every registered asset. The registry searches, filters and counts on the client, so it needs
+ *  the whole set: a first slice of 100 hid 68 of 168 assets, the real site's ten among them. */
+export async function getAssets(): Promise<Fetched<AssetsResponse>> {
+  const page = (offset: number) => new URLSearchParams({ limit: "500", offset: String(offset) }); // 500: the API's maximum
+  let qs = page(0);
+  // 10 s, not the 4 s read default: each page also counts clause gaps in the graph, and a cold
+  // server took just over 4 s and failed the whole registry.
+  const first = await getJson<AssetsResponse>(`/assets/?${qs}`, 10000);
   // An empty list is a valid live state: the page renders its own empty state.
-  if (!data.items) throw new Error("no items");
-  return { data, source: "live" };
+  if (!first.items) throw new Error("no items");
+  const items = [...first.items];
+  while (items.length < (first.total ?? 0)) {
+    qs = page(items.length);
+    const next = await getJson<AssetsResponse>(`/assets/?${qs}`, 10000);
+    if (!next.items?.length) break;
+    items.push(...next.items);
+  }
+  return { data: { ...first, items }, source: "live" };
 }
 
 // --- Governance: conflicts + quarantine ---
-export async function getConflicts(): Promise<Fetched<ConflictsResponse>> {
-  const data = await getJson<ConflictsResponse>("/governance/conflicts?limit=50");
+/** One status (`open`, `pending_moc`, `resolved`), or every conflict when none is given. */
+export async function getConflicts(status?: string): Promise<Fetched<ConflictsResponse>> {
+  const qs = new URLSearchParams({ limit: "200" });
+  if (status) qs.set("status", status);
+  const data = await getJson<ConflictsResponse>(`/governance/conflicts?${qs}`);
   if (!data.items) throw new Error("no items");
   return { data, source: "live" };
 }
@@ -573,6 +684,26 @@ export async function getPendingConflicts(): Promise<Fetched<ConflictsResponse>>
   const data = await getJson<ConflictsResponse>("/governance/conflicts?status=open,pending_moc&limit=200");
   if (!data.items) throw new Error("no items");
   return { data, source: "live" };
+}
+
+/** Totals only (limit=1): the overview tiles read `total` and used to download 200 items each. */
+export async function getPendingConflictTotal(): Promise<Fetched<{ total: number | null }>> {
+  const d = await getJson<ConflictsResponse>("/governance/conflicts?status=open,pending_moc&limit=1");
+  return { data: { total: d.total ?? null }, source: "live" };
+}
+
+/** A conflict count from `total` alone (limit=1), e.g. `status=open` or `overdue=true`; none counts all. */
+export async function getConflictTotal(filter = ""): Promise<number> {
+  const qs = new URLSearchParams(filter);
+  qs.set("limit", "1");
+  const d = await getJson<ConflictsResponse>(`/governance/conflicts?${qs}`);
+  if (typeof d.total !== "number") throw new Error("no total");
+  return d.total;
+}
+
+export async function getPendingQuarantineTotal(): Promise<Fetched<{ total: number | null }>> {
+  const d = await getJson<QuarantineResponse>("/governance/quarantine?review_status=pending&limit=1");
+  return { data: { total: d.total ?? null }, source: "live" };
 }
 
 export async function getQuarantine(): Promise<Fetched<QuarantineResponse>> {
@@ -622,130 +753,100 @@ export function requestQuarantineInfo(itemId: string, note: string) {
 
 type SynthesizePayload = {
   answer: string | null;
-  sources?: { document_id: string; authority_level: number }[];
+  sources?: { document_id: string; authority_level: number; title?: string; text?: string; content?: string; vault_url?: string | null }[];
+  /** 1-based numbers of the sources the answer cited. */
+  sources_used?: number[];
   confidence?: number;
   refused?: boolean;
   refusal_reason?: string;
   safety_critical?: boolean;
   model?: string;
   pending_moc?: CopilotAnswer["pending_moc"];
+  message?: string | null;
+  uncertainty?: string | null;
+  rate_limited?: boolean;
 };
 
-type RetrievedContext = { document_id: string; title: string; text: string; authority_level: number; vault_url?: string };
 
 /**
  * Maps a `/search/synthesize` payload onto `CopilotAnswer`, re-attaching each cited source to the
  * snippet it came from. Shared by the streamed and non-streamed paths deliberately — the two
  * must not disagree about what a refusal or an empty answer looks like.
  */
-function finalizeAnswer(live: SynthesizePayload, context: RetrievedContext[]): CopilotAnswer {
-  // Genuine safety refusal is kept. Empty answer despite context → surface the retrieved sources
-  // instead of a blank bubble (still real data, not the fixture).
+function finalizeAnswer(live: SynthesizePayload): CopilotAnswer {
+  const cited = new Set(live.sources_used ?? []);
+  const sources = (live.sources ?? []).map((s, i) => ({
+    document_id: s.document_id,
+    title: s.title || s.document_id,
+    authority_level: (s.authority_level as CopilotAnswer["sources"][number]["authority_level"]) ?? 5,
+    excerpt: (s.text ?? s.content ?? "").slice(0, 200),
+    vault_url: s.vault_url ?? undefined,
+    // Numbered from 1 in the order the model saw them. Without the list, every source counts.
+    cited: live.sources_used ? cited.has(i + 1) : undefined,
+  }));
   if (!live.refused && !live.answer?.trim()) {
     return {
       answer: null,
-      sources: context.map((c) => ({ document_id: c.document_id, title: c.title, authority_level: c.authority_level as CopilotAnswer["sources"][number]["authority_level"], excerpt: c.text.slice(0, 200), vault_url: c.vault_url })),
+      sources,
       confidence: null,
       refused: false,
       safety_critical: false,
+      model: live.model,
+      // The backend says why there is no answer (quota exhausted, no evidence); dropping it
+      // left a blank card that read the same as "the knowledge base has nothing".
+      message: live.message ?? live.uncertainty ?? null,
+      rate_limited: !!live.rate_limited,
     };
   }
-  // Map the answer's cited sources back to their snippets from the retrieved context.
-  const byId = new Map(context.map((c) => [c.document_id, c]));
   return {
     answer: live.answer,
-    sources: (live.sources ?? []).map((s) => ({
-      document_id: s.document_id,
-      title: byId.get(s.document_id)?.title ?? s.document_id,
-      authority_level: (s.authority_level as CopilotAnswer["sources"][number]["authority_level"]) ?? 5,
-      excerpt: byId.get(s.document_id)?.text.slice(0, 200) ?? "",
-      vault_url: byId.get(s.document_id)?.vault_url,
-    })),
+    sources,
     confidence: live.confidence ?? null,
     refused: !!live.refused,
     refusal_reason: live.refusal_reason,
     safety_critical: !!live.safety_critical,
     model: live.model,
     pending_moc: live.pending_moc ?? [],
+    uncertainty: live.uncertainty ?? null,
   };
 }
 
 export async function synthesize(
   query: string,
   asOf?: string,
+  /** Called when the server starts writing, with why the text may be withheld (safety-critical). */
   onSources?: (partial: CopilotAnswer) => void,
-  /** Supply to stream the answer progressively. Receives the accumulated text so far —
+  /** Supply to stream the answer progressively. Receives the accumulated text so far.
    *  PROVISIONAL: safety-critical answers never stream, and the terminal payload may still
    *  be a refusal, so never render this as the final answer. */
   onDelta?: (accumulated: string) => void,
+  /** Cancels the paid synthesis call, e.g. when the conversation is abandoned. */
+  signal?: AbortSignal,
 ): Promise<CopilotAnswer> {
+  // One request. The server retrieves its own evidence and ignores a client `context` (security
+  // review H4), so a client-side GET /search first ran the same hybrid search twice, two
+  // embeddings and three stores per question, for titles the server now returns itself.
+  const body = asOf ? { query, as_of: asOf } : { query };
   try {
-    // Step 1 — RETRIEVE. Synthesis assembles only from context it is given, so we must run hybrid
-    // search first (exactly what the benchmark does). Without this the answer is always empty.
-    const qs = new URLSearchParams({ q: query, limit: "6" });
-    if (asOf) qs.set("as_of", asOf);
-    const search = await getJson<{ results: Array<{ document_id: string; snippet?: string; title?: string; authority_level?: number; asset_id?: string | null; relevance_score?: number; vault_url?: string }> }>(
-      `/search/?${qs.toString()}`, 12000,
-    );
-    const results = search.results ?? [];
-    // Nothing governed to answer from. This is a real, honest outcome — an empty answer
-    // with no sources — never a fixture standing in for one.
-    if (results.length === 0) {
-      return { answer: null, sources: [], confidence: null, refused: false, safety_critical: false };
-    }
-
-    const context = results.map((r) => ({
-      text: r.snippet ?? "",
-      document_id: r.document_id,
-      // `||`, not `??` — a graph-only hit can carry title: "" (empty, not null/undefined) when
-      // its target node has no title property, and `??` does not treat "" as absent. Every
-      // downstream source-card render reads title from this one field, so catching it here
-      // once covers all of them rather than re-guarding at each call site.
-      title: r.title || r.document_id,
-      authority_level: r.authority_level ?? 5,
-      // Required by the safety gate. It clears only if one of the most RELEVANT sources is
-      // authoritative; without a score it falls back to considering every source, which let a
-      // single unrelated regulation in the context clear a safety-critical refusal.
-      relevance_score: r.relevance_score,
-      asset_id: r.asset_id ?? null,
-      // Lets a source card link straight to the file. Carried through unused by synthesis
-      // itself — the model never sees it — purely so the UI can re-attach it after the fact.
-      vault_url: r.vault_url,
-    }));
-
-    if (onSources) {
-      onSources({
-        answer: null,
-        sources: context.map((c) => ({
-          document_id: c.document_id,
-          title: c.title,
-          authority_level: (c.authority_level as CopilotAnswer["sources"][number]["authority_level"]) ?? 5,
-          excerpt: c.text.slice(0, 200),
-          vault_url: c.vault_url,
-        })),
-        confidence: null,
-        refused: false,
-        safety_critical: false,
-        is_synthesizing: true,
-      });
-    }
-
-    // Step 2 — SYNTHESIZE from the retrieved context. Long timeout: NIM/Gemini can take ~10–30s.
-    //
     // Streamed only when the caller supplies `onDelta`. p95 is ~65 s against NVIDIA's shared
-    // endpoint and that tail cannot be tuned away, so progressive render is the only lever left
-    // on perceived latency — but the streamed text is PROVISIONAL. The backend withholds deltas
-    // entirely for safety-critical categories and can still turn a finished answer into a
-    // refusal, so `done` is authoritative and this function's return value comes from it alone.
+    // endpoint, so progressive render is the only lever left on perceived latency, but the
+    // streamed text is PROVISIONAL: `done` is authoritative and this function returns it alone.
     if (onDelta) {
       let streamed: string | null = null;
       let final: Record<string, unknown> | null = null;
       await postSse(
         "/search/synthesize/stream",
-        asOf ? { query, context, as_of: asOf } : { query, context },
+        body,
         SYNTHESIS_TIMEOUT_MS,
         (event, data) => {
-          if (event === "delta") {
+          if (event === "status" && data.stage === "synthesizing") {
+            onSources?.({
+              answer: null, sources: [], confidence: null, refused: false, safety_critical: false,
+              is_synthesizing: true,
+              // Why the text is withheld on a safety-critical question, from the server.
+              status_reason: (data.reason as string | null) ?? null,
+            });
+          } else if (event === "delta") {
             streamed = (streamed ?? "") + String(data.text ?? "");
             onDelta(streamed);
           } else if (event === "restart") {
@@ -759,27 +860,17 @@ export async function synthesize(
             throw new Error(String(data.detail ?? data.message ?? "synthesis stream failed"));
           }
         },
+        signal,
       );
-      if (!final) throw new Error("/search/synthesize/stream ended without a done event");
-      return finalizeAnswer(final as SynthesizePayload, context);
+      if (!final) throw new Error("The answer stream ended before it finished. Try again.");
+      return finalizeAnswer(final as SynthesizePayload);
     }
 
-    const live = await postJson<{
-      answer: string | null;
-      sources: { document_id: string; authority_level: number }[];
-      confidence: number;
-      refused: boolean;
-      refusal_reason?: string;
-      safety_critical: boolean;
-      model?: string;
-      pending_moc?: CopilotAnswer["pending_moc"];
-    }>("/search/synthesize", asOf ? { query, context, as_of: asOf } : { query, context }, SYNTHESIS_TIMEOUT_MS);
-
-    return finalizeAnswer(live, context);
+    const live = await postJson<SynthesizePayload>("/search/synthesize", body, SYNTHESIS_TIMEOUT_MS);
+    return finalizeAnswer(live);
   } catch (e) {
     // Live-only policy: the copilot must never render fabricated content. A failed
-    // retrieval or synthesis surfaces as an error the caller shows with a retry —
-    // returning a fixture here would present invented sources as governed evidence.
+    // retrieval or synthesis surfaces as an error the caller shows with a retry.
     throw e instanceof Error ? e : new Error("Copilot synthesis failed");
   }
 }
@@ -846,6 +937,7 @@ export async function getRcaPack(
       synthesis_available: !!live.synthesis_available,
       investigation: live.investigation ?? [],
       dropped_hypotheses: live.dropped_hypotheses ?? [],
+      pending_moc: live.pending_moc ?? [],
     };
   } catch (e) {
     // Same live-only policy as synthesize(): an RCA pack of invented hypotheses is worse
@@ -864,6 +956,18 @@ export async function getDocuments(opts: { limit?: number; offset?: number; stat
   return { data, source: "live" };
 }
 
+/** Every document the caller can see, page by page (the list caps a page at 200). */
+export async function getAllDocuments(maxPages = 25): Promise<Fetched<DocumentsResponse>> {
+  const first = (await getDocuments({ limit: 200 })).data;
+  const items = [...first.items];
+  for (let page = 1; page < maxPages && items.length < (first.total ?? 0); page++) {
+    const next = (await getDocuments({ limit: 200, offset: items.length })).data;
+    if (!next.items.length) break;
+    items.push(...next.items);
+  }
+  return { data: { ...first, items }, source: "live" };
+}
+
 export async function getDocument(documentId: string): Promise<Fetched<VaultDocument | null>> {
   const data = await getJson<VaultDocument>(`/documents/${encodeURIComponent(documentId)}`);
   return { data, source: "live" };
@@ -871,9 +975,13 @@ export async function getDocument(documentId: string): Promise<Fetched<VaultDocu
 
 /** Short-lived signed URL to open a vault artifact in the browser (the stored
  *  vault_url is the auth-only endpoint that a plain link can't open). */
-export async function getArtifactUrl(documentId: string): Promise<string | null> {
+/** `inline`: open in the browser when the server judges the type safe (PDF, raster images);
+ *  otherwise, and by default, the signed URL downloads. */
+export async function getArtifactUrl(documentId: string, inline = false): Promise<string | null> {
   try {
-    const data = await getJson<{ signed_url?: string }>(`/documents/${encodeURIComponent(documentId)}/artifact-url`, 8000);
+    const data = await getJson<{ signed_url?: string }>(
+      `/documents/${encodeURIComponent(documentId)}/artifact-url${inline ? "?inline=true" : ""}`, 8000,
+    );
     // Handed to window.open: only ever an http(s) link, never a javascript: or data: URL.
     return data.signed_url && /^https?:\/\//i.test(data.signed_url) ? data.signed_url : null;
   } catch {
@@ -901,7 +1009,7 @@ export async function getSlaReport(): Promise<Fetched<SlaReport | null>> {
 
 // --- Governance: MoC ---
 export async function getMocList(): Promise<Fetched<MocResponse>> {
-  const data = await getJson<MocResponse>("/governance/moc?limit=50");
+  const data = await getJson<MocResponse>("/governance/moc");
   return { data, source: "live" };
 }
 
@@ -953,7 +1061,7 @@ interface RawGateRow {
 export async function getModelGateHistory(): Promise<Fetched<ModelGateHistory>> {
   // The backend returns raw audit rows {id, entity_id, details, timestamp}; flatten each to
   // the UI ModelGateResult shape here (adapter layer). Rows without metrics are skipped.
-  const raw = await getJson<{ items: RawGateRow[] }>("/governance/model-gate/history");
+  const raw = await getJson<{ items: RawGateRow[]; total?: number; enforced?: boolean }>("/governance/model-gate/history");
   const history: ModelGateResult[] = (raw.items ?? [])
     .filter((r) => r.details && typeof r.details.f1 === "number")
     .map((r) => ({
@@ -972,7 +1080,7 @@ export async function getModelGateHistory(): Promise<Fetched<ModelGateHistory>> 
       extraction_paths: r.details!.extraction_paths ?? undefined,
       fallback_extractions: r.details!.fallback_extractions ?? undefined,
     }));
-  return { data: { history }, source: "live" };
+  return { data: { history, total: raw.total ?? history.length, enforced: !!raw.enforced }, source: "live" };
 }
 
 export function runModelGate(): Promise<ModelGateRunResponse> {
@@ -1044,12 +1152,22 @@ export function submitElicitationResponses(
   // Backend `ElicitationAnswer`: `question_index` and/or the question text. A `question_id` key is
   // not part of the contract and was silently dropped, so stored answers lost their questions.
   responses: Array<{ question_index: number; question: string; answer: string }>,
+  // One id per interview: a retry or an offline replay sends it again, and the server answers it
+  // with the first submission's result instead of filing the answers twice.
+  submissionId: string,
 ) {
   // The work-order endpoint stores the whole interview as one quarantine item and returns its id.
   return postJson<{ item_id: string; status: string }>(
     `/elicitation/${encodeURIComponent(workOrderId)}/responses`,
-    { responses },
+    { responses, submission_id: submissionId },
   );
+}
+
+/** What a work-order voice note will be filed against. 404 when the tag resolves to nothing the
+ *  caller can see, so the page can say so before anyone records. */
+export async function getVoiceTarget(workOrderId: string): Promise<Fetched<{ work_order_id: string; asset_id: string }>> {
+  const data = await getJson<{ work_order_id: string; asset_id: string }>(`/elicitation/${encodeURIComponent(workOrderId)}/voice`);
+  return { data, source: "live" };
 }
 
 export function submitVoiceNote(workOrderId: string, blob: Blob, submittedBy: string) {
@@ -1096,7 +1214,7 @@ export function submitOffboardingResponses(
   itemId: string,
   responses: Array<{ question_index: number; answer: string }>,
 ) {
-  return postJson<{ status: string; items_queued: number }>(
+  return postJson<{ quarantine_item_id: string; session_id: string; item_id: string; programme_completed: boolean }>(
     `/elicitation/offboarding/${encodeURIComponent(programmeId)}/responses`,
     { item_id: itemId, responses },
   );
@@ -1153,7 +1271,10 @@ export function postDeviationFlag(body: {
   description: string;
   affected_topology_path?: string;
 }) {
-  return postJson<OperationalEvent>("/events/deviation-flag", body);
+  return postJson<{ status: string; item_id: string; asset_id: string; briefs_frozen: number; stream_entry_id: string | null }>(
+    "/events/deviation-flag",
+    body,
+  );
 }
 
 export function resolveDeviationFlag(
@@ -1222,12 +1343,12 @@ export interface OtConnectorRegistry {
  *  nothing on this: the app shell is already redirecting that role away, so an error screen would
  *  only flash before the redirect. */
 export function isForbidden(e: unknown): boolean {
-  return e instanceof Error && e.message.endsWith("HTTP 403");
+  return errorStatus(e) === 403;
 }
 
 /** True for a read of a record that does not exist — render the not-found page, not the error screen. */
 export function isNotFound(e: unknown): boolean {
-  return e instanceof Error && e.message.endsWith("HTTP 404");
+  return errorStatus(e) === 404;
 }
 
 /** Reviewer decision on a document held by the OCR gate. Release re-runs extraction; reject closes the
@@ -1266,6 +1387,10 @@ export interface DriftItem {
   sources: string[];
   canonical_timestamp?: string | null;
   canonical_source?: string | null;
+  /** The asset the correlated events concern, and their event types. */
+  asset_id?: string | null;
+  event_types?: string[];
+  /** `reported_only`, or `flagged_at_ingest` when TIMESTAMP_DRIFT_ENFORCE is on. */
   action?: string;
 }
 
@@ -1288,8 +1413,10 @@ export interface PushVolumeGate {
   ceiling_per_operator_per_hour: number;
   peak_per_operator_per_hour: number;
   breach_count: number;
-  breaches: Array<{ recipient_user_id: string; hour: string; count: number }>;
+  breaches: Array<{ recipient_user_id: string; recipient_name?: string | null; hour: string; count: number }>;
   briefs_delivered: number;
+  /** Permit and critical briefs: never governed, never counted against the ceiling. */
+  exempt_briefs: number;
   within_eemua_norms: boolean;
   current_phase: number;
   enforcement: string;
@@ -1336,7 +1463,8 @@ export interface RedactedExport {
 /** Bare value, so it throws on failure. Long timeout: a document never linked to the graph
  *  falls back to live NER on the backend, which can take up to two minutes. */
 export async function getRedactedDocument(documentId: string): Promise<RedactedExport> {
-  return getJson<RedactedExport>(`/documents/${encodeURIComponent(documentId)}/redacted`, 150000, true);
+  // A POST: each export writes an audit row and may run NER, which a GET must never do.
+  return postJson<RedactedExport>(`/documents/${encodeURIComponent(documentId)}/redacted`, {}, 150000);
 }
 
 export interface HierarchyAsset {
@@ -1366,10 +1494,16 @@ export interface AssetSearchHit {
 }
 
 /** Bare value, so it throws on failure. */
-export async function searchAsset(assetId: string, q: string): Promise<AssetSearchHit[]> {
+export async function searchAsset(
+  assetId: string,
+  q: string,
+): Promise<{ results: AssetSearchHit[]; pending_moc: CopilotAnswer["pending_moc"] }> {
   const qs = new URLSearchParams({ q, limit: "10" });
-  const data = await getJson<{ results: AssetSearchHit[] }>(`/search/assets/${encodeURIComponent(assetId)}?${qs}`, 12000);
-  return data.results ?? [];
+  const data = await getJson<{ results: AssetSearchHit[]; pending_moc?: CopilotAnswer["pending_moc"] }>(
+    `/search/assets/${encodeURIComponent(assetId)}?${qs}`, 12000,
+  );
+  // pending_moc was dropped, so an old SOP value and the bulletin replacing it sat side by side.
+  return { results: data.results ?? [], pending_moc: data.pending_moc ?? [] };
 }
 
 export async function getDocumentTopology(documentId: string): Promise<Fetched<TopologyGraph | null>> {
@@ -1536,11 +1670,13 @@ export async function getAuditLog(params: {
   entity_type?: string;
   entity_id?: string;
   limit?: number;
+  offset?: number;
 }): Promise<Fetched<AuditLogResponse>> {
   const qs = new URLSearchParams();
   if (params.entity_type) qs.set("entity_type", params.entity_type);
   if (params.entity_id) qs.set("entity_id", params.entity_id);
   if (params.limit) qs.set("limit", String(params.limit));
+  if (params.offset) qs.set("offset", String(params.offset));
   // Live payload uses numeric `id` + `details`; the UI shape is `log_id` +
   // `metadata`. Adapt here (same pattern as blast-radius/topology) so every
   // consumer keeps a stable, unique key.
@@ -1554,6 +1690,27 @@ export async function getAuditLog(params: {
   return { data: { items, total: raw.total }, source: "live" };
 }
 
+/** Entries per entity type over the whole visible log (under the entity id filter), for the type tabs. */
+export async function getAuditSummary(entityId?: string): Promise<Fetched<{ total: number; by_entity_type: Record<string, number> }>> {
+  const qs = entityId ? `?${new URLSearchParams({ entity_id: entityId })}` : "";
+  return { data: await getJson(`/audit-log/summary${qs}`, 8000), source: "live" };
+}
+
+export interface AuditExport {
+  items: Array<Record<string, unknown>>;
+  total: number;
+  exported: number;
+  truncated: boolean;
+  pii_counts: Record<string, number>;
+  note: string;
+}
+
+/** Every matching entry (up to the server's cap) with personal identifiers masked. A POST: the
+ *  export is recorded in the audit log. */
+export function exportAuditLog(filters: { entity_type?: string; entity_id?: string }): Promise<AuditExport> {
+  return postJson<AuditExport>("/audit-log/export", filters, 30_000);
+}
+
 // --- Health ---
 // Backend /health/detailed returns { status, checks: { neo4j: "ok"|"error: …", … } }.
 // Adapt to the UI's { overall, services[] } shape here (same adapter pattern as blast-radius).
@@ -1563,6 +1720,8 @@ const _SERVICE_LABELS: Record<string, string> = {
   elasticsearch: "Elasticsearch",
   redis: "Redis",
   temporal: "Temporal",
+  supabase: "Supabase",
+  opa: "OPA policy",
 };
 
 export async function getHealthDetailed(): Promise<Fetched<HealthDetailed | null>> {
@@ -1571,8 +1730,12 @@ export async function getHealthDetailed(): Promise<Fetched<HealthDetailed | null
     checks: Record<string, string>;
     phase?: number;
     phase_enforced?: { synthesis: boolean; proactive_delivery: boolean };
-  }>("/health/detailed");
-  const services: ServiceHealth[] = Object.entries(raw.checks ?? {}).map(([name, state]) => ({
+    // A down store is a 503 carrying the checks, not a failure to throw away. 8 s: the backend's
+    // own store checks take up to 5 s, so the read default aborted a slow-but-alive answer.
+  }>("/health/detailed", 8000, false, [503]);
+  // A 503 from something else in the path (a proxy with the API down) has no checks: not "healthy".
+  if (!raw.checks) throw apiError(503, "The health checks did not answer");
+  const services: ServiceHealth[] = Object.entries(raw.checks).map(([name, state]) => ({
     name: _SERVICE_LABELS[name] ?? name,
     status: state === "ok" ? "healthy" : "down",
     details: state === "ok" ? null : state,
@@ -1715,10 +1878,21 @@ export interface DocumentIngestResponse {
 
 // --- Events: list ---
 
-export async function getEvents(params?: { event_type?: string; limit?: number }): Promise<Fetched<EventsResponse>> {
+type EventFilters = { event_type?: string; priority?: string; q?: string };
+
+function eventFilterParams(params?: EventFilters): URLSearchParams {
   const qs = new URLSearchParams();
   if (params?.event_type) qs.set("event_type", params.event_type);
+  if (params?.priority) qs.set("priority", params.priority);
+  if (params?.q) qs.set("q", params.q);
+  return qs;
+}
+
+export async function getEvents(params?: EventFilters & { limit?: number; offset?: number; occurred_after?: string }): Promise<Fetched<EventsResponse>> {
+  const qs = eventFilterParams(params);
   if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.offset) qs.set("offset", String(params.offset));
+  if (params?.occurred_after) qs.set("occurred_after", params.occurred_after);
   const data = await getJson<EventsResponse>(`/events/?${qs}`);
   // An empty list from a successful call is a VALID live state — no events match the
   // filter. This used to swap in fixtures on empty, which is worse than the catch-branch
@@ -1727,13 +1901,36 @@ export async function getEvents(params?: { event_type?: string; limit?: number }
   return { data, source: "live" };
 }
 
+/** Counts for the feed's filter tabs and its daily chart, over every event the caller can see. */
+export async function getEventSummary(params?: EventFilters): Promise<Fetched<EventSummary>> {
+  const qs = eventFilterParams(params);
+  // Days are the viewer's calendar days: a UTC day split an evening's events across two bars.
+  qs.set("tz_offset", String(-new Date().getTimezoneOffset()));
+  const data = await getJson<EventSummary>(`/events/summary?${qs}`);
+  return { data, source: "live" };
+}
+
+/** Every event of one type, page by page (the list caps a page at 200). The non-conformance queue
+ *  read the latest 50 events of any type and so missed most failed inspections. */
+export async function getAllEvents(eventType: string, maxPages = 10): Promise<Fetched<EventsResponse>> {
+  const items: OperationalEvent[] = [];
+  let total = 0;
+  for (let page = 0; page < maxPages; page++) {
+    const { data } = await getEvents({ event_type: eventType, limit: 200, offset: page * 200 });
+    items.push(...data.items);
+    total = data.total;
+    if (data.items.length < 200 || items.length >= total) break;
+  }
+  return { data: { items, total, limit: items.length, offset: 0 }, source: "live" };
+}
+
 // --- Asset detail (composes /assets/{id} + /aliases + /knowledge) ---
 export interface AssetDetailView {
   asset_id: string;
   name: string;
   equipment_class: string;
   criticalityLabel: string;
-  criticalityColor: string;
+  criticalityTone: "danger" | "caution" | "neutral";
   parent: string | null;
   open_work_orders: number | null;
   compliance_gaps: number | null;
@@ -1762,8 +1959,15 @@ function factClaim(target: Record<string, unknown>, edge: Record<string, unknown
 }
 
 export async function getAssetDetail(id: string): Promise<Fetched<AssetDetailView | null>> {
-  const [detail, aliases, knowledge] = await Promise.all([
-    getJson<AssetDetail>(`/assets/${encodeURIComponent(id)}`),
+  // A missing id is a not-found page, not "Could not load the asset registry" with a Retry that
+  // cannot succeed. The API resolves a confirmed alias, so ask it first and use the canonical id.
+  const detail = await getJson<AssetDetail>(`/assets/${encodeURIComponent(id)}`).catch((e) => {
+    if (isNotFound(e)) return null;
+    throw e;
+  });
+  if (!detail) return { data: null, source: "live" };
+  id = detail.asset_id;
+  const [aliases, knowledge] = await Promise.all([
     // A failed side lookup must not read as "no knowledge": null, and the page says it failed.
     getJson<AssetAlias[]>(`/assets/${encodeURIComponent(id)}/aliases`).catch(() => null),
     getJson<AssetKnowledgeResponse>(`/assets/${encodeURIComponent(id)}/knowledge`).catch(() => null),
@@ -1774,7 +1978,7 @@ export async function getAssetDetail(id: string): Promise<Fetched<AssetDetailVie
     name: detail.name,
     equipment_class: detail.equipment_class,
     criticalityLabel: crit.label,
-    criticalityColor: crit.color,
+    criticalityTone: crit.tone,
     parent: detail.parent_asset_id ?? null,
     open_work_orders: detail.open_work_orders_count ?? null,
     compliance_gaps: detail.compliance_gap_count ?? null,
@@ -1782,9 +1986,11 @@ export async function getAssetDetail(id: string): Promise<Fetched<AssetDetailVie
     aliases: aliases && aliases.map((a) => a.alias),
     knowledge: knowledge && (knowledge.facts ?? []).map((f) => ({
       claim: factClaim(f.target, f.edge),
+      relationshipLabel: label(String(f.edge.relationship_type ?? "").toLowerCase()),
       authority_level: ((f.edge.authority_level as AuthorityLevel) ?? 5),
       verification: normVerification(f.edge.verification_status),
       source_doc: (f.edge.document_id as string) ?? "—",
+      relationship: String(f.edge.relationship_type ?? ""),
     })),
   };
   return { data: view, source: "live" };
@@ -1808,6 +2014,7 @@ export function readableNodeLabel(raw: string): string {
 
 interface AssetGraphResponse {
   asset_id: string;
+  requested_id?: string;
   as_of: string;
   nodes: GraphNodeData[];
   edges: GraphEdgeData[];
@@ -1823,6 +2030,7 @@ export async function getKnowledgeGraph(
   return {
     data: {
       asset_id: raw.asset_id,
+      requested_id: raw.requested_id ?? assetId,
       as_of: raw.as_of,
       nodes: raw.nodes.map((n) => ({ ...n, label: n.kind === "Document" ? readableNodeLabel(n.label) : n.label })),
       edges: raw.edges,
@@ -1841,6 +2049,8 @@ export async function getCrossSitePatterns(): Promise<Fetched<CrossSitePatterns>
     data: {
       patterns: data.patterns ?? [],
       sites: data.sites ?? [],
+      // The page names each site from this map; dropping it here showed raw ids.
+      site_names: data.site_names ?? {},
       window_days: data.window_days,
       min_events: data.min_events,
       truncated: Boolean(data.truncated),
@@ -1853,10 +2063,10 @@ export async function getCrossSitePatterns(): Promise<Fetched<CrossSitePatterns>
 /** Per-asset coverage for the heatmap. Read-only and model-free server-side, so this is cheap to
  *  refresh — no provider quota is spent. Sorted weakest-first: the point of the page is the gaps,
  *  so the thinnest coverage should be the first thing on screen, not buried alphabetically. */
-export async function getAssetCoverage(): Promise<Fetched<AssetCoverage[]>> {
-  const data = await getJson<{ items: AssetCoverage[] }>("/assets/coverage", 8000);
+export async function getAssetCoverage(): Promise<Fetched<{ items: AssetCoverage[]; excluded_test_assets: number }>> {
+  const data = await getJson<{ items: AssetCoverage[]; excluded_test_assets?: number }>("/assets/coverage", 8000);
   const items = [...(data.items ?? [])].sort(
-    (a, b) => a.facts - b.facts || a.documents - b.documents || a.asset_id.localeCompare(b.asset_id),
+    (a, b) => a.documents - b.documents || a.authoritative_facts - b.authoritative_facts || a.facts - b.facts || a.asset_id.localeCompare(b.asset_id),
   );
-  return { data: items, source: "live" };
+  return { data: { items, excluded_test_assets: data.excluded_test_assets ?? 0 }, source: "live" };
 }

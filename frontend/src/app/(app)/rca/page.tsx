@@ -1,54 +1,82 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { Button, EvidenceLineage, PageHeader, RefusalCard } from "@/components/ui";
-import { Card } from "@/components/ui-card";
-import { DetailSkeleton } from "@/components/skeleton";
-import { getRcaPack } from "@/lib/api";
+import { Suspense, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Button, PageHeader, RefusalCard } from "@/components/ui";
+import { errorStatus, getRcaPack } from "@/lib/api";
 import { useScrollReveal } from "@/lib/motion";
 import { nowMs } from "@/lib/utils";
 import { RCA_PRESETS } from "@/lib/rca";
 import type { BriefSource, RcaPack } from "@/lib/types";
 import { HypothesesPanel } from "./_components/hypotheses-panel";
 import { InvestigationCard } from "./_components/investigation-card";
-import { ResultHeader } from "./_components/result-header";
+import { PendingMocNotice, ResultHeader } from "./_components/result-header";
 import { SupportingDocs } from "./_components/supporting-docs";
 import { TimelineCard } from "./_components/timeline-card";
+import { CardSkeleton } from "@/components/skeleton";
 
+/** Most authoritative first, as in Supporting documents, so one page never lists them in two orders. */
 function docsToBriefSources(pack: RcaPack): BriefSource[] {
-  return (pack.supporting_documents ?? []).map((d) => ({
+  return [...(pack.supporting_documents ?? [])].sort((a, b) => a.authority_level - b.authority_level).map((d) => ({
     document_id: d.document_id,
     document_type: "document",
     title: d.title,
     authority_level: d.authority_level,
     relevant_excerpt: "",
     vault_url: null,
-    is_quarantine: false,
+    is_quarantine: !!d.is_quarantine,
   }));
 }
 
+/** What went wrong, in words, and whether trying again can help. Every failure used to read
+ *  "Could not assemble the RCA pack." with a Retry, including a 404 that can never succeed and a
+ *  429 where Retry spends more of the demo budget. */
+function describeFailure(e: unknown): { message: string; retry: boolean } {
+  if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
+    return { message: "No pack within 90 seconds. The analysis may still be running; try again in a minute.", retry: true };
+  }
+  const status = errorStatus(e);
+  const message = e instanceof Error && e.message ? e.message : "Could not assemble the RCA pack.";
+  return { message, retry: status === null || status >= 500 };
+}
+
 export default function RcaPage() {
-  const [asset, setAsset] = useState("EQ-101");
-  const [code, setCode] = useState("SEAL-FAIL");
-  const [today] = useState(() => new Date(nowMs()).toISOString().slice(0, 10));
+  // `useSearchParams` needs a Suspense boundary; the form renders at once with the defaults.
+  return (
+    <Suspense>
+      <RcaWorkspace />
+    </Suspense>
+  );
+}
+
+function RcaWorkspace() {
+  // Deep links (`/rca?asset_id=HE-301&failure_code=TUBE-FOUL`) prefill the form; the non-conformance
+  // queue's "Open RCA" used to land on the EQ-101 default whatever row it came from.
+  const params = useSearchParams();
+  const [asset, setAsset] = useState(() => params.get("asset_id") ?? "EQ-101");
+  const [code, setCode] = useState(() => params.get("failure_code") ?? "SEAL-FAIL");
+  // The local date: the UTC one kept "today" out of reach after local midnight in India.
+  const [today] = useState(() => new Date(nowMs()).toLocaleDateString("en-CA"));
   const [incidentDate, setIncidentDate] = useState(today);
   const [includeQuarantine, setIncludeQuarantine] = useState(false);
   const [pack, setPack] = useState<RcaPack | null>(null);
   const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<{ message: string; retry: boolean } | null>(null);
   // Latest request wins: a slower, older pack must not overwrite (or unset loading for) a newer one.
   const latest = useRef(0);
 
   function assemble(a = asset, c = code, d = incidentDate, q = includeQuarantine) {
+    // Each run is a paid multi-call investigation: one at a time.
+    if (loading) return;
     setAsset(a);
     setCode(c);
     setLoading(true);
     setPack(null);
-    setFailed(false);
+    setFailure(null);
     const mine = ++latest.current;
-    getRcaPack(a, c, `${d}T00:00:00Z`, q)
+    getRcaPack(a.trim(), c.trim(), `${d}T00:00:00Z`, q)
       .then((p) => { if (mine === latest.current) setPack(p); })
-      .catch(() => { if (mine === latest.current) setFailed(true); })
+      .catch((e) => { if (mine === latest.current) setFailure(describeFailure(e)); })
       .finally(() => { if (mine === latest.current) setLoading(false); });
   }
 
@@ -71,6 +99,10 @@ export default function RcaPage() {
             <input
               value={asset}
               onChange={(e) => setAsset(e.target.value)}
+              required
+              maxLength={64}
+              pattern=".*\S.*"
+              title="An asset tag, such as EQ-101"
               className="tabular h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent lg:h-9"
             />
           </label>
@@ -79,6 +111,10 @@ export default function RcaPage() {
             <input
               value={code}
               onChange={(e) => setCode(e.target.value)}
+              required
+              maxLength={200}
+              pattern=".*\S.*"
+              title="A failure code, such as SEAL-FAIL"
               className="tabular h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent lg:h-9"
             />
           </label>
@@ -90,10 +126,10 @@ export default function RcaPage() {
               value={incidentDate}
               onChange={(e) => setIncidentDate(e.target.value)}
               max={today}
-              className="h-11 w-full rounded-lg border border-line bg-surface px-3 text-caption outline-none focus:border-accent lg:h-9"
+              className="tabular h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent lg:h-9"
             />
           </label>
-          <Button variant="primary" type="submit" className="h-11 sm:col-span-2 lg:col-span-1 lg:h-9">
+          <Button variant="primary" type="submit" disabled={loading} className="h-11 sm:col-span-2 lg:col-span-1 lg:h-9">
             Assemble RCA pack
           </Button>
         </div>
@@ -109,37 +145,47 @@ export default function RcaPage() {
         </label>
       </form>
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <span className="text-label font-semibold text-muted">Example investigations</span>
         {RCA_PRESETS.map((p) => (
-          <button
+          <Button
             key={p.label}
+            type="button"
+            disabled={loading}
             onClick={() => assemble(p.asset_id, p.failure_code)}
-            className="min-h-9 border border-line bg-surface px-3 py-1.5 text-caption text-muted transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,var(--line))] hover:text-accent"
+            className="min-h-11 w-full justify-start sm:min-h-9 sm:w-auto"
           >
             {p.label}
-          </button>
+          </Button>
         ))}
       </div>
 
       {loading && (
         <div className="mt-6">
           {/* The client budget for this call is 90s because the pack genuinely takes that long
-              (NIM synthesis over the whole timeline). Say so — an unexplained 90s skeleton reads as a hung page, which is the
-              same wrong conclusion the old 8s abort produced, just slower. */}
+              (synthesis over the whole timeline). Say so: an unexplained 90s skeleton reads as a hung page. */}
           <p className="text-caption text-muted" role="status">
-            Assembling the pack — synthesis runs against the full evidence set and can take up to
+            Assembling the pack. Synthesis runs against the full evidence set and can take up to
             90 seconds.
           </p>
-          <div className="mt-3"><DetailSkeleton /></div>
+          {/* Shaped like the result: a header card, then the two columns. */}
+          <div className="mt-3 space-y-6" aria-hidden="true">
+            <CardSkeleton lines={2} />
+            <div className="grid gap-6 lg:grid-cols-[3fr_2fr]">
+              <CardSkeleton lines={9} />
+              <CardSkeleton lines={9} />
+            </div>
+          </div>
         </div>
       )}
 
-      {failed && (
-        <Card className="mt-6 p-4 sm:p-5">
-          <p className="text-body text-ink">Could not assemble the RCA pack.</p>
-          <Button variant="ghost" className="mt-3" onClick={() => assemble()}>Retry</Button>
-        </Card>
+      {/* The error pattern used across pages: a title, the detail, then the primary action. */}
+      {failure && (
+        <section role="alert" className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-8 text-center">
+          <p className="text-body font-medium text-ink">Couldn&apos;t assemble the RCA pack.</p>
+          <p className="text-caption text-muted">{failure.message}</p>
+          {failure.retry && <Button variant="primary" className="min-h-11 sm:min-h-0" onClick={() => assemble()}>Retry</Button>}
+        </section>
       )}
 
       {pack && <RcaResult pack={pack} />}
@@ -149,45 +195,54 @@ export default function RcaPage() {
 
 function RcaResult({ pack }: { pack: RcaPack }) {
   const { ref: gridRef, revealed: gridRevealed } = useScrollReveal<HTMLDivElement>();
-  const { ref: lowerRef, revealed: lowerRevealed } = useScrollReveal<HTMLDivElement>();
   const revealCls = (revealed: boolean) =>
     `min-w-0 transition-[opacity,transform] duration-500 ease-out ${revealed ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"}`;
   const briefSources = docsToBriefSources(pack);
+  const docs = pack.supporting_documents ?? [];
 
   return (
     <div className="mt-6 space-y-6">
       <ResultHeader pack={pack} />
+      <PendingMocNotice items={pack.pending_moc ?? []} />
 
       {pack.refused ? (
-        <RefusalCard
-          reason="This failure code is safety-critical. Kairos does not synthesize hypotheses — source documents are returned directly for engineer review."
-          sources={briefSources}
-          escalateTo="Reliability Engineer or Plant Safety Officer"
-        />
+        <>
+          <RefusalCard
+            reason="This failure code is safety-critical and the evidence did not clear the gate, so no hypotheses are shown. The source documents and the event timeline are returned for engineer review."
+            sources={briefSources}
+            escalateTo="Reliability Engineer or Plant Safety Officer"
+          />
+          {/* The facts stay visible on a refusal: only the model's hypotheses are withheld. */}
+          <div className="grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
+            <div className="min-w-0"><TimelineCard pack={pack} /></div>
+            <div className="min-w-0"><SupportingDocs docs={docs} /></div>
+          </div>
+        </>
       ) : (
         <>
           {!pack.synthesis_available && (
             <div className="rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_8%,var(--surface))] px-4 py-3">
               <p className="text-caption text-ink">
-                <span className="font-semibold">Synthesis unavailable</span> — raw event timeline shown.
-                The graph may lack sufficient history for this failure code.
+                <span className="font-semibold">Timeline only.</span> The model did not return an
+                analysis, so the event timeline and documents are shown without hypotheses.
               </p>
             </div>
           )}
 
-          {/* Two independent column stacks — supporting docs pull up under the
-              timeline instead of stranding blank space beside the hypotheses. */}
-          <div ref={gridRef} data-testid="rca-result-grid" className={`grid items-start gap-6 lg:grid-cols-[3fr_2fr] ${revealCls(gridRevealed)}`}>
-            <div className="space-y-6">
+          {/* Two column stacks. The hypotheses are the main output, so on a phone they come first
+              instead of after every document. A timeline-only pack has none, so the facts take the
+              full width rather than sitting beside an empty box that repeats the banner. */}
+          <div ref={gridRef} data-testid="rca-result-grid" className={`grid items-start gap-6 ${pack.synthesis_available ? "lg:grid-cols-[3fr_2fr]" : ""} ${revealCls(gridRevealed)}`}>
+            <div className="min-w-0 space-y-6">
               <InvestigationCard steps={pack.investigation ?? []} />
               <TimelineCard pack={pack} />
-              <SupportingDocs docs={pack.supporting_documents ?? []} />
+              <SupportingDocs docs={docs} />
             </div>
-            <HypothesesPanel hypotheses={pack.hypotheses ?? []} dropped={pack.dropped_hypotheses ?? []} />
-          </div>
-
-          <div ref={lowerRef} className={revealCls(lowerRevealed)} style={{ transitionDelay: lowerRevealed ? "100ms" : "0ms" }}>
-            <EvidenceLineage sources={briefSources} />
+            {pack.synthesis_available && (
+              <div className="order-first min-w-0 lg:order-none">
+                <HypothesesPanel hypotheses={pack.hypotheses ?? []} dropped={pack.dropped_hypotheses ?? []} docs={docs} />
+              </div>
+            )}
           </div>
         </>
       )}

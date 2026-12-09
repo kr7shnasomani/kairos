@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { PageSkeleton } from "@/components/skeleton";
 import { Button } from "@/components/ui";
-import { accessTokenExpired, expireSession, refreshAccessToken, refreshedJustNow } from "@/lib/api";
+import { accessTokenExpired, expireSession, loginUrl, refreshAccessToken, refreshedJustNow } from "@/lib/api";
 
 const noSubscribe = () => () => {};
 const RELOAD_GUARD = "kairos-error-reload";
@@ -45,6 +46,8 @@ export default function Error({
   // flashes the error and the server HTML still matches.
   const recoverable = useSyncExternalStore(noSubscribe, sessionRecoverable, () => null);
   const router = useRouter();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [retrying, startRetry] = useTransition();
 
   useEffect(() => {
     // Surface for debugging; no PII in these errors.
@@ -62,26 +65,33 @@ export default function Error({
         reloadOnce();
       } else {
         expireSession();
-        router.replace("/login");
+        router.replace(loginUrl(true)); // back to this page after signing in, with the "session expired" note
       }
     });
   }, [error, recoverable, router]);
 
-  if (recoverable !== false) return null;
+  // Focus the message, so a keyboard or screen-reader user lands on it rather than on the page behind.
+  useEffect(() => {
+    if (recoverable === false) heading.current?.focus();
+  }, [recoverable]);
+
+  // A session refresh and reload are under way (or not yet decided): the page's skeleton, not a blank.
+  if (recoverable !== false) return <PageSkeleton />;
 
   return (
-    <div className="mx-auto max-w-3xl">
+    <div className="mx-auto max-w-[1400px]">
       <div
         role="alert"
-        className="rounded-xl border border-[color-mix(in_srgb,var(--danger)_35%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_8%,var(--surface))] p-6"
+        className="max-w-3xl rounded-xl border border-[color-mix(in_srgb,var(--danger)_35%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_8%,var(--surface))] p-6"
       >
-        <h1 className="text-title font-semibold text-danger">Something went wrong</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-title font-semibold text-danger outline-none">Something Went Wrong</h1>
         <p className="mt-1.5 text-body leading-relaxed text-muted">
-          This screen failed to load. Your data and the evidence vault are unaffected — retry, or move to
-          another screen.
+          This screen failed to load. Retry, or open another screen from the menu.
         </p>
         <div className="mt-4">
-          <Button variant="primary" onClick={retry ?? reset}>Try again</Button>
+          <Button variant="primary" disabled={retrying} aria-busy={retrying} onClick={() => startRetry(() => (retry ?? reset)())}>
+            {retrying ? "Retrying" : "Retry"}
+          </Button>
         </div>
       </div>
     </div>

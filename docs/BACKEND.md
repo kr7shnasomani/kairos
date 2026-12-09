@@ -1,6 +1,6 @@
-# Kairos — Backend Reference
+# Backend
 
-> **For AI coding agents:** This document covers every service, worker, data model, and configuration parameter in the Kairos backend. Read alongside `ARCHITECTURE.md` (layer design), `docs/API.md` (endpoint reference), `docs/INFRA.md` (containers, ports, Redis/Qdrant/ES, observability, dev commands), and `docs/FIXTURES.md` (mock data fallbacks). All 34 implementation tasks are verified complete.
+> Every service, worker, data model and configuration setting in the Kairos backend. Read alongside `ARCHITECTURE.md` (layer design), `docs/API.md` (endpoint reference), `docs/INFRA.md` (containers, ports, Redis/Qdrant/ES, observability, dev commands), and `docs/FIXTURES.md` (mock data fallbacks).
 
 ---
 
@@ -58,6 +58,7 @@ kairos/                          # repo root
 │   │   ├── brief_assembly.py        # Delayed brief assembly worker
 │   │   ├── model_validation.py      # NER model gate evaluation worker
 │   │   ├── offboarding.py           # Off-boarding interview question generation worker
+│   │   ├── sla_escalation.py        # Scheduled SLA escalation (Celery beat, every 15 min)
 │   │   ├── temporal_worker.py       # Temporal activity worker (ingestion pipeline)
 │   │   ├── elicitation_worker.py    # Temporal worker (elicitation workflows)
 │   │   └── voice_transcription.py   # Groq Whisper transcription + NER Celery task
@@ -140,7 +141,7 @@ kairos/                          # repo root
 
 ## 3. Infrastructure Stack
 
-> **Moved to [`docs/INFRA.md`](./INFRA.md).** That file is the single source of truth for all Docker containers, ports, Redis DB allocation, Redis Streams, Qdrant collections, Elasticsearch indices, OTEL pipeline, Grafana dashboards, and dev commands.
+The API (port 8000), the Go OT connector (8090), Elasticsearch (9200), Redis (6379), Temporal (7233, UI 8088) and OPA (8181) run as local containers; Neo4j, Qdrant and Supabase are cloud services, and traces and metrics go to Grafana Cloud. The full container, port and store reference, with the dev commands, is [`docs/INFRA.md`](./INFRA.md).
 
 ---
 
@@ -167,7 +168,7 @@ All backends are injected as FastAPI dependencies. Each is a singleton (module-l
 
 | Dependency | Type | Notes |
 |------------|------|-------|
-| `SupabaseDep` resilience | — | Every PostgREST session (API, workers, scripts) goes through `api/supabase_http.py`, installed by `api/__init__.py`: a GET/HEAD on a pooled HTTP/2 connection Supabase already closed is retried once; writes are never replayed. |
+| `SupabaseDep` resilience | — | Every PostgREST session (API, workers, scripts) goes through `api/supabase_http.py`, installed by `api/__init__.py`: sessions speak HTTP/1.1 (worker threads shared one HTTP/2 connection and raced on its stream table, `KeyError: <stream id>` as a 500), and a GET/HEAD on a pooled connection Supabase already closed is retried once; writes are never replayed. |
 | `Neo4jDep` | `AsyncDriver` | Bolt to `NEO4J_URI`. Pool hygiene for Aura: `liveness_check_timeout=30` + `max_connection_lifetime=300` recycle idle connections so a stale one never throws `SessionExpired`. |
 | `QdrantDep` | `AsyncQdrantClient` | HTTP to `QDRANT_URL` |
 | `ElasticsearchDep` | `AsyncElasticsearch` | HTTP to `ELASTICSEARCH_URL` |
@@ -859,6 +860,15 @@ Triggered by `POST /elicitation/offboarding` — one task per equipment family s
 4. Falls back to 5 generic questions if LLM is unavailable
 5. Updates item `status=questions_ready` and saves questions to `offboarding_session_items.questions`
 
+### SLA Escalation (`workers/sla_escalation.py`)
+
+Task: `workers.sla_escalation.escalate_overdue()` on the `ingestion` queue, scheduled every 15 minutes by
+Celery beat. Beat runs inside the single Celery worker (`-B` in `docker-compose.yml`, schedule file in
+`/tmp`), so it needs no extra container; a second worker must not also pass `-B`. It runs
+`SLAService.check_and_escalate`, which sets `escalated_at` on overdue conflicts and quarantine items and
+writes one audit row per row it changed. The governance GETs used to do this on every read, so a page
+view wrote to Supabase (including for the read-only demo role); they are now pure reads.
+
 ### Model Validation Worker (`workers/model_validation.py`)
 
 Task: `workers.model_validation.run_model_gate(model_name)` on the `validation` queue.
@@ -1022,7 +1032,7 @@ All settings in `api/config.py` via `pydantic-settings`. Source: `.env` file.
 | `CORS_ORIGINS` | `["http://localhost:3000","http://localhost:8000"]` | Allowed origins |
 | `INTERNAL_API_KEY` | `kairos-internal-dev-key` | Service-to-service auth token |
 | `DEMO_LLM_ACTIONS_PER_HOUR` | `120` | Hourly ceiling, shared by every demo login, on the demo role's model-backed actions (Copilot, RCA, ingest, event briefs, voice). An RCA investigation costs 6, the rest 1 (`dependencies._DEMO_LLM_COST`). A real account is never counted; a Redis outage fails open |
-| *(code constants)* `_DEMO_CAPS` | uploads 10 per IP per hour and 100 per day in total; promote 30 per IP per hour | Per-IP caps on the demo role's storage and promote actions (`demo_upload_cap` on `POST /documents/ingest` and `/elicitation/{id}/voice`, `demo_promote_cap` on quarantine promote), on top of the model budget. Uploads fail closed (503) when Redis is down, promote fails open. A real account is never counted |
+| *(code constants)* `_DEMO_CAPS` | uploads 10 per IP per hour and 100 per day in total; promote 30 per IP per hour; handover answers 30 per IP per hour | Per-IP caps on the demo role's storage, promote and answer actions (`demo_upload_cap` on `POST /documents/ingest` and `/elicitation/{id}/voice`, `demo_promote_cap` on quarantine promote, `demo_answer_cap` on `POST /elicitation/offboarding/{session_id}/responses`), on top of the model budget. Uploads fail closed (503) when Redis is down, promote and answers fail open. A real account is never counted |
 | `SHOWCASE_AUTO_REDATE` | `false` | When true the API shifts the showcase plant's dates forward about once a day (`scripts/showcase/redate.py`); time columns of the loader's own rows only |
 | `SHOWCASE_VISIBLE_TO_ALL` | `true` | Every login reads the showcase plant as well as the real one, and a site-pinned role reads its own site plus the showcase sites (never another real site, and a write never widens). False: only the demo role sees it and real accounts see real data alone. The demo role writes only to showcase rows either way (`services/tenant.py`) |
 | `MOC_WEBHOOK_SECRET` | `None` | HMAC secret for `POST /governance/moc/webhook`. Unset is accepted only in development; **boot refuses without it outside development** |
@@ -1195,11 +1205,11 @@ skips them skips the point.
 | Role | Permissions |
 |------|-------------|
 | `field_worker` | `read_search`, `read_briefs`, `ack_brief` |
-| `engineer` | All above + `ingest_document`, `ingest_event`, `read_governance`, `read_nonconformance`, `read_compliance`, `read_audit`, `read_documents`, `read_events`, `resolve_admin_conflict`, `read_assets`, `write_assets` |
+| `engineer` | All above + `rca_pack` (staff-only since 2026-11-30, also reliability and demo), `ingest_document`, `ingest_event`, `read_governance`, `read_nonconformance`, `read_compliance`, `read_audit`, `read_documents`, `read_events`, `resolve_admin_conflict`, `read_assets`, `write_assets` |
 | `reliability` | Engineer's reads and ingests (`ingest_document`, `ingest_event`) + `promote_quarantine`, **`countersign_brief`**, `resolve_admin_conflict` (no `ack_brief`, no `write_assets`) |
-| `compliance` | `read_search`, `read_compliance`, `read_audit`, `read_nonconformance`, `read_events` |
+| `compliance` | `read_search`, `read_compliance`, `read_audit`, `read_nonconformance`, `read_events`, `read_documents` (opens source documents; no `ingest_document`, no `rca_pack`) |
 | `admin` | `*` (all) |
-| `demo` | The public one-click demo identity, which works the showcase plant. Every `read_*` action an admin has, plus `synthesize`, `rca_pack`, `answer_feedback` and the write actions (`write_api`, `ingest_document`, `ingest_event`, `write_assets`, `promote_quarantine`, `resolve_admin_conflict`). Policy is the coarse layer: `dependencies.demo_write_fence` refuses a demo write on any route not in `tenant.DEMO_WRITE_ALLOWED`, each of those handlers guards its target to a showcase row (`tenant.guard_asset`, `guard_site`, `guard_row`, `guard_work_order`, `guard_person`), and the model-gate run and provider probes stay closed (it satisfies a role gate naming `engineer` or `reliability`, never admin only). Model-backed actions share an hourly cap (`DEMO_LLM_ACTIONS_PER_HOUR`). `tests/test_tenant_isolation.py` and `tests/test_authz_boundary.py` pin the registry, the fence and the guards. |
+| `demo` | The public one-click demo identity, which works the showcase plant. Every `read_*` action an admin has, plus `synthesize`, `rca_pack`, `answer_feedback` and the write actions (`write_api`, `ingest_document`, `ingest_event`, `write_assets`, `promote_quarantine`, `resolve_admin_conflict`). Policy is the coarse layer: `dependencies.demo_write_fence` refuses a demo write on any route not in `tenant.DEMO_WRITE_ALLOWED`, each of those handlers guards its target to a showcase row (`tenant.guard_asset`, `guard_site`, `guard_row`, `guard_person`; the voice route resolves its tag with `work_order_asset` first), and the model-gate run and provider probes stay closed (it satisfies a role gate naming `engineer` or `reliability`, never admin only). Model-backed actions share an hourly cap (`DEMO_LLM_ACTIONS_PER_HOUR`). `tests/test_tenant_isolation.py` and `tests/test_authz_boundary.py` pin the registry, the fence and the guards. |
 
 > **Engineers deliberately cannot `promote_quarantine` or `countersign_brief`.** That is what makes
 > the one-way quarantine gate and the PTW dual signature real: the second signature can never come
@@ -1270,9 +1280,9 @@ Go connector and service-to-service calls use `Authorization: Bearer <INTERNAL_A
 
 ### Pipeline, metrics & dashboards
 
-> **Moved to [`docs/INFRA.md`](./INFRA.md) §6–7** — the OTEL trace/metric pipeline, the custom Prometheus
-> metrics table (`kairos_briefs_delivered_total`, `kairos_governor_suppressed_total`,
-> `kairos_ingestion_duration_seconds`, `kairos_conflicts_open`), and the Grafana dashboards/credentials.
+The API exports traces and metrics over OTLP straight to the Grafana Cloud gateway. The pipeline, the custom Prometheus
+metrics (`kairos_briefs_delivered_total`, `kairos_governor_suppressed_total`,
+`kairos_ingestion_duration_seconds`, `kairos_conflicts_open`) and the Grafana dashboards are described in [`docs/INFRA.md`](./INFRA.md) §6 and §7.
 
 App-level instrumentation: `FastAPIInstrumentor`, `RedisInstrumentor`, `HTTPXClientInstrumentor` are set up
 in `api/middleware/telemetry.py` (`setup_telemetry(app)`), called from `create_app()`.

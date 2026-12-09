@@ -1,5 +1,7 @@
 "use client";
 
+import { visibleTo } from "@/components/use-role";
+
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
@@ -14,7 +16,7 @@ import {
 import { getMe } from "@/lib/auth";
 import { useFetch } from "@/lib/use-fetch";
 import { Button, StatusBadge, EmptyState, PageHeader } from "@/components/ui";
-import { PageSkeleton } from "@/components/skeleton";
+import { PageSkeleton, Skeleton } from "@/components/skeleton";
 import { MDM_ROLES } from "../identity-action";
 
 import { Icon } from "@/components/icon";
@@ -34,7 +36,7 @@ export default function BootstrapPage() {
 
   useEffect(() => {
     getMe().then((u) => {
-      setCanConfirm(!!u && MDM_ROLES.includes(u.role));
+      setCanConfirm(!!u && visibleTo(MDM_ROLES, u.role));
       if (u) setMe(u.user_id);
       setReady(true);
     });
@@ -87,7 +89,7 @@ export default function BootstrapPage() {
 
   return (
     <div data-testid="identity-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/assets" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
+      <Link href="/assets" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
         <Icon name="caret-left" size={15} />
         Assets
       </Link>
@@ -98,7 +100,8 @@ export default function BootstrapPage() {
         lede="Equipment found in documents and work orders arrives as a provisional record. Check each one against the registry and approve only the identities that really are an existing canonical asset, so the same pump never ends up under two names."
       />
 
-      <div data-testid="identity-guardrail" className="mt-5 flex gap-3 rounded-xl border border-line bg-surface p-4 shadow-sm">
+      {/* Only for the people who confirm: above the role notice it read as a task for everyone. */}
+      {canConfirm && <div data-testid="identity-guardrail" className="mt-5 flex gap-3 rounded-xl border border-line bg-surface p-4 shadow-sm">
         <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-[color-mix(in_srgb,var(--caution)_14%,transparent)] text-caution" aria-hidden="true">
           <Icon name="shield-check" size={18} />
         </span>
@@ -108,7 +111,7 @@ export default function BootstrapPage() {
             Extracted knowledge remains quarantined until a qualified user confirms its asset identity. Kairos never invents the missing identity.
           </p>
         </div>
-      </div>
+      </div>}
 
       {!canConfirm && (
         <div className="mt-6 rounded-xl border border-line bg-surface p-5 text-body text-muted">
@@ -126,12 +129,12 @@ export default function BootstrapPage() {
                 <h2 className="text-sm font-semibold text-ink">Provisional assets</h2>
                 <p className="mt-0.5 text-caption text-muted">Records awaiting a canonical identity.</p>
               </div>
-              <StatusBadge tone={provisionalItems.length ? "caution" : "verified"} dot={false}>
+              <StatusBadge tone={provisionalItems.length ? "caution" : "verified"}>
                 {provisionalItems.length} pending
               </StatusBadge>
             </div>
             <div className="divide-y divide-line">
-              {provisional.status === "loading" && <p className="p-4 text-body text-muted sm:p-5">Loading provisional records…</p>}
+              {provisional.status === "loading" && <div className="space-y-3 p-4 sm:p-5" role="status" aria-label="Loading provisional records"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
               {provisional.status === "error" && (
                 <div className="flex items-center justify-between gap-3 p-4 sm:p-5">
                   <p className="text-body text-muted">Could not load provisional records.</p>
@@ -150,7 +153,7 @@ export default function BootstrapPage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="tabular text-body font-semibold text-accent">{p.asset_id}</span>
-                      <StatusBadge tone="caution" dot={false}>provisional</StatusBadge>
+                      <StatusBadge tone="caution">provisional</StatusBadge>
                     </div>
                     <p className="mt-1 truncate text-caption font-medium text-ink">{p.name}</p>
                   </div>
@@ -174,12 +177,12 @@ export default function BootstrapPage() {
                 <h2 className="text-sm font-semibold text-ink">Unresolved tag aliases</h2>
                 <p className="mt-0.5 text-caption text-muted">Tags extraction found in documents, proposed as another name for an asset.</p>
               </div>
-              <StatusBadge tone={aliasItems.length ? "info" : "verified"} dot={false}>
+              <StatusBadge tone={aliasItems.length ? "info" : "verified"}>
                 {aliasItems.length} pending
               </StatusBadge>
             </div>
             <div className="divide-y divide-line">
-              {aliases.status === "loading" && <p className="p-4 text-body text-muted sm:p-5">Loading alias candidates…</p>}
+              {aliases.status === "loading" && <div className="space-y-3 p-4 sm:p-5" role="status" aria-label="Loading alias candidates"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
               {aliases.status === "error" && (
                 <div className="flex items-center justify-between gap-3 p-4 sm:p-5">
                   <p className="text-body text-muted">Could not load alias candidates.</p>
@@ -193,22 +196,25 @@ export default function BootstrapPage() {
                 const key = `alias:${a.alias}`;
                 return (
                   <div key={a.alias} className="grid gap-3 px-4 py-4 transition-colors hover:bg-surface-2 md:grid-cols-[minmax(0,1fr)_auto] md:items-center sm:px-5">
-                    <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] sm:items-center">
+                    {/* Fixed arrow and badge columns, so every row's columns line up. */}
+                    <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_1.5rem_minmax(0,1fr)_6.5rem] sm:items-center">
                       <div className="min-w-0">
                         <p className="text-label text-muted">Observed tag</p>
-                        <p className="tabular mt-0.5 truncate text-caption font-semibold text-ink">{a.alias}</p>
+                        <p title={a.alias} className="mt-0.5 truncate text-caption font-semibold text-ink">{a.alias}</p>
                       </div>
                       <span className="hidden text-muted sm:block" aria-hidden="true">→</span>
                       <div className="min-w-0">
                         <p className="text-label text-muted">Canonical asset</p>
-                        <p className="tabular mt-0.5 truncate text-caption font-semibold text-accent">{a.canonical_asset_id}</p>
+                        <Link href={`/assets/${encodeURIComponent(a.canonical_asset_id)}`} title={a.canonical_asset_id} className="tabular mt-0.5 block truncate text-caption font-semibold text-link hover:underline">{a.canonical_asset_id}</Link>
                       </div>
-                      <StatusBadge tone="info" dot={false}>{Math.round(a.confidence * 100)}% match</StatusBadge>
+                      <span className="justify-self-start sm:justify-self-end">
+                        <StatusBadge tone="info">{Math.round(a.confidence * 100)}% match</StatusBadge>
+                      </span>
                     </div>
                     <>
                       <div className="grid grid-cols-2 gap-2 md:flex">
                         <Button variant="ghost" className="h-11 md:h-9" disabled={busy === key} aria-label={`Confirm alias ${a.alias}`} onClick={() => decideAlias(a, true)}>Confirm</Button>
-                        <Button variant="ghost" className="h-11 text-danger md:h-9" disabled={busy === key} aria-label={`Reject alias ${a.alias}`} onClick={() => decideAlias(a, false)}>Reject</Button>
+                        <Button variant="ghost-danger" className="h-11 md:h-9" disabled={busy === key} aria-label={`Reject alias ${a.alias}`} onClick={() => decideAlias(a, false)}>Reject</Button>
                       </div>
                     </>
                   </div>

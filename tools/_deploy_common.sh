@@ -19,7 +19,7 @@ SSH_OPTS=(-i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=20)
 # tooling, the dev compose override, and every .env (the server keeps its own).
 RSYNC_EXCLUDES=(
   --exclude '.git' --exclude 'frontend' --exclude 'node_modules' --exclude '__pycache__'
-  --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '.claude' --exclude '.agents'
+  --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '.claude'
   --exclude '.vercel' --exclude 'docker-compose.override.yml'
   --exclude '.env' --exclude '.env.bak' --exclude '.env.bak.*' --exclude '.DS_Store'
 )

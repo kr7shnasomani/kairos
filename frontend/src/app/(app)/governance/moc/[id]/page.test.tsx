@@ -2,20 +2,35 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import MocDetailPage from "./page";
 
-const mocks = vi.hoisted(() => ({ getMoc: vi.fn(), approveMoc: vi.fn(), draftMoc: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getMoc: vi.fn(), approveMoc: vi.fn(), draftMoc: vi.fn(), role: "engineer" }));
 
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "MOC-2024-001" }) }));
 vi.mock("next/dynamic", () => ({ default: () => () => <div data-testid="blast-radius" /> }));
-vi.mock("@/lib/api", () => ({ getToken: () => null, getMoc: mocks.getMoc, approveMoc: mocks.approveMoc, draftMoc: mocks.draftMoc }));
+vi.mock("@/lib/api", () => ({
+  ApiError: class ApiError extends Error {
+    constructor(public status: number, message: string) { super(message); }
+  },
+  getToken: () => null, getMoc: mocks.getMoc, approveMoc: mocks.approveMoc, draftMoc: mocks.draftMoc,
+}));
+vi.mock("@/components/use-role", () => ({
+  useIsDemo: () => false,
+  useRole: () => mocks.role,
+  visibleTo: (roles: string[], role: string) => role === "demo" || roles.includes(role),
+}));
 
 const moc = {
   moc_id: "MOC-2024-001",
   asset_id: "P-101",
   parameter: "operating_pressure",
-  source_a: { value: "12.5 bar", document_id: "DOC-OEM-001" },
+  conflict_id: "CONF-1",
+  kind: "conflict",
+  source_a: { value: "12.5 bar", document_id: "DOC-OEM-001", file_name: "oem-manual.pdf" },
   source_b: { value: "14.0 bar", document_id: "DOC-INSP-007" },
+  authority_a: 1,
+  authority_b: 4,
+  blast_document_id: "DOC-OEM-001",
   blast_radius_count: 7,
-  status: "pending",
+  status: "draft",
   created_at: "2026-07-14T10:00:00Z",
   draft_content: "Engineering review draft.",
 };
@@ -24,6 +39,7 @@ describe("MocDetailPage", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    mocks.role = "engineer";
   });
 
   it("uses a case-file layout with a sticky engineering decision panel", async () => {
@@ -64,7 +80,50 @@ describe("MocDetailPage", () => {
   it("offers no drafting on a closed MoC", async () => {
     mocks.getMoc.mockResolvedValue({ data: { ...moc, status: "approved", draft: null }, source: "live" });
     render(<MocDetailPage />);
-    await screen.findByText(/Approved/);
+    await screen.findAllByText("Approved");
     expect(screen.queryByRole("button", { name: "Draft the change" })).not.toBeInTheDocument();
+  });
+
+  it("asks before approving, then approves with the note", async () => {
+    mocks.getMoc.mockResolvedValue({ data: moc, source: "live" });
+    mocks.approveMoc.mockResolvedValue(undefined);
+    render(<MocDetailPage />);
+
+    fireEvent.change(await screen.findByLabelText("Engineer note"), { target: { value: "Checked on site" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve MoC" }));
+    expect(mocks.approveMoc).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(mocks.approveMoc).toHaveBeenCalledWith("MOC-2024-001", "Checked on site"));
+    expect(await screen.findByText("The new value is canonical and downstream facts are cleared.")).toBeInTheDocument();
+  });
+
+  it("offers no approval to a role the API would refuse", async () => {
+    mocks.role = "reliability";
+    mocks.getMoc.mockResolvedValue({ data: moc, source: "live" });
+    render(<MocDetailPage />);
+
+    expect(await screen.findByText(/needs the engineer or admin role/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve MoC" })).not.toBeInTheDocument();
+  });
+
+  it("shows a supersession as the old and new document, with their file names", async () => {
+    mocks.getMoc.mockResolvedValue({
+      data: { ...moc, kind: "supersession", conflict_id: null, source_a: { document_id: "DOC-OLD", file_name: "sop-rev1.pdf" }, source_b: { document_id: "DOC-NEW", file_name: "sop-rev2.pdf" } },
+      source: "live",
+    });
+    render(<MocDetailPage />);
+
+    expect(await screen.findByText("Old document")).toBeInTheDocument();
+    expect(screen.getByText("New document")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "sop-rev1.pdf" })).toHaveAttribute("href", "/documents/DOC-OLD");
+    expect(screen.queryByRole("link", { name: "View conflict" })).not.toBeInTheDocument();
+  });
+
+  it("links to its conflict", async () => {
+    mocks.getMoc.mockResolvedValue({ data: moc, source: "live" });
+    render(<MocDetailPage />);
+
+    expect(await screen.findByRole("link", { name: "View conflict" })).toHaveAttribute("href", "/governance/conflicts/CONF-1");
   });
 });

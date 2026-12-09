@@ -31,6 +31,7 @@ VH=810
 DPR=2
 
 # route|filename|optional JS run in the page before the shot (and the seconds to wait after it).
+# The RCA entry runs an investigation: a paid model call that stores a run. Ask first.
 # An empty form or a graph below the fold is not a product shot: the RCA page needs an
 # investigation run, and the graph canvas has to be scrolled into view.
 SHOTS=(
@@ -38,7 +39,7 @@ SHOTS=(
   "/rca|reliability|[...document.querySelectorAll('button')].find(b => /EQ-101, mechanical seal failure/.test(b.textContent)).click()|12"
   "/briefs|field"
   "/compliance|compliance"
-  "/governance/quarantine|turnaround"
+  "/overview/plant-state|turnaround"
   "/offboarding|offboarding"
   "/graph|graph|document.querySelector('.react-flow').scrollIntoView({block: 'center'})|4"
 )

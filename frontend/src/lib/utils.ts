@@ -11,9 +11,10 @@ export function relativeTime(iso: string): string {
   const then = new Date(iso).getTime();
   if (Number.isNaN(then)) return "";
   const diffMs = Date.now() - then;
-  const min = Math.round(Math.abs(diffMs) / 60000);
+  // Floored, not rounded: 1 d 14 h overdue read "2d", which the SLA page (whole days) called 1.
+  const min = Math.floor(Math.abs(diffMs) / 60000);
   if (min < 1) return "just now";
-  const span = min < 60 ? `${min}m` : Math.round(min / 60) < 24 ? `${Math.round(min / 60)}h` : `${Math.round(min / 1440)}d`;
+  const span = min < 60 ? `${min}m` : min < 1440 ? `${Math.floor(min / 60)}h` : `${Math.floor(min / 1440)}d`;
   return diffMs < 0 ? `in ${span}` : `${span} ago`;
 }
 
@@ -49,20 +50,22 @@ export interface PriorityMeta {
   label: string;
   /** CSS var color token name */
   color: string;
+  /** StatusBadge tone, so a priority reads as the same tinted label as every other category. */
+  tone: "danger" | "caution" | "info" | "neutral";
 }
 
 export function priorityMeta(p: BriefPriority): PriorityMeta {
   switch (p) {
     case "critical":
-      return { label: "Critical", color: "var(--danger)" };
+      return { label: "Critical", color: "var(--danger)", tone: "danger" };
     case "high":
-      return { label: "High", color: "var(--caution)" };
+      return { label: "High", color: "var(--caution)", tone: "caution" };
     case "normal":
-      return { label: "Normal", color: "var(--muted)" };
+      return { label: "Normal", color: "var(--muted)", tone: "neutral" };
     case "medium":
-      return { label: "Medium", color: "var(--info)" };
+      return { label: "Medium", color: "var(--info)", tone: "info" };
     default:
-      return { label: "Low", color: "var(--muted)" };
+      return { label: "Low", color: "var(--muted)", tone: "neutral" };
   }
 }
 
@@ -112,19 +115,19 @@ export function authorityDescription(level: AuthorityLevel): string {
 
 /** Criticality display — accepts both fixture (high/medium/low) and live
  *  (safety_critical/critical/non_critical) vocabularies. */
-export function criticalityMeta(c: string): { label: string; color: string } {
+export function criticalityMeta(c: string): { label: string; color: string; tone: "danger" | "caution" | "neutral" } {
   switch (c) {
     case "safety_critical":
     case "high":
-      return { label: "Safety-critical", color: "var(--danger)" };
+      return { label: "Safety-critical", color: "var(--danger)", tone: "danger" };
     case "critical":
     case "medium":
-      return { label: "Critical", color: "var(--caution)" };
+      return { label: "Critical", color: "var(--caution)", tone: "caution" };
     case "non_critical":
     case "low":
-      return { label: "Non-critical", color: "var(--muted)" };
+      return { label: "Non-critical", color: "var(--muted)", tone: "neutral" };
     default:
-      return { label: c, color: "var(--muted)" };
+      return { label: c, color: "var(--muted)", tone: "neutral" };
   }
 }
 
@@ -138,3 +141,23 @@ export function triggerLabel(t: string): string {
 export function capitalize(s?: string | null): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 }
+
+/** A network failure reads "Failed to fetch" and a timeout "signal timed out"; say them in words. */
+export function plainError(e: Error): string {
+  if (e instanceof TypeError) return "The server could not be reached. Check your connection and try again.";
+  if (e.name === "TimeoutError") return "The server took too long to answer. Try again.";
+  return e.message;
+}
+
+/** A dynamic route segment as it was typed: `useParams` returns it still percent-encoded, and the
+ *  fetchers encode it again, so `WO A` was shown as `WO%20A` and requested as `WO%2520A`. */
+export function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment; // a stray `%` is not an escape
+  }
+}
+
+/** The public source repository: the landing footer and the /docs links to files the site does not publish. */
+export const GITHUB_URL = "https://github.com/kr7shnasomani/kairos";

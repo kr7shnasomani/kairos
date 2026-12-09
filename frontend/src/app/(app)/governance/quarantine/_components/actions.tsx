@@ -9,6 +9,12 @@ export type ActionMode = "promote" | "dispute" | "request-info" | "resolve-devia
 
 const AUTH_LEVELS: AuthorityLevel[] = [1, 2, 3, 4, 5];
 
+/** The edges a promoted field input may write; free text let a reviewer mint any relationship type. */
+const RELATIONSHIPS: Array<[value: string, name: string]> = [
+  ["DOCUMENTED_BY", "Documented by"],
+  ["INSPECTION_RECORD", "Inspection record"],
+];
+
 /** Hosts the existing Modal flows; assembles the frozen api.ts payloads — byte-identical to pre-redesign. */
 export function ActionModals({
   item,
@@ -30,7 +36,7 @@ export function ActionModals({
   const id = item.item_id;
   if (mode === "promote") {
     return (
-      <Modal title={`Promote ${id} to canonical graph`} onClose={onClose}>
+      <Modal title="Promote to canonical graph" onClose={onClose}>
         <PromoteForm
           busy={busy}
           onCancel={onClose}
@@ -39,15 +45,15 @@ export function ActionModals({
               () =>
                 promoteQuarantine(id, {
                   authority_level,
-                  relationship_type: relationship_type || "DOCUMENTED_BY",
+                  relationship_type,
                   // A promoted field input is a verified observation, not a controlled document. This
                   // was "procedure" for every promotion, so a technician's voice note cleared OISD-117
                   // §4.1.1 ("documented maintenance procedures") in the audit pack.
                   document_type: "field_observation",
                   notes: notes || undefined,
                 }),
-              `Promoted ${id} to the canonical graph.`,
-              `Could not promote ${id} — backend offline or rejected.`,
+              "Promoted to the canonical graph.",
+              "Could not promote this input.",
             )
           }
         />
@@ -56,12 +62,12 @@ export function ActionModals({
   }
   if (mode === "dispute") {
     return (
-      <Modal title={`Dispute ${id}`} onClose={onClose}>
+      <Modal title="Dispute input" onClose={onClose}>
         <DisputeForm
           busy={busy}
           onCancel={onClose}
           onSubmit={(reason) =>
-            run(() => disputeQuarantine(id, reason || "Disputed by reviewer"), `Dispute recorded for ${id}.`, `Could not dispute ${id} — backend offline or rejected.`)
+            run(() => disputeQuarantine(id, reason), "Dispute recorded.", "Could not record the dispute.")
           }
         />
       </Modal>
@@ -80,7 +86,7 @@ export function ActionModals({
               resolution === "promoted"
                 ? `Deviation confirmed${mocWarranted ? " and a Management of Change drafted" : ""}. Briefs for ${item.asset_id ?? "the asset"} are released.`
                 : `Deviation dismissed. Briefs for ${item.asset_id ?? "the asset"} are released.`,
-              "Could not resolve the deviation. It must still be pending, and confirming it needs reliability or admin.",
+              "Could not resolve the deviation.",
             )
           }
         />
@@ -88,12 +94,12 @@ export function ActionModals({
     );
   }
   return (
-    <Modal title={`Request information for ${id}`} onClose={onClose}>
+    <Modal title="Request information" onClose={onClose}>
       <RequestInfoForm
         busy={busy}
         onCancel={onClose}
         onSubmit={(note) =>
-          run(() => requestQuarantineInfo(id, note), `Request for more information recorded for ${id}.`, `Could not record a request for ${id} — backend offline or rejected.`)
+          run(() => requestQuarantineInfo(id, note), "Request for more information recorded.", "Could not record the request.")
         }
       />
     </Modal>
@@ -115,7 +121,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
       className="flex flex-col gap-3"
     >
       <p className="text-caption text-muted">
-        Promotion is a one-way gate — this becomes human-verified canonical truth (confidence 1.0).
+        Promotion is a one-way gate. This input becomes human-verified canonical knowledge (confidence 1.0).
       </p>
       <div className="flex flex-wrap gap-3">
         <label className="flex flex-col gap-1">
@@ -123,18 +129,20 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
           <select
             value={authority}
             onChange={(e) => setAuthority(Number(e.target.value) as AuthorityLevel)}
-            className="tabular h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
+            className="tabular h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
           >
             {AUTH_LEVELS.map((l) => <option key={l} value={l}>L{l}</option>)}
           </select>
         </label>
         <label className="flex flex-1 flex-col gap-1">
           <span className="text-label font-semibold uppercase tracking-[0.1em] text-muted">Relationship type</span>
-          <input
+          <select
             value={relationship}
             onChange={(e) => setRelationship(e.target.value)}
-            className="tabular h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
-          />
+            className="h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
+          >
+            {RELATIONSHIPS.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+          </select>
         </label>
       </div>
       <input
@@ -142,7 +150,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
         onChange={(e) => setNotes(e.target.value)}
         placeholder="Notes (optional)"
         aria-label="Notes"
-        className="h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
+        className="h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
       />
       <div className="flex items-center gap-2">
         <Button variant="primary" type="submit" disabled={busy}>
@@ -168,17 +176,18 @@ function DisputeForm({ busy, onCancel, onSubmit }: {
       className="flex flex-col gap-2.5"
     >
       <p className="text-caption text-muted">
-        Flags the input as incorrect — it is kept for the record, not deleted.
+        Flags the input as incorrect. It is kept for the record, not deleted.
       </p>
       <input
         value={reason}
         onChange={(e) => setReason(e.target.value)}
         placeholder="Reason for dispute"
         aria-label="Reason for dispute"
-        className="h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
+        required
+        className="h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
       />
       <div className="flex items-center gap-2">
-        <Button variant="danger" type="submit" disabled={busy}>
+        <Button variant="danger" type="submit" disabled={busy || !reason.trim()}>
           {busy ? "Submitting…" : "Confirm dispute"}
         </Button>
         <Button variant="ghost" type="button" onClick={onCancel}>
@@ -205,8 +214,8 @@ function ResolveDeviationForm({ busy, canConfirm, onCancel, onSubmit }: {
           : "Briefs for this asset are frozen until it is resolved. You can dismiss it if the condition matches the drawing or procedure. Confirming it promotes the item, so it needs reliability or admin."}
       </p>
       {canConfirm && (
-        <label className="flex items-center gap-2 text-caption text-ink">
-          <input type="checkbox" checked={mocWarranted} onChange={(e) => setMocWarranted(e.target.checked)} className="size-4" />
+        <label className="flex min-h-11 items-center gap-2 text-caption text-ink sm:min-h-0">
+          <input type="checkbox" checked={mocWarranted} onChange={(e) => setMocWarranted(e.target.checked)} className="size-5 sm:size-4" />
           Confirmed change needs a Management of Change
         </label>
       )}
@@ -215,7 +224,7 @@ function ResolveDeviationForm({ busy, canConfirm, onCancel, onSubmit }: {
         onChange={(e) => setNotes(e.target.value)}
         placeholder="Engineering notes (optional)"
         aria-label="Engineering notes"
-        className="h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
+        className="h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
       />
       <div className="flex flex-wrap items-center gap-2">
         {canConfirm && (
@@ -223,7 +232,7 @@ function ResolveDeviationForm({ busy, canConfirm, onCancel, onSubmit }: {
             {busy ? "Saving…" : "Confirm deviation"}
           </Button>
         )}
-        <Button variant="danger" type="button" disabled={busy} onClick={() => onSubmit("disputed", false, notes)}>
+        <Button variant="ghost" type="button" disabled={busy} onClick={() => onSubmit("disputed", false, notes)}>
           Not a deviation
         </Button>
         <Button variant="ghost" type="button" onClick={onCancel}>Cancel</Button>

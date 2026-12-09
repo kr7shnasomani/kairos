@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { cn, localDateString } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
@@ -15,16 +15,27 @@ export function Composer({
   onSubmit,
   asOf,
   onAsOfChange,
+  busy = false,
 }: {
   value: string;
   onChange: (v: string) => void;
   onSubmit: () => void;
   asOf: string;
   onAsOfChange: (v: string) => void;
+  /** An answer is still being written; Send waits for it. */
+  busy?: boolean;
 }) {
   const [listening, setListening] = useState(false);
   const [showAsOf, setShowAsOf] = useState(false);
   const recogRef = useRef<SpeechRecogAny>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  // Grows with the question up to its max height, then scrolls; follows voice input and Clear too.
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
   const hasSpeech =
     typeof window !== "undefined" &&
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -95,13 +106,24 @@ export function Composer({
           e.preventDefault();
           onSubmit();
         }}
-        className="flex min-h-11 items-center gap-2 rounded-2xl border border-line bg-surface py-2 pl-4 pr-2 focus-within:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))]"
+        className="flex min-h-11 items-end gap-2 rounded-2xl border border-line bg-surface py-2 pl-4 pr-2 focus-within:border-accent"
       >
-        <input
+        {/* A textarea, so a long question can be read back before it is sent. Enter sends,
+            Shift+Enter starts a new line. It fills the box's height, so a tap anywhere focuses it. */}
+        <textarea
+          ref={boxRef}
+          rows={1}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          placeholder="Ask about an asset, failure, procedure, or requirement…"
-          className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
+          }}
+          placeholder="Ask about an asset…"
+          maxLength={2000}
+          className="max-h-32 min-h-11 min-w-0 flex-1 resize-none self-stretch bg-transparent py-2.5 text-sm leading-6 outline-none placeholder:text-muted"
           aria-label="Ask the copilot"
         />
 
@@ -115,7 +137,7 @@ export function Composer({
           className={cn(
             "grid size-11 shrink-0 place-items-center rounded-xl transition-colors",
             asOf
-              ? "bg-accent-soft text-accent"
+              ? "bg-accent-soft text-accent-on-soft"
               : "text-muted hover:bg-surface-2 hover:text-ink"
           )}
         >
@@ -142,8 +164,8 @@ export function Composer({
         <Button
           type="submit"
           variant="primary"
-          disabled={!value.trim()}
-          aria-label="Send"
+          disabled={!value.trim() || busy}
+          aria-label={busy ? "Send (waiting for the current answer)" : "Send"}
           className="size-11 shrink-0 px-0"
         >
           <Icon name="paper-plane-right" size={17} />

@@ -24,6 +24,7 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/graph-theme", () => ({
   useCanvasTokens: () => ({ "--info": "blue", "--accent": "purple", "--verified": "green", "--caution": "orange", "--danger": "red", "--muted": "gray", "--line": "gray" }),
   arrowMarker: () => undefined,
+  CanvasGrid: () => null,
 }));
 vi.mock("@xyflow/react", () => ({
   ReactFlow: ({ children }: { children: React.ReactNode }) => <div data-testid="flow-canvas">{children}</div>,

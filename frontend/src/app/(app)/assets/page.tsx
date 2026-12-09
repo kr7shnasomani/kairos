@@ -1,4 +1,5 @@
 // Assets list — the canonical asset registry every piece of knowledge attaches to.
+import { Suspense } from "react";
 import { getAssets } from "@/lib/api";
 import { label } from "@/lib/labels";
 import { EmptyState, KpiGroup, PageHeader } from "@/components/ui";
@@ -35,7 +36,7 @@ export default async function AssetsPage() {
       <section data-testid="assets-summary" className="mt-5">
         <KpiGroup
           total={{ label: "Registered assets", value: data.total ?? items.length }}
-          breakdownLabel="By equipment class"
+          breakdownLabel="Largest classes"
           breakdown={classPills.map((p) => ({ label: label(p.label), value: p.value }))}
         />
       </section>
@@ -45,7 +46,9 @@ export default async function AssetsPage() {
           <EmptyState message="No assets registered yet" action={{ label: "Register assets", href: "/assets/register" }} />
         </div>
       ) : (
-        <AssetRegistry assets={items} />
+        <Suspense>
+          <AssetRegistry assets={items} />
+        </Suspense>
       )}
     </div>
   );

@@ -35,6 +35,8 @@ defeats this, not before.
 import re
 from typing import Any
 
+from api.services.tenant import PIPELINE_SUBMITTER
+
 # "Pressure tested:  16.2 bar" / "Inspector - R. Mehta". Value must be non-empty.
 #
 # The separator is a colon, or a hyphen/dash **surrounded by whitespace**. An unspaced hyphen is
@@ -161,7 +163,7 @@ def quarantine_items_for(
     fields: list[dict[str, Any]],
     *,
     asset_id: str | None = None,
-    submitted_by: str = "extraction_pipeline",
+    submitted_by: str = PIPELINE_SUBMITTER,
 ) -> list[dict[str, Any]]:
     """Quarantine rows for parsed form fields — the ONLY destination they are allowed.
 

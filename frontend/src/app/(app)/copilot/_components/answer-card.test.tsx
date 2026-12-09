@@ -42,7 +42,7 @@ describe("streamed answer text", () => {
     );
 
     expect(screen.queryByText(/probably about 16 bar/)).not.toBeInTheDocument();
-    expect(screen.getByText(/Safety-critical query — sources returned directly/i)).toBeInTheDocument();
+    expect(screen.getByText(/Safety-critical query: sources returned for you to check/i)).toBeInTheDocument();
   });
 
   it("does not show streamed text alongside a completed answer", () => {
@@ -70,30 +70,39 @@ describe("source cards and refusal heading", () => {
     expect(screen.getByText("Document 2").nextElementSibling).toHaveTextContent("Title B");
   });
 
+  // The backend falls back to the id as the title; the card printed the id twice.
+  it("does not repeat an id that stands in for a missing title", async () => {
+    render(<Answer data={{ ...base, answer: "See (Document 1).", confidence: 0.9, sources: [{ ...src("DOC-9"), title: "DOC-9" }] }} />);
+    screen.getByRole("button", { expanded: false }).click();
+
+    expect(await screen.findAllByText("DOC-9")).toHaveLength(1);
+  });
+
   it("renders a refusal through the shared RefusalCard with its reason", () => {
     render(<Answer data={{ ...base, refused: true, safety_critical: true, refusal_reason: "No authoritative source." }} />);
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Safety-critical query — sources returned directly");
+    expect(screen.getByRole("alert")).toHaveTextContent("Safety-critical query: sources returned for you to check");
     expect(screen.getByText("No authoritative source.")).toBeInTheDocument();
   });
 });
 
 describe("unreported confidence is not zero confidence", () => {
   afterEach(cleanup);
+  const one = [{ document_id: "DOC-1", title: "Seal record", authority_level: 4 as const, excerpt: "" }];
 
   // Regression: the backend returns confidence: null whenever the synthesis output carries no
   // parseable CONFIDENCE marker — 130 of 573 non-refused answers in audit_log, ~23%. The client
   // coerced that to 0, so a perfectly good answer rendered "Low confidence 0%" and an empty
   // meter: a score the system never produced.
   it("does not call a null-confidence answer low confidence", () => {
-    render(<Answer data={{ ...base, answer: "Seal replaced on 12 Mar.", confidence: null }} />);
+    render(<Answer data={{ ...base, answer: "Seal replaced on 12 Mar.", confidence: null , sources: one }} />);
 
     expect(screen.queryByText(/Low confidence/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/0%/)).not.toBeInTheDocument();
   });
 
   it("says confidence was not reported rather than showing a meter", () => {
-    render(<Answer data={{ ...base, answer: "Seal replaced on 12 Mar.", confidence: null }} />);
+    render(<Answer data={{ ...base, answer: "Seal replaced on 12 Mar.", confidence: null , sources: one }} />);
 
     expect(screen.getByText(/Confidence not reported/i)).toBeInTheDocument();
     expect(screen.queryByRole("meter")).not.toBeInTheDocument();
@@ -102,13 +111,13 @@ describe("unreported confidence is not zero confidence", () => {
   // The other half of the fix: a genuinely low score must still warn. Without this, "stop
   // showing 0%" could be satisfied by suppressing the warning entirely.
   it("still warns when the model really did report low confidence", () => {
-    render(<Answer data={{ ...base, answer: "Possibly 16 bar.", confidence: 0.4 }} />);
+    render(<Answer data={{ ...base, answer: "Possibly 16 bar.", confidence: 0.4 , sources: one }} />);
 
-    expect(screen.getByText(/Low confidence 40%/i)).toBeInTheDocument();
+    expect(screen.getByText(/Low confidence \(40%\)/i)).toBeInTheDocument();
   });
 
   it("still renders a real meter when confidence is reported", () => {
-    render(<Answer data={{ ...base, answer: "Seal replaced on 12 Mar.", confidence: 0.9 }} />);
+    render(<Answer data={{ ...base, answer: "Seal replaced on 12 Mar.", confidence: 0.9 , sources: one }} />);
 
     expect(screen.getByRole("meter")).toBeInTheDocument();
     expect(screen.queryByText(/Confidence not reported/i)).not.toBeInTheDocument();
@@ -137,3 +146,62 @@ describe("provisional streamed text", () => {
   });
 });
 
+// Red team 2026-11-30: a rate-limited or no-evidence answer rendered as a blank card with feedback
+// buttons, dropping the server's explanation.
+describe("no answer written", () => {
+  afterEach(cleanup);
+
+  it("says why there is no answer and offers nothing to rate", () => {
+    render(<Answer data={{ ...base, confidence: null, message: "Synthesis provider quota exhausted (nim returned HTTP 429)." }} />);
+
+    expect(screen.getByTestId("copilot-no-answer")).toHaveTextContent("No answer was written.");
+    expect(screen.getByTestId("copilot-no-answer")).toHaveTextContent("quota exhausted");
+    expect(screen.queryByRole("button", { name: /accurate/i })).toBeNull();
+  });
+});
+
+
+// "Safety-critical = RefusalCard only": the UI applies the backend gate's own rule as a last line.
+describe("safety gate in the UI", () => {
+  afterEach(cleanup);
+  const field = { document_id: "DOC-F", title: "Field note", authority_level: 5 as const, excerpt: "" };
+  const oem = { document_id: "DOC-O", title: "OEM manual", authority_level: 3 as const, excerpt: "" };
+
+  it("refuses a safety-critical answer with low confidence and no authority 1 to 3 source", () => {
+    render(<Answer data={{ ...base, safety_critical: true, answer: "Probably 12 bar.", confidence: 0.55, sources: [field] }} />);
+
+    expect(screen.queryByText("Probably 12 bar.")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("alert")[0]).toHaveTextContent("Safety-critical query: sources returned for you to check");
+  });
+
+  it("shows a safety-critical answer the gate cleared on an OEM source", () => {
+    render(<Answer data={{ ...base, safety_critical: true, answer: "12 bar per the OEM manual.", confidence: 0.55, sources: [oem] }} />);
+
+    expect(screen.getByText("12 bar per the OEM manual.")).toBeInTheDocument();
+  });
+});
+
+// "No claim without provenance": an answer with no sources is not presented as an answer.
+describe("answer without sources", () => {
+  afterEach(cleanup);
+
+  it("withholds the text and offers nothing to rate", () => {
+    render(<Answer data={{ ...base, answer: "Torque is 450 Nm.", confidence: 0.9, sources: [] }} />);
+
+    expect(screen.queryByText("Torque is 450 Nm.")).not.toBeInTheDocument();
+    expect(screen.getByTestId("copilot-unsourced")).toHaveTextContent("No answer is shown.");
+    expect(screen.queryByRole("button", { name: /accurate/i })).toBeNull();
+  });
+});
+
+describe("rate-limited answer", () => {
+  afterEach(cleanup);
+
+  it("offers a retry", () => {
+    const onRetry = vi.fn();
+    render(<Answer data={{ ...base, confidence: null, rate_limited: true, message: "The answer service is at its usage limit." }} onRetry={onRetry} />);
+
+    screen.getByRole("button", { name: "Retry" }).click();
+    expect(onRetry).toHaveBeenCalled();
+  });
+});

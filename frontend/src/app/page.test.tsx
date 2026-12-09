@@ -107,15 +107,16 @@ describe("Home", () => {
     expect(panel).toHaveTextContent(/PESO/);
     expect(panel).not.toHaveTextContent(/Factories Act/i);
 
-    // The cross-cutting work that has no screen of its own is stated once, in the
-    // capability list under the tabs. Each row is pinned to something real:
-    // moc_items runs draft -> pending_approval -> approved; services/pii.py redacts
-    // at export only; circuit_breaker.check halts the graph write on a z-score.
+    // The work with no screen of its own rides on the tab it belongs to:
+    // moc_items runs draft -> pending_approval -> approved and circuit_breaker.check
+    // halts the graph write on a z-score (Governance); get_blast_radius walks what a
+    // change leaves out of date (Assets). PII-at-export is stated in the FAQ.
+    fireEvent.click(screen.getByRole("button", { name: "Governance" }));
+    expect(panel).toHaveTextContent(/management of change/i);
+    expect(panel).toHaveTextContent(/spike in corrections/i);
+    fireEvent.click(screen.getByRole("button", { name: "Assets" }));
+    expect(panel).toHaveTextContent(/everything downstream/i);
     const section = document.getElementById("capabilities") as HTMLElement;
-    expect(section).toHaveTextContent(/management of change/i);
-    expect(section).toHaveTextContent(/DPDP Act 2023/);
-    expect(section).toHaveTextContent(/non-conformance register/i);
-    expect(section).toHaveTextContent(/blast radius/i);
 
     // And it does not restate what a tab already says.
     expect(section).not.toHaveTextContent(/computer vision for p&ids/i);
@@ -154,7 +155,7 @@ describe("Home", () => {
     expect(screen.getByText("42/46")).toBeInTheDocument();
     expect(screen.getByText(/95% confidence: 80 to 97/i)).toBeInTheDocument();
     // What the chart cannot show: which model answered, and why the misses understate it.
-    expect(screen.getByText(/no fallback provider/i, { selector: "p" })).toBeInTheDocument();
+    expect(screen.getByText(/with no fallback/i, { selector: "p" })).toBeInTheDocument();
     // The other harnesses are on the page too, with their real figures.
     expect(screen.getByText("13 / 13")).toBeInTheDocument();
     expect(screen.getByText("0 unsafe")).toBeInTheDocument();
@@ -176,6 +177,18 @@ describe("Home", () => {
     // architecture diagram, and this test is about the property list.
     for (const property of ["valid_from", "valid_to", "authority_level", "document_id", "confidence", "verification_status"]) {
       expect(screen.getByText(property, { selector: "code" })).toBeInTheDocument();
+    }
+  });
+
+  it("links every problem statistic to its source in a new tab", () => {
+    render(<Home />);
+    const problem = document.getElementById("problem") as HTMLElement;
+    const links = within(problem).getAllByRole("link");
+    expect(links).toHaveLength(4);
+    for (const link of links) {
+      expect(link).toHaveAttribute("href", expect.stringMatching(/^https:\/\//));
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", expect.stringContaining("noopener"));
     }
   });
 
@@ -242,7 +255,7 @@ describe("Home", () => {
     expect(answers).toHaveTextContent(/how do you know the extracted content is correct/i);
     expect(answers).toHaveTextContent(/marked unverified until a reliability engineer or admin signs it off/i);
     fireEvent.click(screen.getByRole("button", { name: "Rollout" }));
-    expect(answers).toHaveTextContent(/connectors say they are not implemented/i);
+    expect(answers).toHaveTextContent(/connectors report themselves as not implemented/i);
   });
 
   it("keeps every footer link pointed at a real destination", () => {

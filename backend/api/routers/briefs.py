@@ -12,11 +12,11 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from api.config import settings as app_settings
-from api.dependencies import CurrentUserDep, RedisDep, SettingsDep, SupabaseDep, require_role
+from api.dependencies import CurrentUserDep, RedisDep, SettingsDep, SupabaseDep, require_role, site_scope
 from api.models.brief import BriefFeedback
 from api.services import tenant
-from api.services.event_bus import EventBusService
-from api.services.identity import display_names
+from api.services.event_bus import EventBusService, governor_exempt
+from api.services.identity import display_names, readable_signer
 from api.services.metrics import governor_suppressed
 
 log = structlog.get_logger(__name__)
@@ -79,13 +79,18 @@ def page_inbox(
     all-or-nothing, so an operator who has 2 slots left still receives the two
     highest-priority normal briefs.
     """
-    frozen = [b for b in all_briefs if b.get("delivery_frozen")]
-    unfrozen = [b for b in all_briefs if not b.get("delivery_frozen")]
+    # An acknowledged brief is history, not a push: it never spends governor budget, never
+    # counts as pending and only fills room the unread ones leave. Governing it held the
+    # operator's own unread briefs behind briefs they had already signed.
+    acknowledged = [b for b in all_briefs if b.get("acknowledged_at")]
+    unread = [b for b in all_briefs if not b.get("acknowledged_at")]
+    frozen = [b for b in unread if b.get("delivery_frozen")]
+    unfrozen = [b for b in unread if not b.get("delivery_frozen")]
 
-    # Critical (PTW / safety) always passes: never governor-suppressed, never
+    # Critical and permit (PTW) briefs always pass: never governor-suppressed, never
     # plant-state suppressed, never displaced off the page by a routine brief.
-    critical = [b for b in unfrozen if b.get("priority") == "critical"]
-    normal = [b for b in unfrozen if b.get("priority") != "critical"]
+    critical = [b for b in unfrozen if governor_exempt(b)]
+    normal = [b for b in unfrozen if not governor_exempt(b)]
 
     suppressed_count = 0
     suppressed_held: list[dict] = []
@@ -113,10 +118,12 @@ def page_inbox(
     ranked = sorted(critical + normal, key=_priority_rank)
     delivered = ranked[:limit]
     frozen_page = frozen[: max(0, limit - len(delivered))]
+    acknowledged_page = acknowledged[: max(0, limit - len(delivered) - len(frozen_page))]
 
     return {
         "delivered": delivered,
         "frozen_page": frozen_page,
+        "acknowledged_page": acknowledged_page,
         "suppressed_count": suppressed_count,
         # Held, NOT delivered. Deliberately a separate key rather than appended to `briefs`:
         # the caller records an EEMUA push for everything it delivers, so folding these in
@@ -129,6 +136,18 @@ def page_inbox(
         # is waiting rather than what happened to fit on this page.
         "total_pending": len(ranked) + len(frozen),
     }
+
+
+def _outside_push_window(b: dict, now: datetime) -> bool:
+    """True when the brief was delivered more than an hour ago: the rolling EEMUA window has
+    already passed it, so showing it again is not a new push."""
+    raw = b.get("delivered_at")
+    if not raw:
+        return False
+    try:
+        return (now - datetime.fromisoformat(raw.replace("Z", "+00:00"))).total_seconds() > 3600
+    except ValueError:
+        return False
 
 
 def _sign_acknowledgment(secret: str, brief_id: str, user_id: str, action: str, at: str) -> str:
@@ -168,6 +187,25 @@ def _may_read(brief: dict, current_user: dict) -> bool:
         bool(brief.get("requires_countersignature"))
         and tenant.has_role(current_user, "engineer", "reliability", "admin")
     )
+
+
+async def _on_callers_site(supabase, brief: dict, current_user: dict) -> bool:
+    """Whether a brief belongs to a site the caller may see. The PTW exception in `_may_read` lets
+    staff open a permit addressed to someone else, and it used to do so for any site. The site is
+    the brief's site-wide address (`site-X`), else its asset's site; an admin sees every site."""
+    if brief.get("recipient_user_id") in _brief_recipients(current_user):
+        return True
+    pinned = site_scope(current_user, None)
+    if pinned is None:
+        return True
+    recipient = brief.get("recipient_user_id") or ""
+    site = recipient[len("site-"):] if recipient.startswith("site-") else None
+    if site is None and brief.get("asset_id"):
+        row = await asyncio.to_thread(
+            lambda: supabase.table("assets").select("site_id").eq("asset_id", brief["asset_id"]).limit(1).execute()
+        )
+        site = (row.data or [{}])[0].get("site_id")
+    return tenant.on_visible_site(current_user, site, pinned)
 
 
 @router.get("/", summary="Get pending briefs for the current user")
@@ -219,12 +257,18 @@ async def get_my_briefs(
         plant_state = await bus.get_plant_state(site_id, supabase)
         plant_suppressed = plant_state in ("turnaround", "shutdown", "emergency")
 
+    # A brief delivered over an hour ago is outside the rolling window and is never charged
+    # (the push loop below skips it), so it must not use up budget either: counting it held
+    # the backlog behind the first six briefs on every read, while the counter stayed at 0.
+    now = datetime.now(UTC)
+    paid = set(await bus.pushed_brief_ids(user_id))
+    paid |= {b["brief_id"] for b in all_briefs if _outside_push_window(b, now)}
     page = page_inbox(
         all_briefs,
         governor_budget=gov["remaining_budget"],
         plant_suppressed=plant_suppressed,
         limit=limit,
-        already_pushed=await bus.pushed_brief_ids(user_id),
+        already_pushed=paid,
     )
     delivered = page["delivered"]
     frozen_page = page["frozen_page"]
@@ -246,17 +290,9 @@ async def get_my_briefs(
     # record_push_once is idempotent per brief_id, so re-opening the inbox (a page
     # refresh) never re-pushes already-delivered briefs — otherwise simply viewing
     # your briefs twice would exhaust the ceiling and suppress your own inbox.
-    now = datetime.now(UTC)
     for b in delivered:
-        delivered_at_str = b.get("delivered_at")
-        if delivered_at_str:
-            try:
-                dt = datetime.fromisoformat(delivered_at_str.replace("Z", "+00:00"))
-                if (now - dt).total_seconds() > 3600:
-                    continue
-            except ValueError:
-                pass
-        await bus.record_push_once(user_id, b["brief_id"])
+        if not _outside_push_window(b, now):
+            await bus.record_push_once(user_id, b["brief_id"])
 
     # Refresh governor state after recording pushes
     gov = await bus.get_governor_state(user_id)
@@ -275,7 +311,7 @@ async def get_my_briefs(
         )
 
     return {
-        "briefs": [tenant.present_asset(b) for b in delivered + frozen_page],
+        "briefs": [tenant.present_asset(b) for b in delivered + frozen_page + page["acknowledged_page"]],
         "total_pending": page["total_pending"],
         "suppressed_count": suppressed_count,
         "suppressed_held": [tenant.present_asset(b) for b in page["suppressed_held"]],
@@ -330,12 +366,19 @@ async def get_brief(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief '{brief_id}' not found")
 
     brief = tenant.present_asset(result.data[0])
-    if not _may_read(brief, current_user):
+    if not _may_read(brief, current_user) or not await _on_callers_site(supabase, result.data[0], current_user):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief '{brief_id}' not found")
     # Signers are stored as auth UUIDs; the sign-off panel shows who signed, not an opaque id.
     names = await display_names(supabase, [brief.get("acknowledged_by"), brief.get("countersigned_by")])
-    brief["acknowledged_by_name"] = names.get(brief.get("acknowledged_by"))
-    brief["countersigned_by_name"] = names.get(brief.get("countersigned_by"))
+    brief["acknowledged_by_name"] = readable_signer(names, brief.get("acknowledged_by"))
+    brief["countersigned_by_name"] = readable_signer(names, brief.get("countersigned_by"))
+    # The client used to re-derive who may sign from the user id and home site, which missed the
+    # showcase site-wide briefs `_brief_recipients` admits, so the inbox listed briefs the detail
+    # page then said the user could not sign. The compliance auditor is read-only (OPA denies it writes).
+    brief["can_ack"] = (
+        brief.get("recipient_user_id") in _brief_recipients(current_user)
+        and current_user.get("role") != "compliance"
+    )
     return brief
 
 
@@ -440,16 +483,16 @@ async def countersign_brief(
     # countersign attempt 404'd. Authorisation here is by role (`require_role` above, mirrored by
     # OPA's `can_countersign_brief`), not by delivery address.
     #
-    # ponytail: single-site deployment, so role is a sufficient boundary. When the cross-site
-    # control plane lands, scope this to the countersigner's site via the brief's asset.
+    # Site-scoped below via the brief's address or asset (`_on_callers_site`).
     result = await asyncio.to_thread(
         lambda: supabase.table("briefs")
-        .select("brief_id, requires_countersignature, acknowledged_by, acknowledged_at, countersigned_by")
+        .select("brief_id, asset_id, recipient_user_id, requires_countersignature, acknowledged_by, acknowledged_at, countersigned_by")
         .eq("brief_id", brief_id)
         .limit(1)
         .execute()
     )
-    if not result.data:
+    # Same site rule as reading it: a countersigner on one site cannot sign another site's permit.
+    if not result.data or not await _on_callers_site(supabase, result.data[0], current_user):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief '{brief_id}' not found")
 
     brief_row = result.data[0]

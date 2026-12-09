@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Button, StatusBadge } from "@/components/ui";
 import { getDocumentExtraction } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
+import { Skeleton } from "@/components/skeleton";
 
 const TYPE_LABEL: Record<string, string> = {
   asset_tag: "Asset",
@@ -20,11 +21,12 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
   return (
     <section data-testid="document-extraction">
       <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Extraction</h2>
-      <div className="mt-2.5 rounded-xl border border-line bg-surface p-4">
-        {state.status === "loading" && <div className="h-24 animate-pulse rounded-lg bg-surface-2" />}
+      <div className={`mt-2.5 rounded-xl border border-line bg-surface ${state.status === "error" ? "px-4 py-3" : "p-4"}`}>
+        {state.status === "loading" && <div className="space-y-3" aria-hidden="true"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
         {state.status === "error" && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
-            <span className="text-muted">Couldn&apos;t load extraction results — {state.error.message}</span>
+            {/* A network failure reads "Failed to fetch"; only a server reason is worth showing. */}
+            <span className="text-muted">Couldn&apos;t load extraction results.{state.error instanceof TypeError ? "" : ` ${state.error.message}`}</span>
             <Button onClick={state.retry}>Retry</Button>
           </div>
         )}
@@ -34,8 +36,8 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
           return (
             <>
               <div className="flex flex-wrap items-center gap-2 text-caption text-muted">
-                <StatusBadge tone="info" dot={false}>{x.extraction_path === "ocr" ? "Read from image (OCR)" : "Native text"}</StatusBadge>
-                <span className="tabular">{x.entities.length} entities, {x.graph_edges_created} graph edges</span>
+                <StatusBadge tone="info">{x.extraction_path === "ocr" ? "Read from image (OCR)" : x.extraction_path === "pdf" ? "PDF, text layer or OCR" : "Native text"}</StatusBadge>
+                <span className="tabular">{x.entities.length} entities, {x.graph_edges_created} graph edges written at extraction</span>
               </div>
               {x.entities.length === 0 ? (
                 <p className="mt-3 text-caption text-muted">No entities from this document are linked into the graph.</p>
@@ -43,17 +45,18 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
                 <div className="mt-3 overflow-x-auto">
                   <table className="w-full text-left text-caption">
                     <thead className="text-label uppercase tracking-[0.08em] text-muted">
-                      <tr><th className="py-1.5 pr-3 font-semibold">Type</th><th className="py-1.5 pr-3 font-semibold">Value</th><th className="py-1.5 pr-3 text-right font-semibold">Confidence</th><th className="py-1.5 font-semibold">Status</th></tr>
+                      {/* Type hides on a phone so the table fits a 316 px card without cutting the status. */}
+                      <tr><th className="hidden py-1.5 pr-3 font-semibold sm:table-cell">Type</th><th className="py-1.5 pr-3 font-semibold">Value</th><th className="py-1.5 pr-3 text-right font-semibold"><span className="sm:hidden">Conf.</span><span className="hidden sm:inline">Confidence</span></th><th className="py-1.5 font-semibold">Status</th></tr>
                     </thead>
                     <tbody className="divide-y divide-line">
                       {x.entities.map((e) => (
                         <tr key={`${e.entity_type}-${e.value}`}>
-                          <td className="py-2 pr-3 text-muted">{TYPE_LABEL[e.entity_type] ?? e.entity_type.replace(/_/g, " ")}</td>
+                          <td className="hidden py-2 pr-3 text-muted sm:table-cell">{TYPE_LABEL[e.entity_type] ?? e.entity_type.replace(/_/g, " ")}</td>
                           <td className="py-2 pr-3 font-medium text-ink">
-                            {e.linked_asset_id ? <Link href={`/assets/${e.linked_asset_id}`} className="tabular text-accent hover:underline">{e.value}</Link> : e.value}
+                            {e.linked_asset_id ? <Link href={`/assets/${encodeURIComponent(e.linked_asset_id)}`} className="tabular text-link hover:underline">{e.value}</Link> : e.value}
                           </td>
                           <td className="tabular py-2 pr-3 text-right">{Math.round(e.confidence * 100)}%</td>
-                          <td className="py-2"><StatusBadge tone={e.requires_review ? "caution" : "verified"}>{e.requires_review ? "unverified" : "verified"}</StatusBadge></td>
+                          <td className="whitespace-nowrap py-2"><StatusBadge tone={e.requires_review ? "caution" : "verified"}>{e.requires_review ? "Unverified" : "Verified"}</StatusBadge></td>
                         </tr>
                       ))}
                     </tbody>
@@ -66,7 +69,7 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
                   <ul className="mt-1.5 space-y-1 text-muted">
                     {x.review_items.slice(0, 5).map((r) => <li key={r.item_id}>{r.content}</li>)}
                   </ul>
-                  <Link href="/governance/quarantine" className="mt-2 inline-block font-semibold text-accent hover:underline">Review in quarantine ›</Link>
+                  <Link href="/governance/quarantine" className="mt-2 inline-flex min-h-11 items-center font-semibold text-link hover:underline sm:min-h-0">Review in quarantine →</Link>
                 </div>
               )}
             </>

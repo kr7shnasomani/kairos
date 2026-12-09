@@ -28,6 +28,15 @@ async def display_names(supabase, user_ids) -> dict[str, str]:
     return names
 
 
+def readable_signer(names: dict[str, str], value: str | None) -> str | None:
+    """The name to print for a stored signer: the looked-up name for an auth UUID, the value itself
+    when it is already a person's name (showcase rows store "Prakash Menon"), else `None`. An
+    unresolved UUID is never printed, and the caller never fills the gap with the viewer's identity."""
+    if not value:
+        return None
+    return names.get(value) or (None if _UUID_RE.match(value) else value)
+
+
 async def display_name(supabase, user_id: str | None) -> str | None:
     """Auth user's `name` from `app_metadata`, else the email local part; `None` when not an auth user.
 

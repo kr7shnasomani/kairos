@@ -59,26 +59,34 @@ export function useIsDemo(): boolean {
 /** Staff surfaces (engineers, reliability, admin) — field workers are excluded. */
 const STAFF_ONLY: Role[] = ["engineer", "reliability", "admin"];
 
-/** Staff plus the read-only compliance auditor. Used for the two surfaces OPA grants it
- *  (`read_compliance`, `read_audit`). Compliance is deliberately NOT in STAFF_ONLY: it must not
- *  reach governance, events, RCA, graph, documents, projects or off-boarding. */
+/** Staff plus the read-only compliance auditor. Used for the surfaces OPA grants it
+ *  (`read_compliance`, `read_audit`, `read_documents`). Compliance is deliberately NOT in
+ *  STAFF_ONLY: it must not reach governance, events, RCA or ingest. */
 const STAFF_AND_COMPLIANCE: Role[] = [...STAFF_ONLY, "compliance"];
 
 // Path-prefix access rules. First match wins; unlisted paths (e.g. /briefs, /copilot,
-// /assets, /field, /settings) are open to any authenticated role. Enforced centrally in
+// /assets, /graph, /settings) are open to any authenticated role. /field is every write form the
+// read-only auditor is refused (`write_api`), so it is closed to compliance. /graph and
+// /overview/coverage read only `/assets` APIs, which OPA leaves open to every role (opa.py
+// `_READ_ACTION_MAP`); a page closed over an open API was a UI-only gate (owner call 2026-12-06). Enforced centrally in
 // the app shell so no page can be reached by URL without the right role.
 const ROUTE_ACCESS: ReadonlyArray<{ prefix: string; roles: Role[] }> = [
   { prefix: "/system-health", roles: ADMIN_ROLES },
+  // Before the generic /overview rule (first match wins).
+  { prefix: "/overview/coverage", roles: [...STAFF_AND_COMPLIANCE, "field_worker"] },
+  { prefix: "/field", roles: [...STAFF_ONLY, "field_worker"] },
   { prefix: "/overview", roles: STAFF_ONLY },
   { prefix: "/events", roles: STAFF_ONLY },
   { prefix: "/rca", roles: STAFF_ONLY },
-  { prefix: "/graph", roles: STAFF_ONLY },
   { prefix: "/compliance", roles: STAFF_AND_COMPLIANCE },
   { prefix: "/governance", roles: STAFF_ONLY },
   { prefix: "/audit", roles: STAFF_AND_COMPLIANCE },
-  { prefix: "/documents", roles: STAFF_ONLY },
-  { prefix: "/projects", roles: STAFF_ONLY },
-  { prefix: "/offboarding", roles: STAFF_ONLY },
+  // Ingest before the generic /documents rule (first match wins): the auditor reads, never ingests.
+  { prefix: "/documents/ingest", roles: STAFF_ONLY },
+  { prefix: "/documents", roles: STAFF_AND_COMPLIANCE },
+  { prefix: "/projects", roles: STAFF_AND_COMPLIANCE },
+  // /offboarding is unlisted (open to every role): the API returns only the programmes a caller is
+  // staff on or is the subject of, so the departing expert reaches their own handover.
 ];
 
 /** Is `role` allowed to view `path`? Unlisted paths are open to all authenticated roles. The

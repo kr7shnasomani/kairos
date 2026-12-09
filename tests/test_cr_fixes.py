@@ -428,6 +428,16 @@ def test_sla_escalation_runs_once_per_row_even_when_two_reads_overlap():
         def is_(self, *_a):
             return self
 
+        @property
+        def not_(self):
+            return self
+
+        def like(self, *_a):
+            return self
+
+        def or_(self, *_a):
+            return self
+
         def in_(self, _col, ids):
             self.ids = ids
             return self
@@ -559,3 +569,113 @@ def test_reliability_may_open_the_deviation_resolve_route():
 
     gate = inspect.signature(events.resolve_deviation_flag).parameters["current_user"].default.dependency
     asyncio.run(gate({"role": "reliability"}))
+
+
+def test_blast_radius_serialises_neo4j_temporal_values():
+    """Visual pass 2026-12-01: the P&ID document's blast radius answered 500 because an edge
+    carried a `neo4j.time.DateTime`, which the JSON encoder cannot serialise."""
+    import json
+
+    from neo4j.time import DateTime
+
+    from api.services.graph import _plain
+
+    edge = _plain({"edge_id": "E1", "valid_from": DateTime(2026, 11, 30, 10, 0, 0), "confidence": 0.9})
+    assert edge["valid_from"].startswith("2026-11-30T10:00:00")
+    json.dumps(edge)  # would raise on the raw DateTime
+
+
+# --- Governance red-team pass (2026-12-05) ---------------------------------------------------------
+
+
+class _OneRow:
+    """Supabase stand-in whose every select returns one quarantine row, and which records writes."""
+
+    def __init__(self, row):
+        self.row, self.writes = row, []
+
+    def table(self, _name):
+        return self
+
+    def select(self, *_a, **_k):
+        return self
+
+    def eq(self, *_a):
+        return self
+
+    def update(self, values):
+        self.writes.append(values)
+        return self
+
+    def insert(self, values):
+        self.writes.append(values)
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=[self.row])
+
+
+_RAISED = {"item_id": "i-1", "review_status": "pending", "input_type": "deviation_flag",
+           "submitted_by": "3f2504e0-4f89-11d3-9a0c-0305e82c3301", "asset_id": "P-1", "session_context": {}}
+_ADMIN = {"user_id": "u-adm", "role": "admin"}
+
+
+def test_a_raised_deviation_flag_cannot_be_promoted_or_disputed_past_its_brief_freeze():
+    """Promote or Dispute closed a person's deviation flag but never unfroze the asset's briefs, and the
+    resolve route then refuses a non-pending flag, so the briefs stayed frozen for good."""
+    from api.models.document import PromoteQuarantineRequest
+    from api.routers import governance
+
+    sb = _OneRow(dict(_RAISED))
+    payload = PromoteQuarantineRequest(authority_level=4, relationship_type="DOCUMENTED_BY")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.promote_quarantine_item("i-1", payload, sb, None, _ADMIN))
+    assert exc.value.status_code == 409
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.dispute_quarantine_item("i-1", _ADMIN, sb, {"reason": "x"}))
+    assert exc.value.status_code == 409
+    assert sb.writes == []
+
+
+def test_a_pipeline_review_row_still_takes_the_generic_promote():
+    """The pipeline files its own checks as deviation flags; they froze nothing and promote as before."""
+    from api.models.document import PromoteQuarantineRequest
+    from api.routers import governance
+
+    row = {**_RAISED, "submitted_by": governance.tenant.PIPELINE_SUBMITTER, "asset_id": None}
+    payload = PromoteQuarantineRequest(authority_level=4, relationship_type="DOCUMENTED_BY")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.promote_quarantine_item("i-1", payload, _OneRow(row), None, _ADMIN))
+    assert exc.value.status_code == 400  # past the guard, stopped only by the missing asset
+
+
+def test_a_dispute_records_its_reason():
+    from api.routers import governance
+
+    sb = _OneRow({**_RAISED, "input_type": "field_observation"})
+    asyncio.run(governance.dispute_quarantine_item("i-1", {"user_id": "u-rel", "role": "reliability"}, sb, {"reason": "wrong pump"}))
+    audit = [w for w in sb.writes if w.get("action") == "quarantine_disputed"]
+    assert audit and audit[0]["details"]["reason"] == "wrong pump"
+
+
+def test_real_assets_hides_every_test_prefix_and_keeps_rows_with_no_asset():
+    from api.services.corpus import TEST_ASSET_PREFIXES, real_assets
+
+    seen = []
+    real_assets(SimpleNamespace(or_=lambda f: seen.append(f)), "asset_id")
+    assert seen[0].startswith("asset_id.is.null,and(")
+    for prefix in TEST_ASSET_PREFIXES:
+        assert f"asset_id.not.like.{prefix}*" in seen[0]
+
+
+def test_a_moc_traces_the_document_its_approval_retires():
+    """Approval closes source A's edge, so source A's blast radius is the one to show; a supersession
+    MoC has no conflict and retires its old document."""
+    from api.routers.governance import _moc_blast_document, _supersession
+
+    conflict = {"source_a": {"document_id": "DOC-A"}, "source_b": {"document_id": "DOC-B"}}
+    assert _moc_blast_document({}, conflict) == "DOC-A"
+    swap = {"conflicting_sources": [{"old": "DOC-OLD", "new": "DOC-NEW"}]}
+    assert _supersession(swap) == {"old": "DOC-OLD", "new": "DOC-NEW"}
+    assert _moc_blast_document(swap, None) == "DOC-OLD"
+    assert _moc_blast_document({"conflicting_sources": []}, None) is None

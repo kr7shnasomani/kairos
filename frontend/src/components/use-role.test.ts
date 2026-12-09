@@ -36,6 +36,55 @@ describe("demo role", () => {
   });
 });
 
+// Owner decision 2026-11-30: the auditor reads the source documents behind its findings
+// (`read_documents` in kairos.rego), but never ingests.
+describe("compliance auditor and documents", () => {
+  it.each(["/documents", "/documents/DOC-1", "/documents/compare", "/documents/DOC-1/topology"])("opens %s", (path) => {
+    expect(routeAllowed(path, "compliance")).toBe(true);
+  });
+
+  it("cannot open the ingest page, and the field worker still reaches no documents", () => {
+    expect(routeAllowed("/documents/ingest", "compliance")).toBe(false);
+    expect(routeAllowed("/documents", "field_worker")).toBe(false);
+    expect(routeAllowed("/documents/ingest", "engineer")).toBe(true);
+  });
+});
+
+// Owner call 2026-12-06: Projects reads only APIs the auditor may call, and a departing expert of
+// any role answers their own handover (the API lists only the programmes a caller may work on).
+describe("knowledge pages", () => {
+  it("opens Projects to the auditor and Expert Handovers to every role", () => {
+    expect(routeAllowed("/projects", "compliance")).toBe(true);
+    expect(routeAllowed("/projects", "field_worker")).toBe(false);
+    for (const role of ["field_worker", "compliance", "engineer"] as const) {
+      expect(routeAllowed("/offboarding/P-1", role)).toBe(true);
+    }
+  });
+});
+
+// Every /field page is a write form, and the auditor is refused `write_api` on all of them.
+describe("field pages", () => {
+  it.each(["/field/voice", "/field/deviation", "/field/elicitation/WO-1"])("are closed to the auditor: %s", (path) => {
+    expect(routeAllowed(path, "compliance")).toBe(false);
+    expect(routeAllowed(path, "field_worker")).toBe(true);
+    expect(routeAllowed(path, "engineer")).toBe(true);
+  });
+});
+
+// Owner call 2026-12-06: both pages read only `/assets` APIs, which OPA serves to every role, so the
+// UI no longer closes them; Overview itself stays a staff page.
+describe("graph and coverage", () => {
+  it.each(["field_worker", "compliance", "engineer"] as const)("open to %s", (role) => {
+    expect(routeAllowed("/graph", role)).toBe(true);
+    expect(routeAllowed("/overview/coverage", role)).toBe(true);
+  });
+
+  it("leaves the rest of Overview to staff", () => {
+    expect(routeAllowed("/overview", "field_worker")).toBe(false);
+    expect(routeAllowed("/overview/plant-state", "compliance")).toBe(false);
+  });
+});
+
 describe("useRole while loading", () => {
   it("is null until the profile answers, so no gated control flashes", async () => {
     let answer!: (u: User | null) => void;

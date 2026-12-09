@@ -55,6 +55,30 @@ async def _showcase_redate_loop() -> None:
         await asyncio.sleep(6 * 3600)
 
 
+_NEO4J_KEEP_WARM_SECONDS = 20
+
+
+async def _neo4j_keep_warm_loop() -> None:
+    """Read `RETURN 1` every 20 s so the Neo4j pool never goes cold between page loads.
+
+    Aura gives the routing table a 10 s TTL and the pool liveness-checks a connection idle past 30 s
+    (`liveness_check_timeout`, load-bearing). A request after a quiet minute paid both in series: DNS
+    and a new routing table, then a RESET per connection, 0.7 to 6 s measured before the query ran,
+    which put `/compliance/dashboard` past the client's 4 s budget. Kept warm, the same burst took
+    0.3 to 0.7 s. Read-only; a failed tick is retried at the next one.
+    """
+    from api.dependencies import get_neo4j_driver
+
+    while True:
+        await asyncio.sleep(_NEO4J_KEEP_WARM_SECONDS)
+        try:
+            driver = await get_neo4j_driver(settings)
+            async with driver.session(database=settings.NEO4J_DATABASE) as session:
+                await (await session.run("RETURN 1")).consume()
+        except Exception as exc:  # noqa: BLE001 - a failed tick must not take the API down
+            log.debug("neo4j.keep_warm_failed", error=repr(exc))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifecycle: startup and shutdown."""
@@ -77,9 +101,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         log.error("startup.elasticsearch_ensure_failed", error=repr(exc))
 
     redate_task = asyncio.create_task(_showcase_redate_loop()) if settings.SHOWCASE_AUTO_REDATE else None
+    keep_warm_task = asyncio.create_task(_neo4j_keep_warm_loop())
 
     yield
 
+    keep_warm_task.cancel()
     if redate_task is not None:
         redate_task.cancel()
 

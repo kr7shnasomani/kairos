@@ -1,6 +1,6 @@
 """
-SLA Service — Layer 7: Governance SLA tracking and lazy escalation.
-Called inline from governance endpoints; no scheduled worker required.
+SLA Service — Layer 7: Governance SLA tracking and escalation.
+Called every 15 minutes by the Celery beat task `workers.sla_escalation`, never from a GET.
 """
 
 from datetime import UTC, datetime
@@ -9,6 +9,7 @@ from typing import Any
 import structlog
 
 from api.services import tenant
+from api.services.corpus import TEST_QUARANTINE_CONTENT, real_assets
 
 log = structlog.get_logger(__name__)
 
@@ -27,11 +28,16 @@ class SLAService:
 
         # --- knowledge_conflicts overdue (use existing sla_deadline column) ---
         overdue_conflicts = await asyncio.to_thread(
-            lambda: supabase.table("knowledge_conflicts")
-            .select("conflict_id, track, asset_id, sla_deadline, status")
-            .lt("sla_deadline", now)
-            .is_("escalated_at", "null")
-            .neq("status", "resolved")
+            # Test assets and E2E items are hidden from every list; escalating them only wrote
+            # cloud rows and audit entries nobody can see.
+            lambda: real_assets(
+                supabase.table("knowledge_conflicts")
+                .select("conflict_id, track, asset_id, sla_deadline, status")
+                .lt("sla_deadline", now)
+                .is_("escalated_at", "null")
+                .neq("status", "resolved"),
+                "asset_id",
+            )
             .execute()
         )
         # One conditional batch update per table, and audit rows only for what that update changed.
@@ -51,6 +57,8 @@ class SLAService:
             .lt("sla_due_at", now)
             .is_("escalated_at", "null")
             .eq("review_status", "pending")
+            .not_.like("content", "PID_TOPOLOGY_MANIFEST:*")
+            .not_.like("content", TEST_QUARANTINE_CONTENT)
             .execute()
         )
         quarantine_rows = await _escalate(

@@ -11,6 +11,7 @@ describe("relativeTime", () => {
     expect(relativeTime("2026-07-14T11:59:40Z")).toBe("just now");
     expect(relativeTime("2026-07-14T09:00:00Z")).toBe("3h ago");
     expect(relativeTime("2026-07-11T12:00:00Z")).toBe("3d ago");
+    expect(relativeTime("2026-07-12T22:00:00Z")).toBe("1d ago"); // 1 d 14 h: whole days, as the SLA page counts
   });
 
   it("labels the future instead of calling it just now", () => {

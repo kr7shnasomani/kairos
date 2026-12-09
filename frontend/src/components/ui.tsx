@@ -9,6 +9,7 @@ import { MetricCardSkeleton, TableSkeleton } from "@/components/skeleton";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { Icon } from "@/components/icon";
+import { ViewFileLink } from "@/components/view-file-link";
 type Tone = "danger" | "caution" | "verified" | "info" | "validation" | "neutral";
 
 /**
@@ -37,43 +38,15 @@ export function Timestamp({
 
   return (
     <span title={value} className={cn("inline-flex flex-col leading-tight", className)}>
-      <span className="tabular text-body text-ink">{exact}</span>
+      {/* One line: in a narrow column "UTC" used to wrap alone onto its own line. */}
+      <span className="tabular whitespace-nowrap text-body text-ink">{exact}</span>
       {relative && <span className="text-caption text-muted">{fmtRelTime(value)}</span>}
     </span>
   );
 }
 
-/**
- * status string -> Tone. DESIGN.md 2.3, review items 13 and 26.
- *
- * Callers used to hand-pick a tone per call site, which is how `low` ended
- * up rendered in black — giving the least-severe level the most visual
- * weight. Severity now maps in one place.
- */
-export function statusTone(status: string | null | undefined): Tone {
-  if (!status) return "neutral";
-  return STATUS_TONE[status.toLowerCase()] ?? "neutral";
-}
+export { statusTone } from "@/lib/status-tone";
 
-const STATUS_TONE: Record<string, Tone> = {
-  // fault / refusal / missed deadline
-  open: "danger", overdue: "danger", critical: "danger", failed: "danger",
-  disputed: "danger", rejected: "danger", safety_critical: "danger", refused: "danger",
-  // awaiting action or review
-  pending: "caution", pending_approval: "caution", pending_moc: "caution",
-  quarantined: "caution", unverified: "caution", high: "caution", major: "caution",
-  draft: "caution",
-  // under monitoring / in flight
-  monitor: "info", in_progress: "info", scheduled: "info", normal: "info",
-  // under validation
-  validation: "validation", under_review: "validation", questions_ready: "validation",
-  // settled / healthy
-  verified: "verified", approved: "verified", promoted: "verified",
-  active: "verified", completed: "verified", resolved: "verified",
-  // least weight — never danger
-  low: "neutral", non_critical: "neutral", archived: "neutral",
-  superseded: "neutral", cancelled: "neutral", decommissioned: "neutral",
-};
 
 /**
  * DESIGN.md 5.2 — truncate only when necessary, always expose the full value.
@@ -138,19 +111,24 @@ export function KpiGroup({
 }
 
 const TONE_STYLE: Record<Tone, string> = {
-  danger: "text-danger bg-[color-mix(in_srgb,var(--danger)_14%,transparent)]",
+  danger: "text-danger-ink bg-[color-mix(in_srgb,var(--danger)_14%,transparent)]",
   caution: "text-caution-ink bg-[color-mix(in_srgb,var(--caution)_16%,transparent)]",
-  verified: "text-verified bg-[color-mix(in_srgb,var(--verified)_15%,transparent)]",
+  verified: "text-verified-ink bg-[color-mix(in_srgb,var(--verified)_15%,transparent)]",
   info: "text-info bg-[color-mix(in_srgb,var(--info)_14%,transparent)]",
   validation: "text-validation bg-[color-mix(in_srgb,var(--validation)_14%,transparent)]",
-  neutral: "text-muted bg-surface-2 border border-line",
+  // No border: with one it looked exactly like an AuthorityBadge tag beside it.
+  // A muted wash, not surface-2: on a surface-2 card (an acknowledged brief, a source card) the box vanished.
+  neutral: "text-muted bg-[color-mix(in_srgb,var(--muted)_12%,transparent)]",
 };
 
-/** Status pill — verification / severity. Dot encodes state in form, not just color. */
+/** Status pill. A category (criticality, priority, severity, verification) is a tinted box with
+ *  coloured text; its words carry the meaning, so it needs no dot. Pass `dot` only for live state
+ *  that can change while you look (service health, plant state, a breaker, an overdue item): a
+ *  dot on every label made the dots mean nothing. */
 export function StatusBadge({
   tone,
   children,
-  dot = true,
+  dot = false,
   pulse = false,
 }: {
   tone: Tone;
@@ -174,6 +152,11 @@ export function StatusBadge({
   );
 }
 
+/** Text with asset tags kept whole: "DEMO-PSV-1102" broke at its hyphen on a phone. */
+export function KeepTags({ text }: { text: string }) {
+  return <>{text.split(/(\b[A-Z][A-Z0-9]*-[A-Z0-9][\w-]*)/).map((part, i) => (i % 2 ? <span key={i} className="whitespace-nowrap">{part}</span> : part))}</>;
+}
+
 /** Neutral mono chip carrying the authority level of a source. */
 export function AuthorityBadge({ level }: { level: AuthorityLevel }) {
   // `title` is supplementary: the visible label already names the source class ("OEM"); the hover
@@ -181,7 +164,8 @@ export function AuthorityBadge({ level }: { level: AuthorityLevel }) {
   return (
     <span
       title={authorityDescription(level)}
-      className="tabular inline-flex h-[22px] items-center rounded-md border border-line bg-surface-2 px-2 text-label font-medium text-ink"
+      // Never squeezed: beside a long chip it used to wrap to "L5 / Field"; the chip truncates instead.
+      className="tabular inline-flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-md border border-line bg-surface-2 px-2 text-label font-medium text-ink"
     >
       {authorityLabel(level)}
     </span>
@@ -199,13 +183,15 @@ export function SourceChip({
   return (
     <span
       className={cn(
-        "tabular inline-flex h-[22px] items-center gap-1.5 rounded-md border px-2 text-label font-medium",
+        // max-w-full + truncate: a long unbroken id clipped its card on a phone instead of ending in "…".
+        "tabular inline-flex h-[22px] max-w-full items-center gap-1.5 rounded-md border px-2 text-label font-medium",
         quarantine
           ? "border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] text-caution"
-          : "border-[color-mix(in_srgb,var(--accent)_28%,var(--line))] text-accent",
+          // A step toward ink: plain --accent measured 4.45:1 for this 11 px id, just under AA.
+          : "border-[color-mix(in_srgb,var(--accent)_28%,var(--line))] text-[color-mix(in_srgb,var(--accent)_85%,var(--ink))]",
       )}
     >
-      {children}
+      <span className="min-w-0 truncate" title={typeof children === "string" ? children : undefined}>{children}</span>
     </span>
   );
 }
@@ -297,7 +283,7 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="grid size-7 place-items-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-ink"
+            className="grid size-11 place-items-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-ink sm:size-7"
           >
             <Icon name="x" size={15} />
           </button>
@@ -308,7 +294,7 @@ export function Modal({
   );
 }
 
-type ButtonVariant = "primary" | "ghost" | "danger";
+type ButtonVariant = "primary" | "ghost" | "danger" | "ghost-danger";
 
 /** One chrome for every button-shaped control, filled or not. `fill-sweep` (globals.css)
  *  paints the hover wipe; the label has to ride above it, hence `ButtonLabel`. */
@@ -318,8 +304,16 @@ const BUTTON_CHROME =
 const BUTTON_VARIANT: Record<ButtonVariant, string> = {
   primary: "bg-accent text-on-accent",
   danger: "bg-danger text-on-danger",
-  ghost: "border border-line text-ink",
+  // A white fill, not none: an unfilled ghost button took the page grey and read as a hole in it.
+  ghost: "border border-line bg-surface text-ink",
+  // An outlined destructive action beside a ghost one (Reject beside Confirm). A `text-danger`
+  // className lost to the ghost variant's `text-ink`: `cn` joins classes, it does not merge them.
+  "ghost-danger": "border border-line bg-surface text-danger",
 };
+
+/** The shared button chrome for an element that cannot be `Button` or `ButtonLink`, such as a
+ *  `data:` download anchor. Wrap its text in `relative z-10` so it rides above the hover sweep. */
+export const buttonClass = (variant: ButtonVariant = "ghost") => cn(BUTTON_CHROME, BUTTON_VARIANT[variant]);
 
 function ButtonLabel({ children }: { children: React.ReactNode }) {
   return <span className="relative z-10 inline-flex items-center gap-2">{children}</span>;
@@ -429,24 +423,29 @@ export function KpiCard({
   const numeric = typeof value === "number" ? value : null;
   const shown = useCountUp(numeric ?? 0);
   const display = numeric === null ? (value ?? "—") : Math.round(shown).toLocaleString();
+  const isWord = typeof value === "string" && /[a-z]/i.test(value) && !/\d/.test(value);
 
   if (loading) return <MetricCardSkeleton />;
 
   const inner = (
     <>
       <span className="flex items-start justify-between gap-3">
-        <span className="flex items-center gap-2 text-label font-semibold uppercase tracking-[0.08em] text-muted">
-          <span data-testid="kpi-accent" className={cn("size-1.5 shrink-0", markerStyle)} aria-hidden="true" />
+        {/* Marker on the first line, and the value pushed down: in a row where one label wraps and its
+            neighbour does not, the numerals used to sit 17 px apart. */}
+        <span className="flex items-start gap-2 text-label font-semibold uppercase tracking-[0.08em] text-muted">
+          <span data-testid="kpi-accent" className={cn("mt-[0.45em] size-1.5 shrink-0", markerStyle)} aria-hidden="true" />
           {label}
         </span>
         {icon && <span className={cn("shrink-0", valueColor)} aria-hidden="true">{icon}</span>}
       </span>
-      <span className={cn("display mt-1.5 text-hero", valueColor)}>{display}</span>
-      {sub && <span className="text-label text-muted">{sub}</span>}
+      {/* A word ("Advisory") takes the smaller display size: at hero size it ran out of a phone-width tile. */}
+      <span className={cn("display mt-auto pt-1.5", isWord ? "text-display" : "text-hero", valueColor)}>{display}</span>
+      {/* The sub line is always laid out, so a tile without one keeps its value on the row's baseline. */}
+      <span className="text-label text-muted" aria-hidden={sub ? undefined : true}>{sub ?? "\u00a0"}</span>
     </>
   );
   const base = "group relative flex min-h-[96px] w-full flex-col gap-0.5 overflow-hidden border border-line bg-surface px-5 py-4 text-left";
-  // lp-cell: the landing's accent top bar + wash, so tiles also work inside a .mesh.
+  // lp-cell: the landing's hover wash, so tiles also work inside a .mesh.
   const interactive = "lp-cell cursor-pointer";
 
   if (href) {
@@ -506,6 +505,8 @@ export function DataTable<T extends Record<string, unknown>>({
   onRowClick,
   loading = false,
   toolbar,
+  minWidth,
+  pagerLabel,
 }: {
   columns: TableColumn<T>[];
   rows: T[];
@@ -518,6 +519,10 @@ export function DataTable<T extends Record<string, unknown>>({
   loading?: boolean;
   /** Filter/search row rendered above the header inside the table chrome. */
   toolbar?: React.ReactNode;
+  /** Scroll width on a narrow screen, for tables whose fixed-width columns need more than 110 px each. */
+  minWidth?: number;
+  /** Names the pager's landmark when a page holds several paged tables ("Critical briefs pages"). */
+  pagerLabel?: string;
 }) {
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(null);
   const [page, setPage] = useState(0);
@@ -534,12 +539,27 @@ export function DataTable<T extends Record<string, unknown>>({
     });
   }, [rows, sort, columns]);
 
+  // The toolbar stays above a loading table and an empty result, and outside the horizontal
+  // scroller: a reload used to remove the filter the person was typing in (focus fell to <body>),
+  // and on a phone the tabs and search box scrolled off sideways with the columns.
+  const toolbarRow = toolbar && <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-2">{toolbar}</div>;
   if (loading) {
-    return <TableSkeleton rows={pageSize ? Math.min(pageSize, 10) : 8} cols={columns.length} />;
+    const skeleton = <TableSkeleton rows={pageSize ? Math.min(pageSize, 10) : 8} cols={columns.length} />;
+    return toolbar ? (
+      <div className="border border-line" aria-busy="true">
+        {toolbarRow}
+        <div className="[&>div]:rounded-none [&>div]:border-0">{skeleton}</div>
+      </div>
+    ) : skeleton;
   }
 
   if (rows.length === 0 && emptyState) {
-    return <>{emptyState}</>;
+    return toolbar ? (
+      <div className="border border-line">
+        {toolbarRow}
+        <div className="bg-surface px-4 py-6">{emptyState}</div>
+      </div>
+    ) : <>{emptyState}</>;
   }
 
   const pages = pageSize ? Math.ceil(sorted.length / pageSize) : 1;
@@ -556,9 +576,12 @@ export function DataTable<T extends Record<string, unknown>>({
   }
 
   return (
-    <div className="overflow-x-auto border border-line">
-      {toolbar && <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-2">{toolbar}</div>}
-      <table className="w-full table-fixed text-body">
+    <div className="border border-line">
+      {toolbarRow}
+      <div className="overflow-x-auto">
+      {/* A floor per column, so a wide table scrolls inside its wrapper on a phone instead of
+          crushing headers to three letters ("Fac", "Aut") with the last column clipped. */}
+      <table className="w-full table-fixed text-body" style={{ minWidth: minWidth ?? columns.length * 110 }}>
         <thead>
           <tr className="border-b border-line bg-surface-2">
             {columns.map((col) => (
@@ -575,7 +598,9 @@ export function DataTable<T extends Record<string, unknown>>({
                   <button
                     type="button"
                     onClick={() => toggleSort(col.key)}
-                    className={cn("inline-flex items-center gap-1 hover:text-ink", col.align === "right" && "flex-row-reverse")}
+                    // Preflight resets text-transform on buttons, so sortable headers rendered in mixed case
+                    // next to uppercase plain ones. 44 px tall on touch screens.
+                    className={cn("inline-flex min-h-11 items-center gap-1 whitespace-nowrap uppercase tracking-[inherit] hover:text-ink sm:min-h-6", col.align === "right" && "flex-row-reverse")}
                   >
                     {col.label}
                     {/* Review item 7: an up-caret on an unsorted column reads as
@@ -613,61 +638,147 @@ export function DataTable<T extends Record<string, unknown>>({
           ))}
         </tbody>
       </table>
+      </div>
       {pageSize && sorted.length > pageSize && (
-        <div className="flex items-center justify-between border-t border-line bg-surface-2 px-3 py-2">
-          <span className="tabular text-label text-muted">
-            Showing {safePage * pageSize + 1}–{Math.min((safePage + 1) * pageSize, sorted.length)} of {sorted.length}
-          </span>
-          <span className="flex gap-1">
-            <Button className="h-7 px-2.5 text-caption" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
-              Prev
-            </Button>
-            <Button className="h-7 px-2.5 text-caption" disabled={safePage >= pages - 1} onClick={() => setPage(safePage + 1)}>
-              Next
-            </Button>
-          </span>
-        </div>
+        <Pager
+          inside
+          label={pagerLabel}
+          start={safePage * pageSize + 1}
+          end={Math.min((safePage + 1) * pageSize, sorted.length)}
+          total={sorted.length}
+          prev={safePage === 0 ? null : () => setPage(safePage - 1)}
+          next={safePage >= pages - 1 ? null : () => setPage(safePage + 1)}
+        />
       )}
     </div>
   );
 }
 
+// ─── Pager ───────────────────────────────────────────────────────────────────
+
+/** A page step: an href when the page lives in a server-rendered URL, a handler on the client, or
+ *  null where there is no page that way (the button shows, disabled). */
+type PagerStep = string | (() => void) | null;
+
+const PAGER_BUTTON = "h-11 px-2.5 text-caption sm:h-7";
+
+function PagerButton({ step, children }: { step: PagerStep; children: string }) {
+  return typeof step === "string" ? (
+    <ButtonLink href={step} className={PAGER_BUTTON}>{children}</ButtonLink>
+  ) : (
+    <Button className={PAGER_BUTTON} disabled={!step} onClick={step ?? undefined}>{children}</Button>
+  );
+}
+
+/** The one footer for every paged list: the range shown, then Prev and Next. It sits under the
+ *  table and closes its border (`inside` when it is drawn within the table's own border). Three
+ *  pages had three designs, a text link pair among them. */
+export function Pager({
+  start,
+  end,
+  total,
+  prev,
+  next,
+  label = "Pages",
+  inside = false,
+}: {
+  start: number;
+  end: number;
+  total: number;
+  prev: PagerStep;
+  next: PagerStep;
+  label?: string;
+  inside?: boolean;
+}) {
+  return (
+    <nav
+      aria-label={label}
+      className={cn("flex items-center justify-between gap-3 border-line bg-surface-2 px-3 py-2", inside ? "border-t" : "border-x border-b")}
+    >
+      <span className="tabular text-label text-muted">
+        Showing {start.toLocaleString()}–{end.toLocaleString()} of {total.toLocaleString()}
+      </span>
+      <span className="flex gap-1">
+        <PagerButton step={prev}>Prev</PagerButton>
+        <PagerButton step={next}>Next</PagerButton>
+      </span>
+    </nav>
+  );
+}
+
 // ─── FilterTabs (Task 4) ─────────────────────────────────────────────────────
 
-/** Segmented control for list filtering. */
+/** Up to this many options show as a segmented row; past it they collapse into one dropdown
+ *  (the audit trail's eleven entity types wrapped into a two-row wall of buttons). */
+const FILTER_TABS_MAX = 5;
+
+/** Segmented control for list filtering; a dropdown when the options outgrow one short row. */
 export function FilterTabs({
   tabs,
   active,
   onChange,
+  label = "Filters",
 }: {
   tabs: Array<{ key: string; label: string; count?: number }>;
   active: string;
   onChange: (key: string) => void;
+  /** Names the group for a screen reader; two groups on one page need two names. */
+  label?: string;
 }) {
+  if (tabs.length > FILTER_TABS_MAX) {
+    return (
+      <select
+        aria-label={label}
+        value={active}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-11 max-w-full border border-line px-3 text-caption font-semibold text-ink outline-none focus-visible:border-accent sm:h-9"
+      >
+        {tabs.map((tab) => (
+          <option key={tab.key} value={tab.key}>
+            {tab.count !== undefined ? `${tab.label} (${tab.count})` : tab.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
   return (
     // Mobile: single-row horizontal scroll (wrapping breaks the segmented look);
     // sm+: wrap as before.
-    <div role="group" aria-label="Filters" className="flex w-fit max-w-full gap-px overflow-x-auto border border-line bg-line sm:flex-wrap">
-      {tabs.map((tab) => (
-        <button
-          key={tab.key}
-          aria-pressed={active === tab.key}
-          onClick={() => onChange(tab.key)}
-          className={cn(
-            "flex h-8 shrink-0 items-center gap-1.5 px-3 text-caption font-semibold transition-colors",
-            active === tab.key
-              ? "bg-surface text-ink shadow-[inset_0_2px_0_var(--accent)]"
-              : "bg-surface-2 text-muted hover:text-ink",
-          )}
-        >
-          {tab.label}
-          {tab.count !== undefined && (
-            <span className="tabular bg-canvas px-1.5 text-label text-muted">
-              {tab.count}
+    // Each tab draws its own border, overlapping its neighbours by a pixel: a `bg-line` container
+    // showing through a `gap-px` painted the empty end of a wrapped row as a grey slab.
+    <div role="group" aria-label={label} className="flex w-fit max-w-full overflow-x-auto pl-px pt-px sm:flex-wrap">
+      {tabs.map((tab) => {
+        const on = active === tab.key;
+        return (
+          <button
+            key={tab.key}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onChange(tab.key)}
+            className={cn(
+              // Inset focus ring: the scrolling wrapper clipped an outside outline to a thin line.
+              // 44 px on touch screens, 32 px from sm up.
+              "-ml-px -mt-px flex h-11 shrink-0 items-center gap-1.5 border px-3 text-caption font-semibold transition-colors focus-visible:outline-offset-[-2px] sm:h-8",
+              // The chosen filter is a filled box, the way a chosen class or session is elsewhere,
+              // not a hairline on its top edge. z-10 puts its accent border over the neighbours'.
+              // Hover sweeps the chosen fill in from the left (the button sweep, after the reference
+              // site's pixel fill), so the box previews the state a click gives it.
+              on
+                ? "relative z-10 border-accent bg-accent-soft text-accent-on-soft"
+                : "fill-sweep border-line bg-surface text-muted [--on-sweep:var(--accent-on-soft)] [--sweep:var(--accent-soft)]",
+            )}
+          >
+            <span className="relative z-10 inline-flex items-center gap-1.5">
+              {tab.label}
+              {tab.count !== undefined && (
+                <span className={cn("tabular px-1.5 text-label", on ? "bg-surface text-accent" : "bg-surface-2 text-muted")}>
+                  {tab.count}
+                </span>
+              )}
             </span>
-          )}
-        </button>
-      ))}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -707,12 +818,13 @@ export function Timeline({ events }: { events: TimelineEvent[] }) {
               <div className="flex flex-wrap items-baseline gap-2">
                 <span className="text-body font-semibold text-ink">{ev.label}</span>
                 <time className="tabular text-label text-muted">{ev.timestamp}</time>
+                {/* A small tag, so it reads (and wraps) as one unit, not as part of the timestamp. */}
                 {ev.meta && (
-                  <span className="text-label text-muted">{ev.meta}</span>
+                  <span className="whitespace-nowrap rounded border border-line px-1.5 text-label text-muted">{ev.meta}</span>
                 )}
               </div>
               {ev.description && (
-                <p className="mt-0.5 text-caption leading-snug text-muted">{ev.description}</p>
+                <p className="mt-0.5 break-words text-caption leading-snug text-muted [overflow-wrap:anywhere]">{ev.description}</p>
               )}
             </div>
           </li>
@@ -736,7 +848,7 @@ export function EvidenceLineage({ sources }: { sources?: BriefSource[] }) {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex w-full items-center justify-between px-3 py-2 font-semibold text-muted hover:text-ink"
+        className="flex min-h-11 w-full items-center justify-between px-3 py-2 font-semibold text-muted hover:text-ink"
       >
         <span>Evidence lineage, {total} item{total !== 1 ? "s" : ""}</span>
         <Icon name="caret-down" size={14} className={cn("transition-transform", open && "rotate-180")} />
@@ -750,21 +862,15 @@ export function EvidenceLineage({ sources }: { sources?: BriefSource[] }) {
               <ul className="space-y-2">
                 {sources.map((s, i) => (
                   <li key={`${s.document_id}-${i}`} className="flex flex-wrap items-center gap-1.5">
-                    <SourceChip quarantine={s.is_quarantine}>{s.title || s.document_id}</SourceChip>
-                    <AuthorityBadge level={s.authority_level} />
-                    {s.is_quarantine && (
-                      <StatusBadge tone="caution" dot={false}>Unverified</StatusBadge>
-                    )}
-                    {s.vault_url && (
-                      <a
-                        href={s.vault_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-label text-accent underline hover:no-underline"
-                      >
-                        Vault ↗
-                      </a>
-                    )}
+                    {/* Chip and its badges wrap as one unit: on a phone "Unverified" sat alone on a line. */}
+                    <span className="inline-flex max-w-full items-center gap-1.5">
+                      <SourceChip quarantine={s.is_quarantine}>{s.title || s.document_id}</SourceChip>
+                      <AuthorityBadge level={s.authority_level} />
+                      {s.is_quarantine && (
+                        <StatusBadge tone="caution">Unverified</StatusBadge>
+                      )}
+                    </span>
+                    {s.vault_url && <ViewFileLink documentId={s.document_id} />}
                   </li>
                 ))}
               </ul>
@@ -788,7 +894,7 @@ export function ConfidenceMeter({ value }: { value: number | null }) {
     return (
       <div className="flex items-center gap-2">
         <span className="text-label font-semibold text-muted">Confidence not reported</span>
-        <span className="text-label text-muted">— judge this answer on its sources</span>
+        <span className="text-label text-muted">Judge this answer on its sources.</span>
       </div>
     );
   }
@@ -801,11 +907,13 @@ export function ConfidenceMeter({ value }: { value: number | null }) {
     value >= 0.85 ? "verified" :
     value >= 0.7 ? "caution" :
     "danger";
+  // The model's own score, so it must not say "verified": in Kairos that word means a person signed it off.
+  const word = value >= 0.85 ? "high" : value >= 0.7 ? "medium" : "low";
 
   return (
     <div className="flex items-center gap-2">
       <div
-        className="relative h-1.5 flex-1 rounded-full bg-surface-2"
+        className="relative h-1.5 flex-1 bg-line"
         role="meter"
         aria-valuenow={pct}
         aria-valuemin={0}
@@ -815,7 +923,7 @@ export function ConfidenceMeter({ value }: { value: number | null }) {
         <div className={cn("h-full", tone)} style={{ width: `${pct}%` }} />
       </div>
       <span className="tabular text-label font-semibold text-muted">{pct}%</span>
-      <StatusBadge tone={label} dot={false}>{label}</StatusBadge>
+      <StatusBadge tone={label}>{word}</StatusBadge>
     </div>
   );
 }
@@ -840,19 +948,22 @@ export function RefusalCard({
       <div className="flex items-start gap-2.5">
         <Icon name="warning" className="mt-0.5 size-4 shrink-0 text-danger" />
         <div>
-          <p className="text-body font-semibold text-danger">Safety-critical query — sources returned directly</p>
+          <p className="text-body font-semibold text-danger">Safety-critical query: sources returned for you to check</p>
           {reason && <p className="mt-0.5 text-caption text-muted">{reason}</p>}
         </div>
       </div>
 
+      {/* Indented to the text column under the icon (16px icon + 10px gap). */}
       {sources && sources.length > 0 && (
-        <div>
+        <div className="pl-[26px]">
           <p className="mb-1.5 text-label font-bold uppercase tracking-[0.1em] text-muted">Relevant sources</p>
           <ul className="space-y-1.5">
             {sources.map((s, i) => (
               <li key={`${s.document_id}-${i}`} className="flex flex-wrap items-center gap-1.5">
-                <SourceChip quarantine={s.is_quarantine}>{s.title || s.document_id}</SourceChip>
-                <AuthorityBadge level={s.authority_level} />
+                <span className="inline-flex max-w-full items-center gap-1.5">
+                  <SourceChip quarantine={s.is_quarantine}>{s.title || s.document_id}</SourceChip>
+                  <AuthorityBadge level={s.authority_level} />
+                </span>
               </li>
             ))}
           </ul>
@@ -860,7 +971,7 @@ export function RefusalCard({
       )}
 
       {escalateTo && (
-        <p className="text-caption text-muted">
+        <p className="pl-[26px] text-caption text-muted">
           Escalate to: <span className="font-semibold text-ink">{escalateTo}</span>
         </p>
       )}
@@ -894,10 +1005,38 @@ export function PageHeader({
         <h1 className={cn("display text-balance text-ink", compact ? "text-title" : "text-display sm:text-hero")}>
           {title}
         </h1>
-        {lede && <p className={cn("max-w-5xl text-muted text-pretty", compact ? "mt-1.5 text-body" : "mt-3 text-subtitle")}>{lede}</p>}
+        {/* About 70 characters a line. Not 70ch: a `ch` is the width of "0", wider than DM Sans'
+            average letter, so 70ch measured about 100 characters. max-w-5xl ran nearly edge to edge. */}
+        {lede && <p className={cn("max-w-[34rem] text-muted text-pretty", compact ? "mt-1.5 text-body" : "mt-3 text-subtitle")}>{lede}</p>}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </header>
+  );
+}
+
+/** A record that does not exist, or that this account cannot see: one look and one sentence on every detail
+ *  page (`No event matches "X".`). `as="h1"` where the page has no header of its own, so it still has a heading. */
+export function NotFoundState({
+  what,
+  id,
+  back,
+  as: Tag = "h2",
+}: {
+  what: string;
+  id: string;
+  back: { label: string; href: string };
+  as?: "h1" | "h2";
+}) {
+  return (
+    <div className="flex flex-col items-center gap-4 border border-line bg-surface px-6 py-12 text-center">
+      <Tag className="max-w-md font-display text-title font-medium leading-snug text-pretty text-ink">
+        No {what} matches &ldquo;{id}&rdquo;.
+      </Tag>
+      <p className="-mt-2 max-w-md text-body text-muted">It may have been removed, or your account cannot see it.</p>
+      <ButtonLink href={back.href} variant="primary">
+        {back.label} <span aria-hidden="true">›</span>
+      </ButtonLink>
+    </div>
   );
 }
 
@@ -910,7 +1049,7 @@ export function EmptyState({
   action?: { label: string; onClick: () => void } | { label: string; href: string };
 }) {
   return (
-    <div className="flex flex-col items-center gap-4 border border-line bg-surface-2 px-6 py-12 text-center">
+    <div className="flex flex-col items-center gap-4 border border-line bg-surface px-6 py-12 text-center">
       <p className="max-w-md font-display text-title font-medium leading-snug text-pretty text-ink">{message}</p>
       {action && ("href" in action ? (
         <ButtonLink href={action.href} variant="primary">

@@ -9,7 +9,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from gotrue.errors import AuthApiError, AuthInvalidCredentialsError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from supabase import create_client
 
 from api.dependencies import CurrentUserDep, RedisDep, SettingsDep, SupabaseDep, _auth_cache_drop, bearer_scheme
@@ -22,8 +22,9 @@ router = APIRouter()
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    # Bounded: unbounded strings were forwarded to Supabase as they came.
+    email: str = Field(..., max_length=320)
+    password: str = Field(..., max_length=1024)
 
 
 class RefreshRequest(BaseModel):
@@ -47,7 +48,7 @@ def _wrong_credentials(exc: Exception) -> bool:
 @router.post("/login", response_model=TokenResponse, summary="Exchange credentials for JWT")
 async def login(payload: LoginRequest, request: Request, settings: SettingsDep, redis: RedisDep) -> TokenResponse:
     ip = client_ip(request)
-    if await login_throttle.blocked(redis, ip, payload.email):
+    if await login_throttle.reserve(redis, ip, payload.email):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed sign-in attempts. Try again in 15 minutes.",
@@ -67,11 +68,15 @@ async def login(payload: LoginRequest, request: Request, settings: SettingsDep, 
         log.info("auth.login_failed", error=str(e))
         # Only a rejected password counts toward the throttle. An outage, a timeout or Supabase's own
         # 429 is not the user's guess, and counting it locked people out after the service recovered.
-        if _wrong_credentials(e):
-            await login_throttle.record_failure(redis, ip, payload.email)
+        # It is also not "invalid credentials": saying so made people retype a correct password.
+        if not _wrong_credentials(e):
+            await login_throttle.release(redis, ip, payload.email)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Sign-in is unavailable right now. Try again shortly.",
+            )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
     if not result.session:
-        await login_throttle.record_failure(redis, ip, payload.email)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
     await login_throttle.clear_account(redis, ip, payload.email)
     return TokenResponse(

@@ -17,6 +17,8 @@ export interface CopilotSource {
   /** Opens the actual file in a new tab. Absent for a locally-answered meta question or if
    *  the vault record has no stored URL. */
   vault_url?: string;
+  /** Whether the answer cited this source. Undefined when the model reported no citation list. */
+  cited?: boolean;
 }
 
 /** An engineering conflict on a cited asset that is awaiting MoC sign-off. */
@@ -46,6 +48,14 @@ export interface CopilotAnswer {
   pending_moc?: PendingMoc[];
   /** True while sources have been retrieved but synthesis is still running. */
   is_synthesizing?: boolean;
+  /** Why no answer was written (provider quota, no evidence, no model configured). Server text. */
+  message?: string | null;
+  /** Every provider answered 429: a retry later can succeed, so the card offers one. */
+  rate_limited?: boolean;
+  /** The model's own caveat about this answer, shown under it. */
+  uncertainty?: string | null;
+  /** While writing: why no text is shown yet (the server withholds safety-critical answers). */
+  status_reason?: string | null;
 }
 
 // Each one is checked against the live data: a cited history, a value under MoC, a value
@@ -74,19 +84,20 @@ export const META_MODEL = "kairos-meta";
 
 const META_REPLIES: ReadonlyArray<{ test: RegExp; answer: string }> = [
   {
-    test: /^\s*(hi|hey|hello|yo|good\s*(morning|afternoon|evening))\b/i,
+    // Whole query only: "Hey, what is the MAWP of V-247?" is a plant question and must reach retrieval.
+    test: /^\s*(hi|hey|hello|yo|good\s*(morning|afternoon|evening))(\s+(there|team|all|kairos))?[\s!.,?]*$/i,
     answer:
       "Hello. Ask me about an asset, a document, a procedure or a compliance clause and I'll answer " +
       "from governed sources with citations.\n\nTry: \"What's the failure history of P-1101A?\"",
   },
   {
-    test: /\b(what can you do|what do you do|who are you|what are you|how do you work|what is kairos|help me|^\s*help\s*$|capabilities)\b/i,
+    test: /^\s*(what can you do|what do you do|who are you|what are you|how do you work|what is kairos|help( me)?|what are your capabilities)[\s!.?]*$/i,
     answer:
       "I answer questions about this plant's equipment from governed, cited sources.\n\n" +
       "**What I can do**\n" +
-      "• Current facts about an asset — part numbers, ratings, OEM, equipment class\n" +
-      "• History and supersession — what was true on a past date, and which document replaced which\n" +
-      "• Traceability — which document and authority level a fact came from\n" +
+      "• Current facts about an asset: part numbers, ratings, OEM, equipment class\n" +
+      "• History and supersession: what was true on a past date, and which document replaced which\n" +
+      "• Traceability: which document and authority level a fact came from\n" +
       "• Compliance gaps and the evidence behind them\n" +
       "• Failure history, root-cause packs and blast radius\n\n" +
       "**How I answer**\n" +
@@ -94,7 +105,7 @@ const META_REPLIES: ReadonlyArray<{ test: RegExp; answer: string }> = [
       "rather than smoothing over it.\n\n" +
       "**What I refuse**\n" +
       "Safety-critical parameters — pressure limits, isolation boundaries, torque specs, relief " +
-      "settings — when the evidence isn't authoritative enough. You get the source documents and an " +
+      "settings, when the evidence isn't authoritative enough. You get the source documents and an " +
       "escalation path instead of a confident guess.",
   },
 ];

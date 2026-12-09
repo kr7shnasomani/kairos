@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
-from api.dependencies import resolve_token
+from api.dependencies import AuthUnavailable, resolve_token
 
 log = structlog.get_logger(__name__)
 
@@ -38,8 +38,11 @@ _ACTION_MAP = (
     ("/search/synthesize", "synthesize"),
     ("/search/rca-pack", "rca_pack"),
     ("/search/feedback", "answer_feedback"),
+    # Exporting the audit log reads it (and appends one row saying so): the same grant as reading,
+    # so the compliance auditor, who has no `write_api`, can take its evidence away.
+    ("/audit-log/export", "read_audit"),
     # The operational-event feed. Listed by route, not by the `/events` prefix, so field-worker
-    # flows (deviation-flag, ack) and the engineer-only plant-state stay on the `write_api` catch-all.
+    # flows (deviation-flag, ack) and the admin-only plant-state stay on the `write_api` catch-all.
     ("/events/work-order", "ingest_event"),
     ("/events/ptw", "ingest_event"),
     ("/events/shift-handover", "ingest_event"),
@@ -132,6 +135,13 @@ class OPAMiddleware(BaseHTTPMiddleware):
         self.debug = debug
 
     async def dispatch(self, request: Request, call_next):
+        try:
+            return await self._dispatch(request, call_next)
+        except AuthUnavailable as exc:
+            # Middleware runs outside FastAPI's exception handlers: answer the 503 here, not a 500.
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+
+    async def _dispatch(self, request: Request, call_next):
         # `scope["path"]`, never `request.url.path`: url is rebuilt from the Host header, so
         # `Host: x/health` turns `/events/work-order` into `/health/events/work-order`, which the
         # skip list then treats as exempt and OPA is never asked. The scope path is what routes.

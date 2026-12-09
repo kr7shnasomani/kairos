@@ -29,7 +29,7 @@ async def test_sla_report_shape(admin_client):
     assert isinstance(body["overdue_conflicts"], list)
     assert isinstance(body["overdue_quarantine_items"], list)  # not "overdue_quarantine"
     assert "overdue_conflicts_total" in body
-    assert "escalated_this_run" in body and "checked_at" in body
+    assert "escalated" in body and "checked_at" in body
 
 
 async def test_circuit_breaker_shape(admin_client):

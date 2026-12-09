@@ -8,7 +8,8 @@ vi.mock("@/lib/api", async (importActual) => ({
   refreshedJustNow: () => flags.refreshed,
 }));
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
+const replace = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
 
 const reload = vi.fn();
 const jwt = (exp: number) => `h.${btoa(JSON.stringify({ exp }))}.s`;
@@ -39,7 +40,7 @@ describe("app error boundary", () => {
     render(<ErrorBoundary error={new Error("redacted")} reset={vi.fn()} />);
 
     await waitFor(() => expect(reload).toHaveBeenCalled());
-    expect(screen.queryByText("Something went wrong")).not.toBeInTheDocument();
+    expect(screen.queryByText("Something Went Wrong")).not.toBeInTheDocument();
   });
 
   it("reloads once when the shell already refreshed the session during this page load", () => {
@@ -60,17 +61,17 @@ describe("app error boundary", () => {
 
     render(<ErrorBoundary error={new Error("boom")} reset={vi.fn()} />);
 
-    expect(await screen.findByText("Something went wrong")).toBeInTheDocument();
+    expect(await screen.findByText("Something Went Wrong")).toBeInTheDocument();
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it("Try again refetches the route (retry), not just a re-render of the failed payload (reset)", async () => {
+  it("Retry refetches the route (retry), not just a re-render of the failed payload (reset)", async () => {
     localStorage.setItem("kairos-token", jwt(4e9));
     const reset = vi.fn();
     const retry = vi.fn();
 
     render(<ErrorBoundary error={new Error("boom")} reset={reset} retry={retry} />);
-    (await screen.findByRole("button", { name: "Try again" })).click();
+    (await screen.findByRole("button", { name: "Retry" })).click();
 
     expect(retry).toHaveBeenCalledOnce();
     expect(reset).not.toHaveBeenCalled();
@@ -81,7 +82,21 @@ describe("app error boundary", () => {
 
     render(<ErrorBoundary error={new Error("boom")} reset={vi.fn()} />);
 
-    expect(await screen.findByText("Something went wrong")).toBeInTheDocument();
+    expect(await screen.findByText("Something Went Wrong")).toBeInTheDocument();
     expect(reload).not.toHaveBeenCalled();
+    // Focus lands on the message, not on the page behind it.
+    expect(screen.getByRole("heading", { name: "Something Went Wrong" })).toHaveFocus();
+  });
+
+  it("sends an expired session that cannot refresh to sign in, and back to this page after", async () => {
+    localStorage.setItem("kairos-token", jwt(1));
+    localStorage.setItem("kairos-refresh", "refresh-token");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 401 })));
+    Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, reload, pathname: "/assets/P-101", search: "" } });
+
+    render(<ErrorBoundary error={new Error("redacted")} reset={vi.fn()} />);
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/login?next=%2Fassets%2FP-101&expired=1"));
+    expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
   });
 });

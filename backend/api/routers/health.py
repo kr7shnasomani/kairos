@@ -17,7 +17,8 @@ from api.dependencies import (
     QdrantDep,
     RedisDep,
     SettingsDep,
-    TemporalDep,
+    SupabaseDep,
+    get_temporal_client,
     require_role,
 )
 from api.services.http import shared_client
@@ -49,13 +50,14 @@ async def detailed_health_check(
     qdrant: QdrantDep,
     es: ElasticsearchDep,
     redis: RedisDep,
-    temporal: TemporalDep,
     settings: SettingsDep,
+    supabase: SupabaseDep,
     _user: CurrentUserDep,
 ) -> dict:
     """
     Returns 200 when all downstream dependencies are reachable.
-    Pings Neo4j, Qdrant, ES, Redis, and Temporal.
+    Pings Neo4j, Qdrant, ES, Redis, Temporal, Supabase and OPA. Supabase holds every governance and
+    event number on the overview, and OPA decides every request, so "healthy" without them was not.
 
     Any signed-in user: it makes five store round-trips per call, so it is not a public endpoint
     (`/health/` stays open as the cheap liveness probe). `/health` is outside the OPA map, so the
@@ -67,6 +69,8 @@ async def detailed_health_check(
         "elasticsearch": "pending",
         "redis": "pending",
         "temporal": "pending",
+        "supabase": "pending",
+        "opa": "pending",
     }
 
     async def check_neo4j():
@@ -102,12 +106,34 @@ async def detailed_health_check(
             checks["redis"] = "error"
 
     async def check_temporal():
+        # Connected here, not as a dependency: a dependency that cannot connect fails the whole
+        # request with a 500 before any check runs, so a Temporal outage hid every other status.
         try:
-            await temporal.service_client.check_health()
+            temporal = await asyncio.wait_for(get_temporal_client(settings), timeout=5)
+            await asyncio.wait_for(temporal.service_client.check_health(), timeout=5)
             checks["temporal"] = "ok"
         except Exception as e:
             log.warning("health.check_failed", component="temporal", error=str(e))
             checks["temporal"] = "error"
+
+    async def check_supabase():
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(lambda: supabase.table("documents").select("document_id").limit(1).execute()),
+                timeout=5,
+            )
+            checks["supabase"] = "ok"
+        except Exception as e:
+            log.warning("health.check_failed", component="supabase", error=str(e))
+            checks["supabase"] = "error"
+
+    async def check_opa():
+        try:
+            r = await shared_client().get(f"{settings.OPA_URL}/health", timeout=5)
+            checks["opa"] = "ok" if r.status_code == 200 else "error"
+        except Exception as e:
+            log.warning("health.check_failed", component="opa", error=str(e))
+            checks["opa"] = "error"
 
     await asyncio.gather(
         check_neo4j(),
@@ -115,6 +141,8 @@ async def detailed_health_check(
         check_es(),
         check_redis(),
         check_temporal(),
+        check_supabase(),
+        check_opa(),
     )
 
     overall_status = "ready"

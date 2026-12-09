@@ -5,6 +5,8 @@ Publishes to Redis Streams for async brief generation.
 """
 
 import asyncio
+import re
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -39,11 +41,12 @@ from api.models.event import (
     TagOutEvent,
     WorkOrderEvent,
 )
-from api.routers.briefs import _brief_recipients, _sign_acknowledgment
+from api.routers.briefs import _brief_recipients, _may_read, _sign_acknowledgment
 from api.services import tenant
-from api.services.brief_engine import BriefEngine
+from api.services.brief_engine import BriefEngine, raised_deviation_open
 from api.services.event_bus import EventBusService
-from api.services.identity import display_name
+from api.services.identity import display_name, display_names
+from api.supabase_http import is_range_past_end
 from api.utils.failure_families import failure_family
 from workers.attribution import evaluate_outcome
 from workers.brief_assembly import assemble_brief
@@ -661,15 +664,17 @@ async def resolve_deviation_flag(
         }).eq("item_id", item_id).execute()
     )
 
-    # Unfreeze briefs for this asset
-    unfreeze_result = await asyncio.to_thread(
-        lambda: supabase.table("briefs")
-        .update({"delivery_frozen": False})
-        .eq("asset_id", asset_id)
-        .eq("delivery_frozen", True)
-        .execute()
-    )
-    unfrozen_count = len(unfreeze_result.data or [])
+    # Release the asset's briefs, unless another person's flag on it is still open: that flag holds them.
+    unfrozen_count = 0
+    if asset_id and not await asyncio.to_thread(raised_deviation_open, supabase, asset_id):
+        unfreeze_result = await asyncio.to_thread(
+            lambda: supabase.table("briefs")
+            .update({"delivery_frozen": False})
+            .eq("asset_id", asset_id)
+            .eq("delivery_frozen", True)
+            .execute()
+        )
+        unfrozen_count = len(unfreeze_result.data or [])
 
     # Create MoC item if topology change confirmed
     moc_id = None
@@ -717,7 +722,10 @@ async def resolve_deviation_flag(
 async def set_plant_state(
     payload: PlantStateEvent,
     supabase: SupabaseDep,
-    current_user: dict = Depends(require_role("engineer", "admin")),
+    # Admin only for real accounts (owner decision 2026-11-30): the state pauses briefs site-wide.
+    # `demo` is named so the public demo keeps the showcase-only control its UI shows (the handler
+    # fences a demo write to a showcase site). Mirrors ADMIN_VIEW_ROLES in use-role.ts.
+    current_user: dict = Depends(require_role("admin", "demo")),
 ) -> dict:
     """
     Sets or updates the plant operating state for a site.
@@ -755,6 +763,7 @@ async def set_plant_state(
     return {
         "status": "set",
         "site_id": payload.site_id,
+        "site_name": tenant.SITE_NAMES.get(payload.site_id),
         "state": payload.state,
         "set_by": await display_name(supabase, set_by) or set_by,
         "set_at": now_iso,
@@ -1018,9 +1027,10 @@ async def get_plant_state_endpoint(
     )
     row = (latest.data or [None])[0]
     if not row or row.get("state") != state:
-        return {"site_id": site_id, "state": state, "set_by": None, "set_at": None, "expires_at": None}
+        return {"site_id": site_id, "site_name": tenant.SITE_NAMES.get(site_id), "state": state, "set_by": None, "set_at": None, "expires_at": None}
     return {
         "site_id": site_id,
+        "site_name": tenant.SITE_NAMES.get(site_id),
         "state": state,
         "set_by": await display_name(supabase, row.get("set_by")) or row.get("set_by"),
         "set_at": row.get("set_at"),
@@ -1028,39 +1038,193 @@ async def get_plant_state_endpoint(
     }
 
 
+# Only work orders carry `priority` in their payload; every other type's priority follows from what it
+# is. One derivation for the list, the summary and the detail page, so they cannot disagree.
+EVENT_PRIORITIES = ("critical", "high", "normal", "low")
+_SEVERITY_PRIORITY = {"critical": "critical", "high": "high", "medium": "normal", "low": "low"}
+
+
+def event_priority(event_type: str | None, payload: dict | None) -> str:
+    p = payload or {}
+    if p.get("priority") in EVENT_PRIORITIES:
+        return p["priority"]
+    if event_type == "ptw_generated":
+        return "critical"  # published to the brief stream at critical priority (`ingest_ptw`)
+    if p.get("severity") in _SEVERITY_PRIORITY:
+        return _SEVERITY_PRIORITY[p["severity"]]
+    if p.get("result") == "failed":
+        return "high"  # a failed inspection triggers a brief (`ingest_inspection_complete`)
+    return "normal"
+
+
+def _matches_text(event: dict, q: str | None) -> bool:
+    """Free-text match on what a row shows: id, asset, type, and the payload's text (its description)."""
+    if not q:
+        return True
+    payload = event.get("payload") or {}
+    hay = " ".join([
+        event.get("event_id") or "", event.get("asset_id") or "", (event.get("event_type") or "").replace("_", " "),
+        *(v for v in payload.values() if isinstance(v, str)),
+    ]).lower()
+    return q.lower() in hay
+
+
+def _events_query(supabase, current_user: dict, columns: str, event_type: str | None, since: str | None, *, count: bool = False):
+    """The feed's one scoped read: the caller's site (and the showcase sites when visible), newest first."""
+    query = (
+        supabase.table("operational_events")
+        .select(columns, count="exact" if count else None)
+        .order("occurred_at", desc=True)
+        .order("event_id")  # a tie-break, so a page boundary never repeats or skips a row
+    )
+    if event_type:
+        query = query.eq("event_type", event_type)
+    if since:
+        query = query.gte("occurred_at", since)
+    query = tenant.pin_site(query, current_user, site_scope(current_user, None))
+    return tenant.scope_site(query, current_user)
+
+
+def _scan_events(supabase, current_user: dict, event_type: str | None = None, since: str | None = None) -> list[dict]:
+    """Every visible event, for filters a column cannot answer (derived priority, payload text).
+
+    shortcut: filters and counts in Python over every visible row (hundreds today); store priority in
+    a column and page in SQL once the table reaches tens of thousands of events.
+    """
+    rows: list[dict] = []
+    while True:
+        batch = (
+            _events_query(supabase, current_user, _FEED_COLUMNS, event_type, since)
+            .range(len(rows), len(rows) + 999)
+            .execute()
+            .data or []
+        )
+        rows += batch
+        if not batch or len(batch) < 1000:
+            return rows
+
+
+_FEED_COLUMNS = "event_id,event_type,event_subtype,asset_id,site_id,occurred_at,payload"
+
+
+def _parse_since(occurred_after: str | None) -> str | None:
+    if not occurred_after:
+        return None
+    # Parsed, not passed through: the value lands in a PostgREST filter.
+    try:
+        return datetime.fromisoformat(occurred_after.replace("Z", "+00:00")).isoformat()
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="occurred_after must be an ISO 8601 time"
+        ) from None
+
+
+async def _acknowledged_ids(supabase, user_id: str | None, event_ids: list[str]) -> set[str]:
+    """The events among `event_ids` the caller has acknowledged (`acknowledge_event` writes one audit row each)."""
+    if not user_id or not event_ids:
+        return set()
+    rows = await asyncio.to_thread(
+        lambda: supabase.table("audit_log")
+        .select("entity_id")
+        .eq("action", "brief_acknowledged")
+        .eq("entity_type", "event")
+        .eq("performed_by", user_id)
+        .in_("entity_id", event_ids)
+        .execute()
+    )
+    return {r["entity_id"] for r in (rows.data or [])}
+
+
 @router.get("/", summary="List operational events")
 async def list_events(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
     event_type: str | None = Query(None),
+    priority: str | None = Query(None, pattern="^(critical|high|normal|low)$"),
+    q: str | None = Query(None, max_length=100, description="Matches id, asset, type and the event's text"),
+    occurred_after: str | None = Query(None, max_length=40, description="ISO 8601; only events at or after it"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> dict:
     """Returns the paginated event feed used by the operational-events workspace."""
-    site = site_scope(current_user, None)  # None for admin (all sites); everyone else sees their own
-
-    def fetch_events():
-        query = (
-            supabase.table("operational_events")
-            .select("event_id,event_type,event_subtype,asset_id,site_id,occurred_at,payload", count="exact")
-            .order("occurred_at", desc=True)
-        )
-        if event_type:
-            query = query.eq("event_type", event_type)
-        query = tenant.pin_site(query, current_user, site)
-        query = tenant.scope_site(query, current_user)
-        return query.range(offset, offset + limit - 1).execute()
-
-    result = await asyncio.to_thread(fetch_events)
+    since = _parse_since(occurred_after)
+    q = (q or "").strip() or None
+    if priority or q:
+        # Priority is derived and the text lives in the payload, so these filters need every row.
+        scanned = await asyncio.to_thread(_scan_events, supabase, current_user, event_type, since)
+        matched = [e for e in scanned if _matches_text(e, q) and (
+            not priority or event_priority(e.get("event_type"), e.get("payload")) == priority)]
+        total, page = len(matched), matched[offset:offset + limit]
+    else:
+        try:
+            result = await asyncio.to_thread(
+                lambda: _events_query(supabase, current_user, _FEED_COLUMNS, event_type, since, count=True)
+                .range(offset, offset + limit - 1)
+                .execute()
+            )
+            total, page = result.count or 0, result.data or []
+        except APIError as exc:
+            if offset == 0 or not is_range_past_end(exc):
+                raise
+            # A range past the last row is PostgREST's PGRST103 (416): an empty page with the real
+            # total, as the audit log does, not a 500.
+            head = await asyncio.to_thread(
+                lambda: _events_query(supabase, current_user, "event_id", event_type, since, count=True).range(0, 0).execute()
+            )
+            total, page = head.count or 0, []
+    acked = await _acknowledged_ids(supabase, current_user.get("user_id"), [e["event_id"] for e in page if e.get("event_id")])
     items = [
-        {
-            **event,
-            "priority": (event.get("payload") or {}).get("priority", "normal"),
-            "acknowledged": False,
-        }
-        for event in (result.data or [])
+        {**e, "priority": event_priority(e.get("event_type"), e.get("payload")), "acknowledged": e.get("event_id") in acked}
+        for e in page
     ]
-    return {"items": items, "total": result.count or 0, "limit": limit, "offset": offset}
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+SUMMARY_DAYS = 14
+
+
+@router.get("/summary", summary="Event counts by priority, type and day")
+async def event_summary(
+    current_user: CurrentUserDep,
+    supabase: SupabaseDep,
+    event_type: str | None = Query(None),
+    priority: str | None = Query(None, pattern="^(critical|high|normal|low)$"),
+    q: str | None = Query(None, max_length=100),
+    tz_offset: int = Query(0, ge=-840, le=840, description="The viewer's UTC offset in minutes east (IST is 330), so days are theirs"),
+) -> dict:
+    """Facet counts for the feed's filter tabs and its daily-volume chart, over every visible event.
+
+    Each facet counts under the OTHER active filters (the priority counts follow the type and search,
+    the type counts follow the priority and search), so a tab's number is what clicking it shows. The
+    chart follows all three. Days are the viewer's calendar days (`tz_offset`, UTC without it) and end
+    today, so a quiet week shows as quiet and the Overview and Events charts count a day alike."""
+    q = (q or "").strip() or None
+    rows = await asyncio.to_thread(_scan_events, supabase, current_user)
+    for e in rows:
+        e["priority"] = event_priority(e.get("event_type"), e.get("payload"))
+    texty = [e for e in rows if _matches_text(e, q)]
+    by_priority = Counter(e["priority"] for e in texty if not event_type or e["event_type"] == event_type)
+    by_type = Counter(e["event_type"] for e in texty if not priority or e["priority"] == priority)
+
+    shift = timedelta(minutes=tz_offset)
+    today = (datetime.now(UTC) + shift).date()
+    days = [(today - timedelta(days=SUMMARY_DAYS - 1 - i)).isoformat() for i in range(SUMMARY_DAYS)]
+    daily: dict[str, Counter] = {d: Counter() for d in days}
+    for e in texty:
+        if (event_type and e["event_type"] != event_type) or (priority and e["priority"] != priority):
+            continue
+        day = (datetime.fromisoformat(e["occurred_at"].replace("Z", "+00:00")).astimezone(UTC) + shift).date().isoformat()
+        if day in daily:
+            daily[day][e["priority"]] += 1
+    return {
+        "total": len(rows),
+        "by_priority": dict(by_priority),
+        "by_type": dict(by_type),
+        "daily": [{"day": d, **daily[d]} for d in days],
+    }
+
+
+_PERSON_KEY = re.compile(r"_(id|by)$")
 
 
 @router.get("/{event_id}", summary="Get event with correlated event IDs")
@@ -1069,10 +1233,11 @@ async def get_event(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
-    """Returns an operational event with its correlated_event_ids for the frontend audit trail."""
+    """Returns an operational event with its correlated events, priority, the caller's acknowledgement,
+    the brief it triggered (when the caller may open it) and the people its payload names."""
     result = await asyncio.to_thread(
         lambda: supabase.table("operational_events")
-        .select("event_id, event_type, asset_id, site_id, occurred_at, payload, compound_event_id, redis_stream_id, received_at")
+        .select("event_id, event_type, event_subtype, asset_id, site_id, occurred_at, payload, compound_event_id, redis_stream_id, received_at")
         .eq("event_id", event_id)
         .execute()
     )
@@ -1081,18 +1246,75 @@ async def get_event(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Event '{event_id}' not found")
 
     event = result.data[0]
-    correlated_event_ids: list = []
-    if event.get("compound_event_id"):
+    payload = event.get("payload") or {}
+    user_id = current_user.get("user_id")
+
+    async def correlated() -> list[dict]:
+        if not event.get("compound_event_id"):
+            return []
         corr = await asyncio.to_thread(
             lambda: supabase.table("operational_events")
-            .select("event_id")
+            .select("event_id, event_type, occurred_at")
             .eq("compound_event_id", event["compound_event_id"])
             .neq("event_id", event_id)
+            .order("occurred_at")
             .execute()
         )
-        correlated_event_ids = [r["event_id"] for r in (corr.data or [])]
+        return corr.data or []
 
-    return {**event, "correlated_event_ids": correlated_event_ids}
+    async def briefs() -> list[dict]:
+        rows = await asyncio.to_thread(
+            lambda: supabase.table("briefs")
+            .select("brief_id, recipient_user_id, requires_countersignature, created_at")
+            .eq("trigger_event_id", event_id)
+            .order("created_at")
+            .execute()
+        )
+        return rows.data or []
+
+    async def ack() -> dict | None:
+        if not user_id:
+            return None
+        rows = await asyncio.to_thread(
+            lambda: supabase.table("audit_log")
+            .select("timestamp")
+            .eq("action", "brief_acknowledged")
+            .eq("entity_type", "event")
+            .eq("entity_id", event_id)
+            .eq("performed_by", user_id)
+            .limit(1)
+            .execute()
+        )
+        return (rows.data or [None])[0]
+
+    people_ids = [v for k, v in payload.items() if isinstance(v, str) and _PERSON_KEY.search(k)]
+    corr, triggered, my_ack, people = await asyncio.gather(
+        correlated(), briefs(), ack(), display_names(supabase, [*people_ids, user_id]),
+    )
+
+    recipients = _brief_recipients(current_user)
+    # The caller's own brief first; otherwise one they may open (a PTW brief is open to staff).
+    readable = [b for b in triggered if _may_read(b, current_user)]
+    mine = next((b for b in readable if b.get("recipient_user_id") in recipients), None)
+    brief = mine or (readable[0] if readable else None)
+    # Mirrors `acknowledge_event`: staff or a recipient, and the demo account only on the showcase plant.
+    can_ack = my_ack is None and (tenant.has_role(current_user, *_INGEST_ROLES) or mine is not None)
+    if can_ack and tenant.is_demo_user(current_user):
+        can_ack = await tenant.is_showcase_row(supabase, "operational_events", event_id) is not False
+
+    return {
+        **event,
+        "priority": event_priority(event.get("event_type"), payload),
+        "site_name": tenant.SITE_NAMES.get(event.get("site_id") or ""),
+        "correlated_event_ids": [c["event_id"] for c in corr],
+        "correlated_events": corr,
+        "brief_id": brief["brief_id"] if brief else None,
+        "acknowledged": my_ack is not None,
+        "acknowledged_at": my_ack["timestamp"] if my_ack else None,
+        "acknowledged_by": (people.get(user_id) or user_id) if my_ack else None,
+        "can_ack": can_ack,
+        "people": {uid: people[uid] for uid in people_ids if uid in people},
+    }
 
 
 @router.post("/{event_id}/ack", summary="Acknowledge receipt of a brief")

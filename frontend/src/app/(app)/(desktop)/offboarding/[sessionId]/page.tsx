@@ -6,18 +6,24 @@ import Link from "next/link";
 import {
   getOffboarding,
   getOffboardingQuestions,
+  isNotFound,
   submitOffboardingResponses,
 } from "@/lib/api";
-import type {
-  OffboardingProgramme,
-  OffboardingSessionItem,
-} from "@/lib/types";
-import { cn } from "@/lib/utils";
-import { Button, StatusBadge } from "@/components/ui";
-import { VoiceRecorder } from "@/components/voice-recorder";
+import type { OffboardingProgramme, OffboardingSessionItem } from "@/lib/types";
+import { cn, decodeSegment, plainError } from "@/lib/utils";
+import { useFetch } from "@/lib/use-fetch";
+import { Button, ButtonLink, EmptyState, NotFoundState, PageHeader, StatusBadge } from "@/components/ui";
+import { CardSkeleton, PageSkeleton } from "@/components/skeleton";
+import { DemoGate } from "@/components/demo-gate";
+import { routeAllowed, useIsDemo, useRole } from "@/components/use-role";
+import { familyLabel, retirementTiming, shortDate } from "../_lib/format";
+import { breakAfterAt } from "../_lib/break-after-at";
 
 import { Icon } from "@/components/icon";
-// Session list panel — selects an item in-page (all items belong to one programme).
+
+type Answers = Record<number, string>;
+
+// Session list panel: selects an item in-page (all items belong to one programme).
 function SessionList({
   items,
   activeId,
@@ -34,22 +40,25 @@ function SessionList({
           <button
             type="button"
             onClick={() => onSelect(s.id)}
+            aria-current={s.id === activeId ? "step" : undefined}
             className={cn(
               "flex min-h-11 w-full min-w-48 items-center gap-3 rounded-lg px-3 py-2.5 text-left text-body transition-colors lg:min-w-0",
               s.id === activeId
-                ? "bg-accent-soft font-semibold text-accent"
+                ? "bg-accent-soft font-semibold text-accent-on-soft"
                 : "text-muted hover:bg-surface-2 hover:text-ink",
             )}
           >
             <span className="tabular text-label">Session {s.session_number}</span>
-            <span className="min-w-0 flex-1 truncate capitalize">{familyLabel(s.equipment_family)}</span>
+            <span className="min-w-0 flex-1 truncate">{familyLabel(s.equipment_family)}</span>
             {s.status === "completed" ? (
-              <Icon name="check" className="size-3.5 shrink-0 text-verified" aria-label="Completed" />
-            ) : s.status === "questions_ready" ? (
-              <span className="size-1.5 shrink-0 rounded-full bg-accent" aria-label="Ready" />
+              <Icon name="check" className="size-3.5 shrink-0 text-verified" />
             ) : (
-              <span className="size-1.5 shrink-0 rounded-full bg-line" aria-label="Pending" />
+              <span className={cn("size-1.5 shrink-0 rounded-full", s.status === "questions_ready" ? "bg-accent" : "bg-line")} />
             )}
+            {/* The icon and dots are aria-hidden, so the state is read from this text. */}
+            <span className="sr-only">
+              {s.status === "completed" ? ", completed" : s.status === "questions_ready" ? ", ready to answer" : ", not ready yet"}
+            </span>
           </button>
         </li>
       ))}
@@ -57,38 +66,44 @@ function SessionList({
   );
 }
 
-// Interview panel for a questions_ready session item. Offboarding questions are
-// positional free-text strings; answers are keyed by question index.
+// Interview panel for a questions_ready session item. Off-boarding questions are positional
+// free-text strings; answers are keyed by question index and held by the page, so switching to
+// another session and back keeps what was typed.
 function Interview({
-  programmeId,
+  programme,
   item,
   questions,
+  answers,
+  onAnswer,
   onDone,
 }: {
-  programmeId: string;
+  programme: OffboardingProgramme;
   item: OffboardingSessionItem;
   questions: string[];
+  answers: Answers;
+  onAnswer: (index: number, value: string) => void;
   onDone: () => void;
 }) {
-  const [answers, setAnswers] = useState<Record<number, string>>({});
-  const [voiceAnswers, setVoiceAnswers] = useState<Record<number, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The API fences demo writes to showcase programmes; say so instead of offering a form it refuses.
+  const realProgramme = !programme.personnel_id.startsWith("DEMO-");
 
-  const allAnswered = questions.every((_, i) => (answers[i] ?? "").trim());
   const answeredCount = questions.filter((_, i) => (answers[i] ?? "").trim()).length;
+  const allAnswered = answeredCount === questions.length;
   const answeredPct = questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
 
   async function submit() {
     setSubmitting(true);
     setError(null);
-    const responses = questions.map((_, i) => ({ question_index: i, answer: answers[i] ?? "" }));
+    const responses = questions.map((_, i) => ({ question_index: i, answer: (answers[i] ?? "").trim() }));
     try {
-      await submitOffboardingResponses(programmeId, item.id, responses);
+      await submitOffboardingResponses(programme.id, item.id, responses);
       setSubmitted(true);
-    } catch {
-      setError("Responses were not saved. Check the connection and try again.");
+    } catch (err) {
+      // The server's reason (already answered, the demo fence) is what the expert needs to see.
+      setError(`The responses were not saved. ${plainError(err as Error)}`);
     } finally {
       setSubmitting(false);
     }
@@ -96,16 +111,15 @@ function Interview({
 
   if (submitted) {
     return (
-      <div className="flex flex-col items-center gap-4 py-16 text-center">
+      <div className="flex flex-col items-center gap-4 rounded-xl border border-line bg-surface px-5 py-16 text-center shadow-sm">
         <div className="grid size-14 place-items-center rounded-full bg-[color-mix(in_srgb,var(--verified)_12%,transparent)]">
           <Icon name="check" className="size-7 text-verified" />
         </div>
-        <p className="text-subtitle font-semibold">Session complete</p>
+        <h2 className="text-subtitle font-semibold">Session complete</h2>
         <p className="max-w-sm text-body text-muted">
-          Responses entered the knowledge quarantine. Engineering will review and promote verified
-          insights to the knowledge graph.
+          The answers are in the review queue. An engineer verifies them before they become governed knowledge.
         </p>
-        <Button variant="ghost" onClick={onDone}>Back to programme</Button>
+        <Button variant="ghost" onClick={onDone}>Back to the programme</Button>
       </div>
     );
   }
@@ -114,93 +128,143 @@ function Interview({
     <div data-testid="offboarding-interview" className="flex flex-col gap-6">
       <div className="rounded-xl border border-line bg-surface p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="text-label font-bold uppercase tracking-[0.1em] text-accent">{familyLabel(item.equipment_family)}</p>
-            <h2 className="mt-0.5 text-title font-semibold">Session {item.session_number} — expert interview</h2>
+          <div className="min-w-0">
+            <p className="text-label font-semibold text-muted">{familyLabel(item.equipment_family)}</p>
+            <h2 className="mt-0.5 text-title font-semibold">Session {item.session_number}: Expert Interview</h2>
           </div>
-          <span className="tabular text-caption font-medium text-muted">{answeredCount} of {questions.length} answered</span>
+          <span className="text-caption font-medium text-muted">
+            <span className="tabular">{answeredCount}</span> of <span className="tabular">{questions.length}</span> answered
+          </span>
         </div>
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-line" aria-label={`${answeredPct}% answered`}>
+        <div
+          className="mt-3 h-1.5 overflow-hidden bg-line"
+          role="progressbar"
+          aria-label="Questions answered"
+          aria-valuemin={0}
+          aria-valuemax={questions.length}
+          aria-valuenow={answeredCount}
+        >
           <div className="h-full bg-accent transition-[width] duration-300 ease-out" style={{ width: `${answeredPct}%` }} />
         </div>
-        <p className="mt-3 text-label text-muted">Responses enter knowledge quarantine for engineering review before promotion.</p>
+        <p className="mt-3 text-label text-muted">The answers go to the review queue, where an engineer verifies them before promotion.</p>
       </div>
 
-      <div className="flex flex-col gap-4">
-        {questions.map((q, i) => (
-          <div key={i} className="rounded-xl border border-line bg-surface p-4 shadow-sm sm:p-5">
-            <p className="text-label font-bold uppercase tracking-[0.1em] text-muted">Question {i + 1} of {questions.length}</p>
-            <p className="mt-1 text-subtitle font-semibold leading-snug">{q}</p>
-
-            <div className="mt-3 flex flex-col gap-3">
+      <DemoGate when={realProgramme}>
+        <div className="flex flex-col gap-4">
+          {questions.map((q, i) => (
+            <div key={i} className="rounded-xl border border-line bg-surface p-4 shadow-sm sm:p-5">
+              <p className="text-label font-bold uppercase tracking-[0.1em] text-muted">Question {i + 1} of {questions.length}</p>
+              <label htmlFor={`answer-${item.id}-${i}`} className="mt-1 block text-subtitle font-semibold leading-snug">{q}</label>
               <textarea
+                id={`answer-${item.id}-${i}`}
                 value={answers[i] ?? ""}
-                onChange={(e) => setAnswers((a) => ({ ...a, [i]: e.target.value }))}
-                placeholder="Describe your expert knowledge on this topic…"
+                onChange={(e) => onAnswer(i, e.target.value)}
+                placeholder="Describe what you know about this"
                 rows={3}
-                aria-label={q}
-                className="min-h-28 w-full resize-y rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-body leading-relaxed outline-none focus-visible:border-accent"
+                maxLength={4000}
+                className="mt-3 min-h-28 w-full resize-y rounded-lg border border-line bg-surface px-3 py-2.5 text-[16px] leading-relaxed outline-none focus-visible:border-accent sm:text-body"
               />
-              {!voiceAnswers[i] ? (
-                <button
-                  type="button"
-                  onClick={() => setVoiceAnswers((v) => ({ ...v, [i]: true }))}
-                  className="inline-flex min-h-11 items-center gap-1.5 text-caption font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent sm:min-h-9"
-                >
-                  <Icon name="microphone" className="size-3.5" />
-                  Use voice instead
-                </button>
-              ) : (
-                <div>
-                  {/* No off-boarding audio endpoint exists — the recording never leaves the
-                      browser, so the UI must not claim it was attached. */}
-                  <VoiceRecorder onBlob={() => {}} />
-                  <p className="mt-1.5 text-caption text-muted">
-                    Recording is a memory aid only — audio is not uploaded from off-boarding.
-                    Type the key points into the answer above.
-                  </p>
-                </div>
-              )}
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
 
-      <>
-      <Button variant="primary" onClick={submit} disabled={!allAnswered || submitting} className="mt-2 h-[48px] w-full">
-        {submitting ? "Submitting…" : "Submit session responses"}
-      </Button>
-      </>
-      {error && <p role="alert" className="text-body text-danger">{error}</p>}
+        {error && <p role="alert" className="text-body text-danger">{error}</p>}
+        <Button variant="primary" onClick={submit} disabled={!allAnswered || submitting} className="h-[48px] w-full">
+          {submitting ? "Submitting…" : "Submit session responses"}
+        </Button>
+      </DemoGate>
+      {realProgramme && <DemoNote />}
+    </div>
+  );
+}
+
+/** Rendered under a fenced form for the demo account; nothing for anyone else. */
+function DemoNote() {
+  const demo = useIsDemo();
+  if (!demo) return null;
+  return <p className="text-caption text-muted">The demo account can answer only showcase programmes. This one is a real expert&apos;s.</p>;
+}
+
+function SessionSummary({ item, canReview }: { item: OffboardingSessionItem; canReview: boolean }) {
+  const completed = item.status === "completed";
+  const when = shortDate(completed ? item.completed_at : item.scheduled_for);
+  return (
+    <div className="rounded-xl border border-line bg-surface p-6 shadow-sm">
+      <p className="text-label font-semibold text-muted">{familyLabel(item.equipment_family)}</p>
+      <h2 className="mt-0.5 text-title font-semibold">Session {item.session_number}</h2>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        {completed ? (
+          <StatusBadge tone="verified">Completed</StatusBadge>
+        ) : (
+          <StatusBadge tone="neutral">Questions not generated yet</StatusBadge>
+        )}
+        {when && <span className="text-body text-muted">{completed ? `Answered ${when}` : `Scheduled for ${when}`}</span>}
+      </div>
+      {completed && canReview && (
+        <ButtonLink variant="ghost" className="mt-4" href="/governance/quarantine?type=offboarding_response">
+          Open the review queue
+        </ButtonLink>
+      )}
     </div>
   );
 }
 
 export default function OffboardingSessionPage() {
   // The route folder is [sessionId], but the value is a *programme* id.
-  const { sessionId: programmeId } = useParams<{ sessionId: string }>();
-  const [programme, setProgramme] = useState<OffboardingProgramme | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [questionsByItem, setQuestionsByItem] = useState<Record<string, string[]>>({});
-  const [failed, setFailed] = useState(false);
-  const [selectedId, setSelectedId] = useState<string>("");
+  const programmeId = decodeSegment(useParams<{ sessionId: string }>().sessionId);
   const [refreshKey, setRefreshKey] = useState(0);
+  const state = useFetch(() => getOffboarding(programmeId), [programmeId, refreshKey]);
+  const questionsState = useFetch(() => getOffboardingQuestions(programmeId), [programmeId, refreshKey]);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [drafts, setDrafts] = useState<Record<string, Answers>>({});
+  const role = useRole();
 
-  useEffect(() => {
-    let alive = true;
-    getOffboarding(programmeId).then((r) => {
-      if (!alive) return;
-      // Live-only: no fixture stand-in for a real programme.
-      if (!r.data) { setFailed(true); setLoaded(true); return; }
-      setFailed(false);
-      setProgramme(r.data);
-      setLoaded(true);
-    }).catch(() => { if (alive) { setFailed(true); setLoaded(true); } });
-    getOffboardingQuestions(programmeId).then((r) => { if (alive) setQuestionsByItem(r.data); });
-    return () => { alive = false; };
-  }, [programmeId, refreshKey]);
-
+  const programme = state.status === "live" ? state.data : null;
   const items = useMemo(() => programme?.session_items ?? [], [programme]);
+  const unsaved = Object.values(drafts).some((a) => Object.values(a).some((v) => v.trim()));
+
+  // Typed answers live only in this tab; warn before a reload or close throws them away.
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+
+  const header = (
+    <PageHeader
+      compact
+      className="mb-5"
+      title="Expert Handover"
+      lede="Answer this expert's knowledge sessions one at a time. Each submitted session goes to the review queue, where an engineer verifies it before anyone relies on it."
+    />
+  );
+  const backLink = (
+    <Link href="/offboarding" className="mb-4 inline-flex min-h-11 items-center gap-1 text-body text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">
+      <Icon name="caret-left" className="size-4" />
+      Expert Handovers
+    </Link>
+  );
+
+  if (state.status === "loading") return <PageSkeleton />;
+
+  if (state.status === "error" || !programme) {
+    const notFound = state.status === "live" || isNotFound(state.status === "error" ? state.error : null);
+    return (
+      <div className="mx-auto max-w-[1400px]">
+        {backLink}
+        {header}
+        {notFound ? (
+          <NotFoundState what="handover programme" id={programmeId} back={{ label: "All handovers", href: "/offboarding" }} />
+        ) : (
+          <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-5 py-10 text-center shadow-sm">
+            <p role="alert" className="text-body text-muted">The programme could not be loaded. {plainError(state.error)}</p>
+            <Button variant="ghost" onClick={state.retry}>Retry</Button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // Derive the active session during render: honour an explicit selection, else
   // default to the first ready item, else the first item. (No setState-in-effect.)
@@ -209,115 +273,89 @@ export default function OffboardingSessionPage() {
       ? selectedId
       : (items.find((s) => s.status === "questions_ready") ?? items[0])?.id ?? "";
   const active = items.find((s) => s.id === activeId);
-  const activeQuestions = active ? (questionsByItem[active.id] ?? []) : [];
+  const activeQuestions = active && questionsState.status === "live" ? (questionsState.data[active.id] ?? []) : [];
   const completedSessions = items.filter((item) => item.status === "completed").length;
   const programmePct = items.length > 0 ? Math.round((completedSessions / items.length) * 100) : 0;
+  const retirement = retirementTiming(programme.retirement_date);
 
-  if (!loaded) {
-    return (
-      <div className="flex min-h-[60vh] items-center justify-center" aria-label="Loading">
-        <span className="inline-flex gap-1.5">
-          {[0, 1, 2].map((i) => (
-            <span key={i} className="size-2 animate-pulse rounded-full bg-muted" style={{ animationDelay: `${i * 0.15}s` }} />
-          ))}
-        </span>
+  let panel: React.ReactNode;
+  if (!active) {
+    panel = <EmptyState message="This programme has no sessions yet." />;
+  } else if (active.status !== "questions_ready") {
+    panel = <SessionSummary item={active} canReview={role !== null && routeAllowed("/governance", role)} />;
+  } else if (questionsState.status === "loading") {
+    panel = <CardSkeleton lines={6} label="Loading the questions" />;
+  } else if (questionsState.status === "error") {
+    panel = (
+      <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-5 py-10 text-center shadow-sm">
+        <p role="alert" className="text-body text-muted">The questions for session {active.session_number} could not be loaded. {plainError(questionsState.error)}</p>
+        <Button variant="ghost" onClick={questionsState.retry}>Retry</Button>
       </div>
     );
-  }
-
-  if (failed) {
-    return (
-      <div className="mx-auto max-w-lg px-5 py-16 text-center">
-        <p className="text-subtitle font-semibold">Couldn&apos;t load this programme</p>
-        <p className="mt-1.5 text-body text-muted">Live data is unavailable right now.</p>
-        <button type="button" onClick={() => { setFailed(false); setLoaded(false); setRefreshKey((k) => k + 1); }} className="mt-4 inline-flex min-h-11 items-center rounded-lg border border-line bg-surface-2 px-4 text-caption font-medium text-ink transition-colors hover:bg-canvas">Retry</button>
-      </div>
-    );
-  }
-
-  if (!programme) {
-    return (
-      <div className="mx-auto max-w-lg px-5 py-16 text-center">
-        <p className="text-subtitle font-semibold">Programme not found</p>
-        <p className="mt-1.5 text-body text-muted">
-          This off-boarding programme doesn&apos;t exist or was cancelled.
-        </p>
-        <Link href="/offboarding" className="mt-4 inline-block text-body font-medium text-accent hover:underline">
-          ← Back to programmes
-        </Link>
-      </div>
+  } else if (activeQuestions.length === 0) {
+    panel = <SessionSummary item={{ ...active, status: "pending" }} canReview={false} />;
+  } else {
+    panel = (
+      <Interview
+        key={active.id}
+        programme={programme}
+        item={active}
+        questions={activeQuestions}
+        answers={drafts[active.id] ?? {}}
+        onAnswer={(i, v) => setDrafts((d) => ({ ...d, [active.id]: { ...d[active.id], [i]: v } }))}
+        onDone={() => {
+          setDrafts((d) => ({ ...d, [active.id]: {} }));
+          setRefreshKey((k) => k + 1);
+        }}
+      />
     );
   }
 
   return (
     <div data-testid="offboarding-session-workspace" className="mx-auto max-w-[1400px]">
-      <div className="mb-4 flex items-center gap-2 text-body text-muted">
-        <Link href="/offboarding" className="hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">Offboarding</Link>
-        <span aria-hidden="true">›</span>
-        <span className="text-ink">{programme.personnel_email}</span>
-      </div>
+      {backLink}
+      {header}
 
-      <section data-testid="offboarding-profile-header" className="overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
+      <section data-testid="offboarding-profile-header" aria-label="Expert" className="overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
         <div className="flex flex-wrap items-center gap-4 p-4 sm:p-5">
-          <span className="tabular grid size-12 shrink-0 place-items-center rounded-full bg-accent-soft text-body font-bold text-accent">{emailInitials(programme.personnel_email)}</span>
+          <span aria-hidden="true" className="tabular grid size-12 shrink-0 place-items-center rounded-full bg-accent-soft text-body font-bold text-accent-on-soft">{emailInitials(programme.personnel_email)}</span>
           <div className="min-w-0 flex-1">
-            <p className="text-label font-semibold uppercase tracking-[0.1em] text-accent">Expert handover</p>
-            <h1 className="display truncate text-title text-ink">{programme.personnel_email}</h1>
-            <p className="mt-0.5 text-label text-muted">Retires {new Date(programme.retirement_date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</p>
+            <h2 className="wrap-anywhere text-title font-semibold text-ink">{breakAfterAt(programme.personnel_email)}</h2>
+            <p className="mt-0.5 text-label text-muted">
+              {retirement ? `${retirement.label}, ${retirement.relative}` : "Retirement date unavailable"}
+            </p>
           </div>
-          <div className="min-w-40">
-            <p className="tabular text-caption font-semibold text-ink">{completedSessions} of {items.length} sessions</p>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-line"><div className="h-full rounded-full bg-accent transition-[width] duration-300 ease-out" style={{ width: `${programmePct}%` }} /></div>
-            <p className="tabular mt-1 text-right text-label text-muted">{programmePct}% captured</p>
+          <div className="basis-full sm:basis-auto sm:min-w-40">
+            <p className="text-caption font-semibold text-ink">
+              <span className="tabular">{completedSessions}</span> of <span className="tabular">{items.length}</span> sessions
+            </p>
+            <div
+              className="mt-2 h-1.5 overflow-hidden bg-line"
+              role="progressbar"
+              aria-label="Sessions captured"
+              aria-valuemin={0}
+              aria-valuemax={items.length}
+              aria-valuenow={completedSessions}
+            >
+              <div className="h-full bg-accent transition-[width] duration-300 ease-out" style={{ width: `${programmePct}%` }} />
+            </div>
+            <p className="mt-1 text-right text-label text-muted"><span className="tabular">{programmePct}%</span> captured</p>
           </div>
         </div>
       </section>
 
-      <div className="mt-5 grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)] lg:items-start">
-        <aside data-testid="offboarding-session-navigation" className="rounded-xl border border-line bg-surface p-3 shadow-sm lg:sticky lg:top-6">
+      {/* A base column template keeps the track at the container width; without it the implicit
+          track grew to the session list's min-content width (about 1,200 px) below lg. */}
+      <div className="mt-5 grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[260px_minmax(0,1fr)] lg:items-start">
+        <aside data-testid="offboarding-session-navigation" aria-label="Knowledge sessions" className="min-w-0 rounded-xl border border-line bg-surface p-3 shadow-sm lg:sticky lg:top-6">
           <p className="mb-2 px-2 text-label font-bold uppercase tracking-[0.1em] text-muted">Knowledge sessions</p>
           <SessionList items={items} activeId={activeId} onSelect={setSelectedId} />
         </aside>
 
-        <div className="min-w-0">
-          {!active ? (
-            <p className="text-sm text-muted">No sessions in this programme yet.</p>
-          ) : active.status === "questions_ready" && activeQuestions.length > 0 ? (
-            <Interview
-              key={active.id}
-              programmeId={programmeId}
-              item={active}
-              questions={activeQuestions}
-              onDone={() => setRefreshKey((k) => k + 1)}
-            />
-          ) : (
-            <div className="rounded-xl border border-line bg-surface p-6">
-              <p className="text-label font-bold uppercase tracking-[0.1em] text-muted">{familyLabel(active.equipment_family)}</p>
-              <h2 className="mt-0.5 text-title font-semibold">Session {active.session_number}</h2>
-              <p className="mt-1 text-body text-muted">
-                Scheduled: {new Date(active.scheduled_for).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}
-              </p>
-              <div className="mt-4">
-                {active.status === "pending" ? (
-                  <StatusBadge tone="neutral">Pending — questions not yet generated</StatusBadge>
-                ) : active.status === "completed" ? (
-                  <StatusBadge tone="verified">Completed</StatusBadge>
-                ) : (
-                  <StatusBadge tone="info">Ready</StatusBadge>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        <div className="min-w-0">{panel}</div>
       </div>
     </div>
   );
-}
-
-/** Families created from asset classes are keys ("ROTATING_CENTRIFUGAL_PUMP"); show those as words and
- *  leave an already-readable name ("Control valves") untouched. */
-function familyLabel(family: string) {
-  return /^[A-Z0-9_-]+$/.test(family) ? family.replaceAll("_", " ").toLowerCase() : family;
 }
 
 function emailInitials(email: string) {

@@ -1,46 +1,85 @@
 "use client";
 
-import { useState } from "react";
-import { Button, PageHeader, Timeline } from "@/components/ui";
-import { KnowledgeGraph } from "@/components/knowledge-graph";
+import { Suspense, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Button, PageHeader } from "@/components/ui";
+import { GraphCanvas } from "@/components/knowledge-graph";
+import { getKnowledgeGraph, isNotFound } from "@/lib/api";
+import { useFetch, type FetchState } from "@/lib/use-fetch";
 import type { KnowledgeGraphData } from "@/lib/types";
-import { getKnowledgeGraph } from "@/lib/api";
-import { useFetch } from "@/lib/use-fetch";
+import { Skeleton } from "@/components/skeleton";
 import { cn, nowMs } from "@/lib/utils";
-import { GraphLegend, validityEvents } from "./_components/legend";
+import { plural } from "@/lib/labels";
+import { GraphLegend, RelationshipList } from "./_components/legend";
 
 // Assets whose surroundings are worth opening: a crude feed pump with a long failure history, a
 // recycle compressor, a storage tank, and the original plant's two reference assets.
 const EXAMPLE_ASSETS = ["DEMO-P-1101A", "DEMO-K-2101A", "DEMO-T-6101", "EQ-101", "V-247"];
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function GraphPage() {
-  const [assetId, setAssetId] = useState(EXAMPLE_ASSETS[0]);
-  const [inputValue, setInputValue] = useState(EXAMPLE_ASSETS[0]);
-  const [asOf, setAsOf] = useState("");
+  // `useSearchParams` needs a Suspense boundary.
+  return (
+    <Suspense>
+      <GraphWorkspace />
+    </Suspense>
+  );
+}
 
-  // Was a bare `.then()` with no `.catch()`. `getKnowledgeGraph` throws on failure (live-only
-  // policy), so a timeout became an unhandled rejection and the summary tiles sat on
-  // "Loading nodes" forever — no error, no retry. `useFetch` is the guard every other page in
-  // the app already uses; it supplies the error and retry states this page was missing.
-  const state = useFetch(() => getKnowledgeGraph(assetId, asOf || undefined), [assetId, asOf]);
-  const graphData: KnowledgeGraphData | null = state.status === "live" ? state.data : null;
+function GraphWorkspace() {
+  // The asset and the date live in the URL, so "Open full graph" on an asset page, a reload and a
+  // shared link all open the graph that was asked for.
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  // No default asset: the page opens empty and the person picks one, as on RCA. Loading a graph
+  // nobody asked for spent a query and showed a spinner on every visit.
+  const assetId = (params.get("asset") ?? "").trim().toUpperCase();
+  const asOfParam = params.get("as_of") ?? "";
+  const asOf = DAY.test(asOfParam) ? asOfParam : "";
+
+  const [inputValue, setInputValue] = useState(assetId);
+  const [shownAsset, setShownAsset] = useState(assetId);
+  if (assetId !== shownAsset) {
+    setShownAsset(assetId);
+    setInputValue(assetId);
+  }
+
+  // One fetch for the tiles, the canvas and the relationship list; none until an asset is chosen.
+  const state = useFetch<KnowledgeGraphData | null>(
+    () => (assetId ? getKnowledgeGraph(assetId, asOf || undefined) : Promise.resolve({ data: null, source: "live" })),
+    [assetId, asOf],
+  );
+  // The render that picks a new asset still holds the last fetch (the effect resets it after), so
+  // data for another asset, or the empty no-asset result, reads as loading rather than flashing.
+  const graphData = state.status === "live" && state.data?.requested_id === assetId ? state.data : null;
+  const canvasState: FetchState<KnowledgeGraphData> =
+    state.status === "error" ? state : graphData ? { status: "live", data: graphData } : { status: "loading" };
+  const notFound = state.status === "error" && isNotFound(state.error);
+
+  function setParams(next: { asset?: string; as_of?: string }) {
+    const q = new URLSearchParams(params.toString());
+    for (const [k, v] of Object.entries(next)) {
+      if (v) q.set(k, v);
+      else q.delete(k);
+    }
+    const qs = q.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }
 
   function handleLoadGraph(id: string) {
     const trimmed = id.trim().toUpperCase();
-    if (!trimmed) return;
-    setAssetId(trimmed);
-    setInputValue(trimmed);
-  }
-
-  function handleAsOfChange(val: string) {
-    setAsOf(val);
+    if (trimmed) setParams({ asset: trimmed });
   }
 
   const today = new Date(nowMs()).toISOString().split("T")[0];
-  // The validity list is for knowledge facts the asset itself holds; hierarchy and events have no window.
-  const facts = graphData?.edges.filter((e) => !e.structural && e.source === graphData.asset_id) ?? [];
+  const resolved = graphData && graphData.asset_id !== assetId ? graphData.asset_id : null;
+  const loading = !!assetId && canvasState.status === "loading";
+  // Figures and the list load as skeletons in their own shape; only the canvas keeps the spinner.
+  const summary = (live: string) =>
+    graphData ? live : loading ? <span role="status" aria-label="Loading"><Skeleton className="h-6 w-32" /></span> : "None";
 
   return (
     <div data-testid="graph-workspace" className="mx-auto max-w-[1400px]">
@@ -49,59 +88,31 @@ export default function GraphPage() {
       <section data-testid="graph-summary" className="grid overflow-hidden rounded-xl border border-line bg-surface shadow-sm sm:grid-cols-3">
         <div className="border-b border-line p-4 sm:border-b-0 sm:border-r">
           <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Selected asset</p>
-          <div className="mt-1 flex items-center gap-2">
-            <p className="text-title font-semibold text-ink">{assetId}</p>
-            {/* `DataSource` has a single member ("live"), so the old "Demo" branch was
-                unreachable — the fixture fallbacks it referred to no longer exist. The badge now
-                reports whether this request actually landed. */}
-            {state.status === "live" && (
-              <span className="bg-accent-soft px-2 py-0.5 text-micro font-semibold text-accent">
-                Live
-              </span>
-            )}
-          </div>
-          <p className="mt-1 text-label text-muted">{asOf ? `Snapshot ${asOf}` : "Current knowledge state"}</p>
+          <p className="mt-1 break-words text-title font-semibold text-ink">{resolved ?? (assetId || "None")}</p>
+          <p className="mt-1 text-label text-muted">
+            {!assetId ? "Pick an asset below" : resolved ? `${assetId} is a tag for ${resolved}` : notFound ? "Not found" : asOf ? `As known on ${asOf}` : "Current knowledge"}
+          </p>
         </div>
         <div className="border-b border-line p-4 sm:border-b-0 sm:border-r">
           <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Connected knowledge</p>
-          <p className="mt-1 text-title font-semibold text-ink">
-            {graphData ? `${graphData.nodes.length} nodes` : state.status === "error" ? "Unavailable" : "Loading nodes"}
-          </p>
+          <div className="mt-1 flex h-[1lh] items-center text-title font-semibold text-ink">{summary(plural(graphData?.nodes.length ?? 0, "node"))}</div>
           {/* A filtered view has to say it is filtered. The backend withholds facts sourced from
-              test/sweep artifacts — ~79% of the active vault — and stating the count keeps the
-              denominator auditable instead of quietly shrinking the graph. */}
-          {graphData && graphData.excluded_test_documents > 0 ? (
-            <p className="mt-1 text-label text-muted">
-              {graphData.excluded_test_documents} test {graphData.excluded_test_documents === 1 ? "document" : "documents"} hidden
-            </p>
-          ) : (
-            <p className="mt-1 text-label text-muted">Assets, evidence, events, and people</p>
-          )}
+              test/sweep artifacts, and stating the count keeps the denominator auditable. */}
+          <p className="mt-1 text-label text-muted">
+            {graphData && graphData.excluded_test_documents > 0
+              ? `${graphData.excluded_test_documents} test ${graphData.excluded_test_documents === 1 ? "document" : "documents"} hidden`
+              : "Assets, documents, events and people"}
+          </p>
         </div>
         <div className="p-4">
           <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Relationships</p>
-          <p className="mt-1 text-title font-semibold text-ink">
-            {graphData
-              ? `${graphData.edges.length} relationships`
-              : state.status === "error" ? "Unavailable" : "Loading relationships"}
-          </p>
-          {state.status === "error" ? (
-            <button
-              type="button"
-              onClick={state.retry}
-              className="mt-1 text-label font-semibold text-accent hover:underline"
-            >
-              Retry
-            </button>
-          ) : (
-            <p className="mt-1 text-label text-muted">Authority and validity remain visible</p>
-          )}
+          <div className="mt-1 flex h-[1lh] items-center text-title font-semibold text-ink">{summary(plural(graphData?.edges.length ?? 0, "relationship"))}</div>
+          <p className="mt-1 text-label text-muted">Each with its authority and validity</p>
         </div>
       </section>
 
-      {/* Controls: asset selector + as_of */}
-      <section data-testid="graph-controls" className="mt-4 grid gap-4 rounded-xl border border-line bg-surface p-4 shadow-sm md:grid-cols-[minmax(0,1fr)_auto] xl:grid-cols-[minmax(0,1fr)_auto_auto] xl:items-end">
-        {/* Asset search */}
+      {/* Controls: one column until xl, where the three fit side by side without squeezing the input. */}
+      <section data-testid="graph-controls" className="mt-4 grid gap-4 rounded-xl border border-line bg-surface p-4 shadow-sm xl:grid-cols-[minmax(16rem,1fr)_auto_auto] xl:items-end">
         <div className="min-w-0">
           <label htmlFor="asset-id" className="text-label font-medium text-muted">
             Asset ID
@@ -126,29 +137,29 @@ export default function GraphPage() {
           </form>
         </div>
 
-        {/* Quick picks */}
         <div>
           <p className="text-label font-medium text-muted">Quick views</p>
           <div className="mt-1.5 flex flex-wrap gap-2">
-          {EXAMPLE_ASSETS.map((id) => (
-            <button
-              key={id}
-              onClick={() => handleLoadGraph(id)}
-              className={cn(
-                "min-h-11 rounded-lg border px-3 text-caption font-medium transition-colors",
-                assetId === id
-                  ? "border-accent bg-accent-soft text-accent"
-                  : "border-line bg-surface text-muted hover:border-[color-mix(in_srgb,var(--accent)_40%,var(--line))] hover:text-ink"
-              )}
-            >
-              {id}
-            </button>
-          ))}
+            {EXAMPLE_ASSETS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={assetId === id}
+                onClick={() => handleLoadGraph(id)}
+                className={cn(
+                  "min-h-11 border px-3 text-caption font-medium transition-colors",
+                  assetId === id
+                    ? "border-accent bg-accent-soft text-accent-on-soft"
+                    : "fill-sweep border-line bg-surface text-muted [--on-sweep:var(--accent-on-soft)] [--sweep:var(--accent-soft)]"
+                )}
+              >
+                <span className="relative z-10">{id}</span>
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Time-travel */}
-        <div className="md:col-span-2 xl:col-span-1">
+        <div>
           <label htmlFor="graph-asof" className="text-label font-medium text-muted">
             As of (time travel)
           </label>
@@ -157,44 +168,55 @@ export default function GraphPage() {
               id="graph-asof"
               type="date"
               value={asOf}
-              onChange={(e) => handleAsOfChange(e.target.value)}
+              onChange={(e) => setParams({ as_of: e.target.value })}
               max={today}
-              className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-caption outline-none focus-visible:border-accent xl:w-44"
+              className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-caption outline-none focus-visible:border-accent sm:max-w-xs xl:w-44"
             />
             {asOf && (
-              <button
-                onClick={() => handleAsOfChange("")}
-                className="min-h-11 rounded-lg px-2 text-label text-muted hover:bg-surface-2 hover:text-ink"
-                aria-label="Clear time travel date"
-              >
+              <Button onClick={() => setParams({ as_of: "" })} className="h-11" aria-label="Clear time travel date">
                 Clear
-              </button>
+              </Button>
             )}
           </div>
         </div>
       </section>
 
       <div data-testid="graph-layout" className="mt-4 min-w-0">
-        <KnowledgeGraph assetId={assetId} asOf={asOf || undefined} height={640} />
-        <p className="mt-2 text-label text-muted">Select a node or relationship to inspect its properties and evidence. Scroll to zoom and drag to pan; Fit, Rearrange and Full screen are in the corner.</p>
+        {assetId ? (
+          <GraphCanvas state={canvasState} assetId={assetId} height="min(640px, 75dvh)" />
+        ) : (
+          <div className="flex items-center justify-center border border-line bg-surface px-6 text-center" style={{ height: "min(640px, 75dvh)" }}>
+            <p className="max-w-sm text-body text-muted">Enter an asset ID, or pick a quick view, to load its graph.</p>
+          </div>
+        )}
+        {assetId && <p className="mt-2 text-label text-muted">Select a node, or focus it and press Enter, to see its details; Escape closes them. Scroll to zoom and drag to pan; Fit, Rearrange and Full screen are in the corner.</p>}
 
-        <aside data-testid="graph-context" className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <aside data-testid="graph-context" className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
           <section className="rounded-xl border border-line bg-surface p-4 shadow-sm">
-            <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Authority &amp; verification</p>
+            <h2 className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Authority &amp; verification</h2>
             <div className="mt-3"><GraphLegend /></div>
           </section>
-          <section className="flex min-h-0 flex-col rounded-xl border border-line bg-surface p-4 shadow-sm">
-            <div className="flex shrink-0 items-center justify-between">
-              <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Validity windows</p>
-              {facts.length ? <span className="tabular text-label text-muted">{facts.length}</span> : null}
-            </div>
-            {/* overflow-x-hidden: `overflow-y-auto` alone leaves overflow-x computed as `auto`,
-                which draws a stray horizontal scrollbar. Same fix as overview/_components/signals-feed.tsx. */}
-            <div className="mt-3 max-h-80 min-h-0 overflow-y-auto overflow-x-hidden pr-1">
-              {graphData && facts.length
-                ? <Timeline events={validityEvents(facts, (id) => graphData.nodes.find((n) => n.id === id)?.label)} />
-                : <p className="text-label text-muted">Relationship windows appear when graph data is available.</p>}
-            </div>
+          <section className="min-w-0">
+            <h2 className="sr-only">Relationships</h2>
+            {graphData && graphData.edges.length > 0 ? (
+              <RelationshipList graph={graphData} />
+            ) : loading ? (
+              <div role="status" aria-label="Loading relationships" className="space-y-3 rounded-xl border border-line bg-surface p-4 shadow-sm">
+                {[72, 56, 64, 48].map((w) => (
+                  <div key={w} className="flex items-center gap-3">
+                    <Skeleton className="h-4 w-24 shrink-0" />
+                    <Skeleton className="h-4" style={{ width: `${w}%` }} />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="rounded-xl border border-line bg-surface p-4 text-label text-muted shadow-sm">
+                {graphData
+                  ? asOf ? `Nothing was recorded about ${graphData.asset_id} by ${asOf}.` : `Nothing is linked to ${graphData.asset_id} yet.`
+                  : !assetId ? "Relationships appear here once an asset is loaded."
+                  : "No relationships to list."}
+              </p>
+            )}
           </section>
         </aside>
       </div>

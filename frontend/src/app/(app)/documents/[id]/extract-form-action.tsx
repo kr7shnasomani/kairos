@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Button } from "@/components/ui";
 import { RESOLVE_ROLES, useRole, visibleTo } from "@/components/use-role";
-import { extractFormFields } from "@/lib/api";
+import { errorStatus, extractFormFields } from "@/lib/api";
 import { plural } from "@/lib/labels";
 
 export function ExtractFormAction({ documentId }: { documentId: string }) {
@@ -27,16 +27,17 @@ export function ExtractFormAction({ documentId }: { documentId: string }) {
       else setMessage("No form fields were found in this document.");
     } catch (err) {
       const text = err instanceof Error ? err.message : "";
-      setMessage(text.endsWith("HTTP 409") ? "This document's form fields are already in the review queue." : "The fields could not be extracted. Try again.");
+      // The server's reason for anything else (a demo account on a real document, a role refusal).
+      setMessage(errorStatus(err) === 409 ? "This document's form fields are already in the review queue." : text || "The fields could not be extracted. Try again.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section data-testid="extract-form">
+    <section data-testid="extract-form" className="border-t border-line pt-4">
       <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Form Fields</h2>
-      <p className="mt-2 text-caption leading-relaxed text-muted">
+      <p className="mt-2 text-caption text-muted">
         For a form or checklist, send each field and its value to the review queue. Nothing is added to the
         knowledge graph until a reviewer promotes it.
       </p>

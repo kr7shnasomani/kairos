@@ -38,12 +38,14 @@ from api.services.llm import (
     LLMService,
     disclosed_sources,
     query_asset_tags,
+    rca_refusal,
     valid_citations,
 )
 from api.services.rca_agent import RcaAgent
 from api.services.search_engine import SearchEngineService
 from api.services.search_service import SearchService
-from api.services.timeline import merge_timeline
+from api.services.timeline import merge_timeline, rca_window_end
+from api.services.topology import fixture_document_ids, fixture_exclusions
 from api.services.vector_store import VectorStoreService
 
 log = structlog.get_logger(__name__)
@@ -195,7 +197,10 @@ async def search_asset(
     q: str = Query(...),
     limit: int = Query(10, le=50),
 ) -> SearchResponse:
-    """Asset-scoped hybrid search — delegates to the main search with asset_id locked."""
+    """Asset-scoped hybrid search: the main search with asset_id locked."""
+    # Same site check as GET /search/?asset_id=: without it a site-pinned role could read another
+    # site's documents and graph by naming one of its assets.
+    await scoped_asset(GraphService(driver, settings.NEO4J_DATABASE), asset_id, current_user)
     svc = SearchService(
         graph=GraphService(driver, settings.NEO4J_DATABASE),
         vector=VectorStoreService(qdrant, settings, include_demo=tenant.sees_showcase(current_user)),
@@ -226,7 +231,7 @@ _TOPOLOGY_EVIDENCE_CATEGORIES = {"isolation_interlock_sequence"}
 
 
 async def _verified_topology_evidence(
-    query: str, graph: GraphService, aliases: list[dict[str, str]] | None = None
+    query: str, graph: GraphService, aliases: list[dict[str, str]] | None = None, supabase=None
 ) -> list[dict]:
     """Engineer-verified P&ID elements for the assets the query names, as gate-eligible evidence.
 
@@ -254,8 +259,16 @@ async def _verified_topology_evidence(
         *[graph.get_verified_topology_for_asset(t) for t in sorted(tags)],
         return_exceptions=True,
     )
+    # A fixture topology is not the drawing's: its elements never count as verified evidence. If we
+    # cannot tell which drawings are fixtures, no topology goes in (fail closed).
+    fixtures = await fixture_document_ids(supabase) if supabase is not None else None
+    if fixtures is None:
+        log.warning("synthesis.topology_evidence_skipped", reason="fixture lookup unavailable")
+        return []
     evidence: list[dict] = []
     for tag, rows in zip(sorted(tags), results, strict=False):
+        if not isinstance(rows, Exception):
+            rows = [r for r in rows if r.get("document_id") not in fixtures]
         if isinstance(rows, Exception):
             log.warning("synthesis.topology_evidence_failed", asset=tag, error=str(rows))
             continue
@@ -270,7 +283,7 @@ async def _verified_topology_evidence(
                 "relevance_score": 1.0,
                 "verification_status": r.get("verification_status"),
                 "source_type": "verified_pid_topology",
-                "title": f"P&ID topology — {label} ({element_type})",
+                "title": f"P&ID topology, {label} ({element_type})",
                 "content": (
                     f"{element_type.capitalize()} {label} appears on the P&ID drawing containing "
                     f"{tag}, engineer-verified by {r.get('verified_by') or 'unknown'}."
@@ -352,6 +365,11 @@ async def _server_evidence(
         as_of=as_of,
         limit=_SYNTH_EVIDENCE_LIMIT,
     )
+    doc_ids = [r.document_id for r in results if r.document_id]
+    vault_map = (
+        {row["document_id"]: row.get("vault_url") for row in await document_rows(supabase, doc_ids, "document_id, vault_url")}
+        if doc_ids else {}
+    )
     evidence = [
         {
             "text": r.snippet,
@@ -361,6 +379,9 @@ async def _server_evidence(
             "authority_level": r.authority_level,
             "relevance_score": r.relevance_score,
             "retrieval_method": r.retrieval_method,
+            # The client no longer runs its own search first, so the answer's sources must carry
+            # what a source card shows: title, excerpt and the stored-file reference.
+            "vault_url": vault_map.get(r.document_id),
         }
         for r in results
     ]
@@ -376,7 +397,7 @@ async def _server_evidence(
     # Admit engineer-verified drawing topology alongside the retrieved documents.
     if category in _TOPOLOGY_EVIDENCE_CATEGORIES:
         evidence += await _verified_topology_evidence(
-            payload.query, GraphService(driver, settings.NEO4J_DATABASE), aliases
+            payload.query, GraphService(driver, settings.NEO4J_DATABASE), aliases, supabase
         )
     return evidence, category, aliases
 
@@ -609,26 +630,34 @@ async def generate_rca_pack(
 
     Passes combined evidence to LLMService for structured RCA synthesis.
     Falls back to raw timeline + documents when no LLM is configured.
-    Safety-critical hypotheses: refused=True when confidence < 0.7.
+    Safety-critical failure codes: refused unless confidence >= 0.7 AND a hypothesis cites a verified
+    source of authority 3 or better (`llm.rca_refusal`).
     Every call written to audit_log.
     """
     window_start = payload.incident_date - timedelta(days=90)
     window_start_iso = window_start.isoformat()
     incident_iso = payload.incident_date.isoformat()
+    # The timeline ends with the incident day: the page sends midnight, and events after the
+    # incident are not evidence for its cause. Unbounded, a later work order showed up in the pack.
+    incident_end = rca_window_end(payload.incident_date)
+    incident_end_iso = incident_end.isoformat()
 
     graph = GraphService(driver, settings.NEO4J_DATABASE)
     llm = LLMService(settings)
     vector_store = VectorStoreService(qdrant, settings, include_demo=tenant.sees_showcase(current_user))
 
     # -- Parallel retrieval --
-    neo4j_future = graph.get_event_timeline(payload.asset_id, window_start_iso)
+    neo4j_future = graph.get_event_timeline(payload.asset_id, window_start_iso, incident_end_iso)
+    # Newest 50 before the incident (descending, then re-sorted by `merge_timeline`): ascending with
+    # a limit kept the oldest rows and cut the ones just before the failure.
     supabase_future = asyncio.to_thread(
         lambda: supabase.table("operational_events")
         .select("event_id, event_type, asset_id, occurred_at, payload")
         .eq("asset_id", payload.asset_id)
         .gte("occurred_at", window_start_iso)
+        .lt("occurred_at", incident_end_iso)
         .in_("event_type", ["work_order_created", "alarm_acknowledged", "ptw_generated"])
-        .order("occurred_at", desc=False)
+        .order("occurred_at", desc=True)
         .limit(50)
         .execute()
     )
@@ -647,9 +676,12 @@ async def generate_rca_pack(
     # this check a caller at one site reads another site's timeline, events and documents by naming
     # the asset. An asset with no registry row has no site to compare, which fails closed for
     # non-admins; `site_scope` already 403s an account that has no site and lets admin through.
+    # An asset with no registry row is a 404 for every role, admin included: it used to run a full
+    # paid investigation on nothing.
     caller_site = site_scope(current_user, None)
-    if caller_site is not None and (
-        not asset_result.data or not tenant.on_visible_site(current_user, asset_result.data[0].get("site_id"), caller_site)
+    if not asset_result.data or (
+        caller_site is not None
+        and not tenant.on_visible_site(current_user, asset_result.data[0].get("site_id"), caller_site)
     ):
         raise HTTPException(status_code=404, detail="Asset not found")
 
@@ -695,6 +727,7 @@ async def generate_rca_pack(
             "text": h["payload"].get("text") or h["payload"].get("content", ""),
             "authority_level": h["payload"].get("authority_level", 5),
             "confidence": h.get("score", 0.5),
+            "is_quarantine": bool(h["payload"].get("is_quarantine")),
         }
         for h in evidence_hits
     ]
@@ -702,9 +735,10 @@ async def generate_rca_pack(
     # The vault file name is the title an engineer recognises; without it the pack listed bare
     # "DOC-9V7Z7YCEEXEC" ids under "Supporting documents". The same rows drop test artifacts
     # before synthesis, so a hypothesis can never rest on a test-suite file.
-    doc_rows = await document_rows(supabase, [e["document_id"] for e in evidence if e.get("document_id")])
+    doc_rows = await document_rows(supabase, [e["document_id"] for e in evidence if e.get("document_id")], "document_id, file_name, document_type")
     file_names = {r["document_id"]: r.get("file_name") for r in doc_rows}
-    artifact_ids = partition_test_artifacts(doc_rows)
+    # Fixture P&ID topology is sample data, never evidence (`topology.fixture_document_ids`).
+    artifact_ids = partition_test_artifacts(doc_rows) | fixture_exclusions(await fixture_document_ids(supabase), doc_rows)
     if artifact_ids:
         evidence = [e for e in evidence if e.get("document_id") not in artifact_ids]
         log.info("rca_pack.test_artifacts_excluded", excluded=len(evidence_hits) - len(evidence), remaining=len(evidence))
@@ -734,26 +768,28 @@ async def generate_rca_pack(
         hypotheses, dropped = await agent.check(parsed["hypotheses"], evidence, run["elapsed"])
         confidence = parsed["confidence"]
 
-        # Safety-critical refusal: low confidence on safety-relevant failure codes
-        safety_keywords = {"pressure", "isolation", "torque", "electrical", "relief", "shutdown", "interlock"}
-        code_lower = payload.failure_code.lower()
-        # A missing or unparseable CONFIDENCE counts as low: the parser no longer raises on a
-        # garbled value, so passing None through here would turn a 500 into an unrefused answer.
-        if ((confidence is None or confidence < 0.7)
-                and any(kw in code_lower for kw in safety_keywords)):
+        # A missing CONFIDENCE counts as low (fail closed), as does a pack that cites no verified
+        # authoritative source.
+        if rca_refusal(payload.failure_code, confidence, hypotheses, evidence):
             refused = True
             hypotheses, dropped = [], []
 
-    supporting_documents = [
-        {
-            "document_id": e["document_id"],
-            "title": e.get("title") or file_names.get(e["document_id"]) or e["document_id"],
-            "authority_level": e["authority_level"],
-            "confidence": e["confidence"],
-        }
-        for e in evidence
-        if e.get("document_id")
-    ]
+    # Authority first (1 is regulatory), then retrieval match. `match` is the retrieval similarity;
+    # graph-derived documents have none, so it is null rather than a made-up 0.5.
+    supporting_documents = sorted(
+        (
+            {
+                "document_id": e["document_id"],
+                "title": e.get("title") or file_names.get(e["document_id"]) or e["document_id"],
+                "authority_level": e["authority_level"],
+                "match": e.get("confidence"),
+                "is_quarantine": bool(e.get("is_quarantine")),
+            }
+            for e in evidence
+            if e.get("document_id")
+        ),
+        key=lambda d: (d["authority_level"] or 5, -(d["match"] or 0.0)),
+    )
 
     # -- Audit log --
     try:

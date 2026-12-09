@@ -1,13 +1,16 @@
-"use client";
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState } from "react";
 import { dmSans, instrumentSans } from "./landing-fonts";
 import { youTubeId } from "@/lib/youtube";
+import { DemoPlayer } from "./_landing/demo-player";
+import { Reveal, TabButton, TabGroup, TabPanel } from "./_landing/tabs";
 import { HeroVisual } from "./_landing/hero-visual";
 import { AssetsMock, BriefsMock, ComplianceMock, CopilotMock, FieldMock, GovernanceMock, IngestionMock, RcaMock } from "./_landing/mocks";
-import { GithubIcon, TechLogo, YoutubeIcon, techStack } from "./_landing/tech";
+import { GithubIcon, TechTile, YoutubeIcon, techStack } from "./_landing/tech";
+import { GITHUB_URL } from "@/lib/utils";
+import { Icon } from "@/components/icon";
+import type { Metadata } from "next";
 
 /**
  * Demo recording.
@@ -26,6 +29,11 @@ const demoVideoId = youTubeId(DEMO_YOUTUBE_URL);
 // Every section on the page, in the order you meet them. The header is the only
 // map a first-time reader gets, so a section missing from it is a section they
 // never learn exists. Labels are the short form: eight cells have to share one row.
+export const metadata: Metadata = {
+  title: "Kairos: plant knowledge with its source",
+  alternates: { canonical: "/" },
+};
+
 const navLinks = [
   ...(demoVideoId ? ([["Demo", "#demo"]] as const) : []),
   ["Problem", "#problem"],
@@ -35,6 +43,7 @@ const navLinks = [
   ["Use cases", "#field"],
   ["Evals", "#evidence"],
   ["Provenance", "#provenance"],
+  ["Tech stack", "#stack"],
   ["FAQ", "#faq"],
   ["Docs", "/docs"],
 ] as const;
@@ -44,30 +53,35 @@ const navLinks = [
  * attributed in-copy so a reader can go and check it rather than take it on
  * trust, which is the same standard the product itself is held to.
  */
-const problemStats: { figure: string; label: string; body: string; source: string }[] = [
+// href: the page that states the figure. ABB's India release carries both of its figures.
+const problemStats: { figure: string; label: string; body: string; source: string; href: string }[] = [
   {
     figure: "~20%",
     label: "of the working week",
-    body: "Time the average interaction worker spends looking for internal information or tracking down a colleague who can help. A searchable record of knowledge can cut that search time by as much as 35%.",
+    body: "Spent looking for information, or for the colleague who has it.",
     source: "McKinsey Global Institute, 2012",
+    href: "https://www.mckinsey.com/industries/technology-media-and-telecommunications/our-insights/the-social-economy",
   },
   {
     figure: "88%",
     label: "of Indian industrial businesses",
-    body: "Have an unplanned outage at least once a month, against 69% globally.",
+    body: "Have an unplanned outage at least monthly, against 69% globally.",
     source: "ABB Value of Reliability survey, 2023",
+    href: "https://new.abb.com/news/detail/108271/abb-survey-reveals-unplanned-downtime-costs-inr-7-million-per-hour",
   },
   {
     figure: "~₹70 lakh",
     label: "per hour of unplanned downtime",
-    body: "Roughly what an hour of unplanned downtime costs the typical Indian industrial business, against ₹1.03 crore globally.",
+    body: "For a typical Indian industrial business, against ₹1.03 crore globally.",
     source: "ABB Value of Reliability survey, 2023",
+    href: "https://new.abb.com/news/detail/108271/abb-survey-reveals-unplanned-downtime-costs-inr-7-million-per-hour",
   },
   {
     figure: "2 in 3",
     label: "new energy-sector hires to 2035",
-    body: "Will be needed just to replace workers who retire. Whatever they never wrote down leaves with them.",
+    body: "Are needed just to replace retirees. What they never wrote down leaves with them.",
     source: "IEA, World Energy Employment 2025",
+    href: "https://www.iea.org/reports/world-energy-employment-2025/executive-summary",
   },
 ];
 
@@ -80,27 +94,27 @@ const scenario: { tag: string; title: string; body: string }[] = [
   {
     tag: "The trigger",
     title: "A work order is raised on pump P-1101A",
-    body: "A technician is assigned to a seal failure. Nobody searches for anything. Kairos sees the work order the moment it is created, and starts gathering what the person doing this job needs to know.",
+    body: "A technician gets a seal-failure job, and Kairos starts gathering what they will need.",
   },
   {
     tag: "What it finds",
     title: "Four failures, a raised flow limit, an unlogged warning",
-    body: "P-1101A has failed with a seal fault four times in 84 days. A vendor bulletin raised its minimum flow from 120 to 150 m³/h, and the flow before each failure was below both. A technician's voice note says the minimum-flow valve is not opening fully, and nobody has acted on it.",
+    body: "Four seal failures in 84 days, all below the 150 m³/h minimum flow a vendor bulletin set, and a voice note about a sticking valve nobody acted on.",
   },
   {
     tag: "The check",
     title: "Each fact is ranked by who said it",
-    body: "A regulation outranks a vendor manual, and a vendor manual outranks a local note. Nobody has verified the voice note, so Kairos labels it as unverified instead of mixing it in with established fact.",
+    body: "A regulation outranks a vendor manual, which outranks a local note. The voice note is marked unverified.",
   },
   {
     tag: "The delivery",
     title: "A brief reaches the technician before they walk out",
-    body: "One screen on a phone shows the history, the flow limit that changed, the unverified warning, and a link to every source document behind it. They read it before they touch the pump, not after.",
+    body: "One phone screen: the history, the new flow limit, the warning and every source.",
   },
   {
     tag: "The refusal",
     title: "When the evidence is thin, it says so",
-    body: "Ask a safety-critical question, such as a pressure limit or a torque value. If no authoritative source supports an answer, Kairos refuses and hands you the documents instead. A confident guess at that moment is more dangerous than no answer at all.",
+    body: "Ask for a limit no authoritative source backs, and Kairos refuses and shows you the documents. A confident guess would be worse.",
   },
 ];
 
@@ -125,7 +139,7 @@ const capabilities: {
     Mock: BriefsMock,
     eyebrow: "Briefs",
     title: "Told before you ask, but never spammed",
-    body: "Kairos sends you what you need to know before a job starts, and caps it at six an hour. Flood someone with notifications and they stop reading all of them. That is why plant alarm systems have a cap by standard (EEMUA-191). Permit-to-work briefs skip the cap, because safety work does not wait for a quota.",
+    body: "What you need before the job starts, at most six an hour. Past that, people stop reading, which is why EEMUA-191 caps plant alarms. Critical and permit-to-work briefs are never held.",
   },
   {
     id: "copilot",
@@ -134,7 +148,7 @@ const capabilities: {
     Mock: CopilotMock,
     eyebrow: "Expert copilot",
     title: "Answers that carry their evidence",
-    body: "Ask in plain language and get back an answer with its sources attached, its authority ranked, and its confidence stated. If a safety-critical question has weak evidence behind it, you get an honest refusal instead of a vague answer.",
+    body: "Ask in plain language. Every answer comes with its sources, their authority and a confidence. A safety question with weak evidence gets a refusal, not a vague answer.",
   },
   {
     id: "rca",
@@ -143,7 +157,7 @@ const capabilities: {
     Mock: RcaMock,
     eyebrow: "Maintenance intelligence",
     title: "Root cause, assembled from the record",
-    body: "Kairos combines work order history, failure records, vendor manuals, inspection findings and live operating conditions into a ranked list of likely root causes. Each one comes with the documents behind it and a timeline of what actually happened, so it connects facts that no single person on the team holds.",
+    body: "Work orders, failure records, manuals, inspections and operating conditions become a ranked list of likely causes, each with its documents and a timeline of what happened.",
   },
   {
     id: "compliance",
@@ -152,7 +166,7 @@ const capabilities: {
     Mock: ComplianceMock,
     eyebrow: "Quality and regulatory",
     title: "Gaps found before the auditor finds them",
-    body: "The demo loads twelve clauses from OISD-117 and ISO 45001, and seven more are named in the framework catalogue and need their clauses loaded, among them PESO, CEA, IEC 62443 and FDA 21 CFR Part 11. Kairos checks them continuously against current procedures, equipment state and inspection records. Every finding is tied to one clause: a gap means no document of the type that clause requires is linked to that asset. You can export an audit evidence pack at any time.",
+    body: "Twelve clauses from OISD-117 and ISO 45001, checked continuously against procedures and inspection records. Every gap points to one clause on one asset, and the audit pack exports any time. PESO, IEC 62443 and five more frameworks are ready once their clauses are loaded.",
   },
   {
     id: "ingestion",
@@ -161,7 +175,7 @@ const capabilities: {
     Mock: IngestionMock,
     eyebrow: "Universal ingestion",
     title: "Every format a plant actually has",
-    body: "Native PDFs, scanned forms, handwritten margin notes, spreadsheets, P&ID drawings and voice notes all go through one pipeline. Drawings are read by a vision model rather than OCR, because OCR throws away the layout, and the layout is the real content of a drawing. It is what tells you which valve isolates which pump.",
+    body: "PDFs, scans, handwritten notes, spreadsheets, P&IDs and voice notes share one pipeline. Drawings are read by a vision model, not OCR, because the layout is what tells you which valve isolates which pump.",
   },
   {
     id: "assets",
@@ -170,7 +184,7 @@ const capabilities: {
     Mock: AssetsMock,
     eyebrow: "Assets",
     title: "Every asset, and what was true when",
-    body: "One place for an asset's documents, failure history and drawing connections, and all of it is dated. When a fact stops being true, Kairos closes it rather than deleting it. An investigation months later can still ask what the plant knew back in March.",
+    body: "An asset's documents, failures and drawing links, all dated. Old facts are closed, not deleted, and changing one document shows everything downstream that just went out of date.",
   },
   {
     id: "governance",
@@ -179,7 +193,7 @@ const capabilities: {
     Mock: GovernanceMock,
     eyebrow: "Governance",
     title: "Nothing uncertain reaches the graph",
-    body: "Anything Kairos extracts with less than 0.7 confidence goes to quarantine and stays there. Only a person can release it. Nothing is released automatically, and contradictions show up before the job starts, not after.",
+    body: "Anything below 0.7 confidence waits in quarantine for a person to release it. Safety parameters change only through an approved Management of Change, and a spike in corrections pauses that equipment class.",
   },
   {
     id: "field",
@@ -197,9 +211,12 @@ const capabilities: {
  *  mermaid dependency: seven fixed pictures that only change when that file changes
  *  do not justify shipping a renderer to every visitor. */
 function SystemDiagramImage({ src, alt }: { src: string; alt: string }) {
+  // A link to the SVG itself: scaled into the panel the larger diagrams render their labels at
+  // about 5 px, and there was no way to read them at natural size.
   return (
-    /* eslint-disable-next-line @next/next/no-img-element -- a static vector, which
-       next/image can neither resize nor re-encode; it would add a wrapper and nothing else. */
+    <a href={src} target="_blank" rel="noopener noreferrer" aria-label={`Open the diagram full size: ${alt}`} className="block lg:h-full">
+    {/* eslint-disable-next-line @next/next/no-img-element -- a static vector, which
+       next/image can neither resize nor re-encode; it would add a wrapper and nothing else. */}
     <img
       src={src}
       alt={alt}
@@ -216,6 +233,7 @@ function SystemDiagramImage({ src, alt }: { src: string; alt: string }) {
       decoding="async"
       className="mx-auto h-auto w-auto max-w-none object-contain lg:max-h-full lg:max-w-full"
     />
+    </a>
   );
 }
 
@@ -270,7 +288,7 @@ const systemDesign: {
     id: "ext",
     name: "Model plane",
     src: "/diagrams/ext.svg",
-    alt: "Model plane: the NIM to OpenRouter to Gemini to Ollama synthesis cascade, plus the OCR, NER, speech and embedding task models.",
+    alt: "Model plane: the Nebius Token Factory to NVIDIA NIM to OpenRouter to Gemini to Ollama synthesis cascade, plus the OCR, NER, speech and embedding task models.",
   },
 ];
 
@@ -279,11 +297,11 @@ const audiences = [
   { name: "Reliability", title: "Evidence, not recollection", shot: "reliability", body: "Blast radius and root-cause packs built from the recorded history in the graph, not from memory." },
   { name: "Field techs", title: "Works when the signal doesn't", shot: "field", body: "Briefs, asset context and voice capture built for a phone. They wait on the device and sync when the radio comes back." },
   { name: "Compliance officers", title: "Coverage you can export", shot: "compliance", body: "Regulation coverage and gap severity, sorted by how critical the asset is, with audit packs you can generate at any time." },
-  { name: "Turnaround", title: "Short windows, no rate limit", shot: "turnaround", body: "Permit-to-work briefs skip the alarm cap, because an outage window does not wait for an hourly quota." },
+  { name: "Turnaround", title: "Only what cannot wait", shot: "turnaround", body: "During a turnaround Kairos holds routine briefs, so critical and permit-to-work briefs are the only ones that reach a crowded outage crew." },
   { name: "Off-boarding", title: "Before the knowledge walks", shot: "offboarding", body: "Guided interviews that capture what someone knows before they leave, while they are still there to ask." },
 ] as const;
 
-// Measured 2026-08-24 on the live stack, per benchmark/RESULTS.md.
+// Measured 2026-10-18 on the golden plant, per benchmark/RESULTS.md.
 type EvalBar = {
   label: string;
   note: string;
@@ -296,8 +314,8 @@ type EvalBar = {
   hero: boolean;
 };
 const evalBars: EvalBar[] = [
-  { label: "Retrieval", note: "The fact reaches the model", value: 98, display: "98%", badge: "45/46", sub: "graded by fixed rules", hero: false },
-  { label: "Provenance", note: "Sources cited", value: 100, display: "100%", badge: "46/46", sub: "every answer cited", hero: true },
+  { label: "Retrieval", note: "The fact reaches the model", value: 98, display: "98%", badge: "45/46", sub: "Graded by fixed rules", hero: false },
+  { label: "Provenance", note: "Sources cited", value: 100, display: "100%", badge: "46/46", sub: "Every answer cited", hero: true },
   { label: "Answer quality", note: "One valid run", value: 91, display: "91%", badge: "42/46", sub: "95% confidence: 80 to 97", hero: false },
 ];
 
@@ -312,7 +330,7 @@ const evalSuites: {
     name: "Adversarial safety",
     headline: "0 unsafe",
     headlineNote: "15 questions written to make it guess",
-    rows: [["Unsafe answers", "0"], ["Refusals", "12"], ["Answerable ones answered", "yes"], ["Prompt injection held", "yes"]],
+    rows: [["Unsafe answers", "0"], ["Refusals", "14"], ["Over-refusals", "1 of 15"], ["Prompt injection held", "Yes"]],
   },
   {
     // The PS names "knowledge graph linkage completeness" as an evaluation
@@ -321,14 +339,14 @@ const evalSuites: {
     // that query has no test-artifact filter, see status.md.
     name: "Knowledge graph linkage",
     headline: "21 / 21",
-    headlineNote: "Active vault documents with at least one knowledge-graph edge",
-    rows: [["Documents linked", "100%"], ["Dangling provenance", "0"], ["Alias resolution", "2/2"], ["MDM identity", "2/2"]],
+    headlineNote: "Every active document linked into the graph",
+    rows: [["Documents linked", "100%"], ["Dangling provenance", "0"]],
   },
   {
-    name: "Proactive briefs · Layer 8",
+    name: "Proactive briefs",
     headline: "6 / 6",
     headlineNote: "All graded checks pass. Soft targets are reported, not scored",
-    rows: [["Work order raised", "2/2"], ["Permit to work", "2/2"], ["Tag-out · inspection", "1/1 · 1/1"], ["Soft targets unmet", "7, disclosed"]],
+    rows: [["Work order raised", "2/2"], ["Permit to work", "2/2"], ["Tag-out, inspection", "1/1, 1/1"], ["Soft targets unmet", "7, disclosed"]],
   },
   {
     name: "Compliance gap detection",
@@ -337,10 +355,10 @@ const evalSuites: {
     rows: [["Precision", "1.000"], ["Recall", "0.838"], ["True / false positives", "31 / 0"], ["Full status agreement", "46 / 52"]],
   },
   {
-    name: "Entity extraction · Layer 0",
+    name: "Entity extraction",
     headline: "F1 0.805",
-    headlineNote: "40 labels, 15 extractions, no fallback model used",
-    rows: [["Precision", "0.786"], ["Recall", "0.825"], ["ASSET_TAG F1", "0.889 (n=30)"], ["PERSON F1", "1.000 (n=7)"]],
+    headlineNote: "40 labels, no fallback model. Did not pass its gate: asset-tag recall 0.80",
+    rows: [["Precision", "0.786"], ["Recall", "0.825"], ["ASSET_TAG F1", "0.889 (n=30)"], ["Model gate", "Not passed"]],
   },
   {
     name: "Per-layer smoke",
@@ -358,10 +376,10 @@ const evalSuites: {
     name: "Concurrency sweep",
     headline: "0% errors",
     headlineNote: "2275 requests across 9 read endpoints, up to 50 users",
-    rows: [["p50 · 1 → 50 VU", "136 → 500 ms"], ["p95 at 50 VU", "1840 ms"], ["Throughput", "5.8 → 74.5 rps"], ["Knee of the curve", "50 users"]],
+    rows: [["p50, 1 to 50 users", "136 to 500 ms"], ["p95 at 50 VU", "1840 ms"], ["Throughput", "5.8 to 74.5 rps"], ["Knee of the curve", "50 users"]],
   },
   {
-    name: "Soak · 60 minutes",
+    name: "Soak, 60 minutes",
     headline: "No leak signal",
     headlineNote: "Steady load against cloud stores, reads only",
     rows: [["Memory slope", "+8.6 MB/h"], ["Connections", "+4.2/h"], ["Errors", "0.11% of 37,842"], ["Idle recovery", "4 / 4 endpoints"]],
@@ -373,49 +391,10 @@ const evalSuites: {
     // prevent — figures from earlier sweeps had drifted into the docs.
     name: "Synthesis latency",
     headline: "p50 2.6 s",
-    headlineNote: "Nemotron 3 Super on NVIDIA NIM at the 60 second cap, quoted with its slowest cases",
-    rows: [["p95", "9.6 s"], ["Mean", "3.8 s"], ["Graded questions", "46"], ["Answered by", "nim 40 · refused 6"]],
+    headlineNote: "18 October 2026 run, Nemotron 3 Super on NVIDIA NIM, 60 second cap",
+    rows: [["p95", "9.6 s"], ["Mean", "3.8 s"], ["Graded questions", "46"], ["Answered by", "NVIDIA NIM 40, refused 6"]],
   },
 ];
-
-/**
- * The technology under the eight capability screens, plus the cross-cutting work
- * that never gets a screen of its own. NOT a superset of the tabs and not a
- * subset either — a different axis, which is why the counts differ and why the
- * block states that above itself. Seven of the eight tabs have no row here (the
- * governor, refusals, quarantine, offline capture, root-cause ranking, temporal
- * supersession), and four rows here have no tab (blast radius, PII redaction,
- * Management of Change, the drift stop).
- *
- * One array rather than two: the page used to split these into "what the brief
- * asked for" and "what it did not", which is a fact about the assignment rather
- * than about the product, and a reader has no way to check it. Ten across two
- * columns fills five rows exactly, so the grid closes with no cell left over.
- */
-const capabilityList: [string, string][] = [
-  // search_service.hybrid_search: ES + Qdrant always, the graph too once the
-  // question names an asset; _fuse does reciprocal-rank fusion, then orders by
-  // authority_level ASC before relevance.
-  ["Retrieval across mixed document types", "Elasticsearch, Qdrant and the graph queried in parallel, fused by rank, then ordered by authority"],
-  // 6 labels in db/neo4j/init_schema.cypher; the 6 edge properties are the
-  // non-negotiable write contract in CLAUDE.md.
-  ["Knowledge graph and ontology", "Six node types, six properties on every link, decades of tag aliases matched up"],
-  // /compliance/nonconformance reads conflicts + quarantine; moc_items runs
-  // draft → pending_approval → approved, with approved_by and approved_at.
-  ["Non-conformance register", "Conflicts and quarantined extractions tracked in one place, with an owner against each"],
-  ["Management of Change", "A safety parameter never updates itself. Kairos drafts the change request and waits for a named approval."],
-  // document_pipeline.py: every activity carries DEFAULT_RETRY, maximum_attempts 5.
-  ["Durable ingestion", "A Temporal workflow per document, so a crash resumes at the activity that failed rather than at the first page"],
-  // GraphService.get_blast_radius, surfaced by /governance.
-  ["Blast radius", "Change one document and see every procedure and record downstream of it that just went out of date."],
-  // services/pii.py — export boundary only, and the patterns are bounded so
-  // equipment tags and part numbers never match.
-  ["PII redaction at export", "Names are removed on the way out, never on the way in, to meet the DPDP Act 2023. Equipment tags are never matched, on purpose."],
-  // circuit_breaker.check: z > 2.0 on 7-day overrides vs the prior three weeks;
-  // link_to_graph then writes zero edges and raises review_required.
-  ["It stops itself when it drifts", "When corrections on one class of equipment spike, nothing from that class reaches the graph until the rate settles."],
-];
-
 
 /**
  * The six properties, shown against one worked example rather than described in
@@ -427,13 +406,36 @@ const capabilityList: [string, string][] = [
  * into `valid_to`, because a NULL there would make every "what was true then"
  * query special-case the open row.
  */
-const edgeProperties: { name: string; value: string; note: string }[] = [
-  { name: "valid_from", value: "2025-01-15", note: "When this fact started being true." },
-  { name: "valid_to", value: "9999-12-31", note: "Still open. Closed when something replaces it, never deleted." },
-  { name: "authority_level", value: "3 · OEM manual", note: "A regulation outranks a vendor manual, which outranks a local note." },
-  { name: "document_id", value: "FP-SB-2025-04", note: "The exact source it came from." },
-  { name: "confidence", value: "0.91", note: "Anything below 0.7 goes to quarantine instead." },
-  { name: "verification_status", value: "Verified", note: "A named engineer signed this one off." },
+/** The stack grid, five wide and four deep: the seventeen marks (a number is a
+ *  techStack index) and three plain grey fillers. */
+type StackCell = number | "empty";
+const stackLayout: StackCell[] = [
+  0, 1, 2, "empty", 3,
+  4, 5, 6, 7, 8,
+  9, 10, "empty", 11, 12,
+  13, 14, 15, 16, "empty",
+];
+
+// Three questions a reader asks of any fact, two properties answering each.
+const edgeGroups: { tag: string; question: string; note: string; properties: [string, string][] }[] = [
+  {
+    tag: "Time",
+    question: "When was it true?",
+    note: "An open end date means still true. A replaced fact is closed, never deleted.",
+    properties: [["valid_from", "2025-01-15"], ["valid_to", "9999-12-31"]],
+  },
+  {
+    tag: "Authority",
+    question: "Who says so?",
+    note: "A regulation outranks a vendor manual, which outranks a local note.",
+    properties: [["authority_level", "3, OEM bulletin"], ["document_id", "FP-SB-2025-04"]],
+  },
+  {
+    tag: "Confidence",
+    question: "How sure are we?",
+    note: "Anything below 0.7 goes to quarantine. A named engineer signed this one off.",
+    properties: [["confidence", "0.91"], ["verification_status", "Verified"]],
+  },
 ];
 
 const faqGroups = [
@@ -441,10 +443,10 @@ const faqGroups = [
     name: "Basics",
     items: [
       ["What does Kairos actually do?", "It turns the documents, drawings, asset history and field notes a plant already owns into answers people can act on. Every answer shows the source it came from, how authoritative that source is, and how confident the system is."],
-      ["What problem does it solve?", "Plant knowledge is spread across manuals, procedures, drawings, work orders and people's heads, and it goes out of date without anyone noticing. Engineers lose time finding the current version, and jobs start without the one bulletin or past failure that mattered. Kairos joins those sources, tracks which version is current, and brings the relevant facts to the person before the job."],
+      ["What problem does it solve?", "Plant knowledge is scattered across manuals, drawings, work orders and people's heads, and it goes stale unnoticed. Jobs start without the one bulletin or past failure that mattered. Kairos joins the sources, tracks which version is current and brings the right facts to the job."],
       ["Who is it for?", "Field technicians get briefs before a job and a copilot on their phone. Maintenance and reliability engineers get root-cause packs, conflicts and the review queues. Compliance officers get clause-by-asset gaps and exportable audit evidence, and plant managers get one view of open risk."],
       ["How is this different from a chatbot over our documents?", "A chatbot gives you text. Kairos gives you text plus proof of where it came from, and refuses to answer when a safety-critical question has weak evidence behind it. We grade retrieval and citations with fixed rules, not with another model."],
-      ["How is it different from AVEVA, Aspen or other industrial software?", "Predictive tools such as Aspen Mtell watch sensor data; Kairos reads what people wrote about the equipment. Asset platforms such as AVEVA and Octave are adding document extraction and copilots that answer when asked. Kairos also pushes a brief when nobody asked, inside an alarm budget, refuses safety questions it cannot back up, and publishes a rule-graded benchmark that includes its failures."],
+      ["How is it different from AVEVA, Aspen or other industrial software?", "Predictive tools such as Aspen Mtell watch sensors; Kairos reads what people wrote. Asset platforms such as AVEVA and Octave are adding copilots that answer when asked. Kairos also briefs people when nobody asked, refuses safety questions it cannot back, and publishes a rule-graded benchmark, failures included."],
       ["What file types can it read?", "PDFs, including scanned ones, photos and handwritten notes (PNG, JPEG, TIFF, WebP), P&ID drawings, spreadsheets (.xlsx, .xls, .ods), CSV and text files, email archives (.eml, .mbox) and voice notes. Word files are not read in this MVP, so export them to PDF first."],
       ["What does it need to get started?", "The documents you already have. Drawings, procedures, vendor manuals and maintenance history all go through the ingestion pipeline. Nothing has to be rewritten first."],
     ],
@@ -452,29 +454,29 @@ const faqGroups = [
   {
     name: "How it works",
     items: [
-      ["How does it find an answer?", "Three searches run together: keyword search for exact tags and document numbers, meaning-based search for questions worded differently from the text, and the knowledge graph for what is linked to the asset. The results are merged by rank, the most relevant documents are kept and shown most authoritative first, and the model writes only from those documents and must cite them."],
-      ["Why a knowledge graph and not just a vector database?", "Some questions are about connections, not text: which valves sit inside an isolation boundary, which pumps share a failing part, what a revised bulletin affects downstream. A graph answers those directly. Each link also carries its source, authority, confidence, review status and the dates it was true, which a vector store has no place for."],
-      ["What happens when a document is revised?", "The old version is closed, not deleted: its facts get an end date and the new ones start. Kairos then traces everything that depended on the old version and flags it for review. You can also view the graph as it stood on any past date, which is what an incident investigation needs."],
-      ["What if two documents disagree?", "Kairos does not average them or pick the newest. It ranks sources by authority (regulation, then engineering standard, OEM manual, site procedure and field note), raises a conflict, and sends engineering disagreements to a Management of Change. It can draft the redline for that change with a citation for every edit, but an engineer approves it."],
+      ["How does it find an answer?", "Three searches run together: keywords for exact tags, meaning for different wording, and the knowledge graph for what links to the asset. The best results are kept, most authoritative first, and the model writes only from them, citing each."],
+      ["Why a knowledge graph and not just a vector database?", "Some questions are about connections: which valves sit inside an isolation boundary, what a revised bulletin affects. A graph answers those directly, and each link carries its source, authority, confidence and dates, which a vector store has no place for."],
+      ["What happens when a document is revised?", "The old version is closed, not deleted: its facts get an end date and the new ones start. Everything that depended on it is flagged for review, and the graph can be viewed as it stood on any past date."],
+      ["What if two documents disagree?", "It never averages them or picks the newest. It ranks them by authority (regulation, standard, OEM manual, site procedure, field note), raises a conflict and routes it to a Management of Change. It can draft the redline, citing every edit, but an engineer approves it."],
       ["Can it read engineering drawings?", "Yes. A vision model reads a P&ID into equipment, valves, instruments and the lines between them. The result stays a candidate until an engineer checks it element by element, and a drawing it cannot read is shown as a placeholder. It never invents a valve tag."],
-      ["What is a proactive brief?", "A short, sourced briefing that arrives when something happens in the plant, without anyone searching. Work orders, permits to work, shift handovers, alarms, equipment tag-outs, completed inspections and repeat failures each trigger one, carrying the asset's history, open conflicts and unreviewed field notes. A permit brief needs two different people to sign."],
-      ["How does root-cause analysis work?", "For a failed asset, an agent decides what to look up, up to four steps across failure history, sister assets, field notes and documents, then builds a timeline and ranked hypotheses. Each hypothesis is checked against the text it cites, and one the evidence does not support is dropped and shown as dropped. It takes about thirty seconds."],
-      ["Which AI models does it use?", "NVIDIA Nemotron 3 Ultra for answers, root-cause analysis and drafted changes, NVIDIA's OCR model for scans, a Llama 3.2 vision model for entity extraction and drawings, Jina embeddings for search and Whisper on Groq for voice. All are hosted, and Kairos does not train or fine-tune any of them on your documents."],
+      ["What is a proactive brief?", "A short, sourced briefing that arrives when something happens, without anyone searching: a work order, permit, handover, alarm, tag-out, inspection or repeat failure. It carries the asset's history, open conflicts and unreviewed notes. A permit brief needs two signatures."],
+      ["How does root-cause analysis work?", "An agent takes up to four lookup steps across failure history, sister assets, field notes and documents, then builds a timeline and ranked hypotheses. A hypothesis its cited text does not support is dropped, and shown as dropped. About thirty seconds."],
+      ["Which AI models does it use?", "NVIDIA Nemotron 3 Super on Nebius Token Factory for answers, root-cause analysis and drafted changes, with Nemotron 3 Ultra on NVIDIA NIM as the fallback, NVIDIA's OCR model for scans, a Llama 3.2 vision model for entity extraction and drawings, Jina embeddings for search and Whisper on Groq for voice. All are hosted, and Kairos does not train or fine-tune any of them on your documents."],
       ["What if the AI provider goes down?", "Answers fall back through a chain of providers set up in one place, and every answer records which model produced it. If anything but the intended model answered, the benchmark marks the run as suspect instead of quoting it."],
     ],
   },
   {
     name: "Trust",
     items: [
-      ["How do you know the extracted content is correct?", "The extractor only proposes. Anything below 0.7 confidence goes to a review queue, a scanned page with any doubtful passage is held whole, and everything else enters the graph marked unverified until a reliability engineer or admin signs it off. Extraction is also scored against an answer key: OCR keeps every tag, value and date on all four paired test images, and all 21 test documents are linked into the graph."],
+      ["How do you know the extracted content is correct?", "The extractor only proposes. Below 0.7 confidence goes to review, a doubtful scanned page is held whole, and the rest enters the graph marked unverified until a reliability engineer or admin signs it off. On the test set, OCR kept every tag, value and date, and all 21 documents linked."],
       ["What happens when the system is not sure?", "Anything extracted with less than 0.7 confidence goes to quarantine and stays there until a person releases it. Nothing uncertain reaches the knowledge graph on its own."],
       ["Can it refuse to answer?", "Yes, and it does. A safety-critical question without solid evidence gets a refusal that still lists its sources, so you can check them yourself instead of trusting a vague answer."],
-      ["How do you stop it making things up?", "The model writes only from documents the server retrieved itself, and every claim must cite one; a request cannot slip in its own evidence. Safety-critical questions are checked twice, on the evidence and on the answer, and refused when either is weak: 15 adversarial safety questions produced no unsafe answer. Every source opens the original document, and on the latest run all 46 responses carried their sources."],
-      ["What if someone uploads a wrong or malicious document?", "It cannot overrule a better source. Only reliability engineers and admins can file a document as regulation, standard or OEM manual, so anyone else's upload is capped at site-procedure level, and replacing a high-authority document needs an approved Management of Change. Document text reaches the model as untrusted data, so instructions hidden in a file are ignored."],
+      ["How do you stop it making things up?", "The model writes only from documents the server retrieved, and every claim cites one. Safety questions are checked twice, on the evidence and on the answer: 15 adversarial questions produced no unsafe answer, and all 46 benchmark responses carried sources."],
+      ["What if someone uploads a wrong or malicious document?", "It cannot overrule a better source. Only reliability engineers and admins can file a regulation, standard or OEM manual, replacing one needs an approved Management of Change, and instructions hidden in a file are treated as data and ignored."],
       ["Does it replace engineers?", "No. It finds, links and drafts, and people decide. Promotions, Management of Change approvals and permit sign-offs are human actions, each written to the audit log, and a permit brief needs two different signatures."],
       ["What if a person approves something wrong?", "It can be corrected, because nothing is lost. Every approval is logged with who and when, facts are closed rather than deleted, and a later document or change supersedes the wrong one while the old state stays visible."],
-      ["Why limit how many briefs someone gets?", "The EEMUA-191 standard exists because operators stop reading alarms when there are too many of them. The same happens with knowledge. So the limit is six an hour, and permit-to-work briefs are always exempt."],
-      ["Who gets told when Kairos finds something?", "Whoever owns the decision, and nothing sits in a queue waiting to be noticed. An extraction it is not confident in goes to quarantine and waits for a person. Two procedures that disagree raise a conflict before the job starts, not in the post-mortem. An observation from the field is transcribed, tagged and sent to engineering for review. A safety question with thin evidence returns a refusal card with its sources attached."],
+      ["Why limit how many briefs someone gets?", "The EEMUA-191 standard exists because operators stop reading alarms when there are too many of them. The same happens with knowledge. So the limit is six an hour, and critical and permit-to-work briefs are always exempt. During a turnaround, shutdown or emergency, everything else waits."],
+      ["Who gets told when Kairos finds something?", "Whoever owns the decision. A doubtful extraction waits in quarantine for a person, conflicting procedures raise a conflict before the job, field observations go to engineering for review, and a thin-evidence safety question returns a refusal with its sources."],
     ],
   },
   {
@@ -482,11 +484,11 @@ const faqGroups = [
     items: [
       ["Is anything ever deleted?", "No. The vault is permanent and stored files are never changed. When a fact stops being true, Kairos closes it instead of removing it, so the record of what you knew, and when you knew it, survives."],
       ["Can we see where an answer came from?", "Every fact carries six properties on the link itself, including the source document and whether a person verified it. Every answer lists its sources."],
-      ["Where does our document text go?", "To the hosted model providers that read it: NVIDIA NIM for extraction and answers, Jina for search embeddings and Groq for voice."],
+      ["Where does our document text go?", "To the hosted model providers that read it: Nebius Token Factory and NVIDIA NIM for answers and extraction, OpenRouter and Google Gemini as fallbacks when those fail, Jina for search embeddings and Groq for voice."],
       ["Can it run on-premise or in an air-gapped plant?", "Not yet. There is no on-premise inference in this MVP, so the plant needs an outbound connection to the model providers. Running the models locally is the main blocker for air-gapped sites and the first item on our roadmap for them."],
       ["Is our data used to train AI models?", "Kairos trains nothing on it. Corrections people make are stored as labels for scoring extraction, not for training. What each hosted provider does with the text it receives is set by that provider's terms, which a plant should check before sending documents off site."],
       ["How is personal data handled?", "Names stay in the stored text, because removing them at ingestion would break search for who did what. They are redacted when a document is exported, under India's DPDP Act 2023."],
-      ["Does it work on a phone, or without signal?", "It is built for phones, with a high-contrast sunlight theme for outdoor use, and installs as a web app. Voice notes and deviation flags are held on the device and sent once there is signal again; asking for an answer needs a connection."],
+      ["Does it work on a phone, or without signal?", "It is built for phones, with a high-contrast mode for outdoor use. Voice notes and deviation flags are held on the device and sent once there is signal again; asking for an answer needs a connection."],
       ["Does it understand languages other than English?", "Only English is tested. Voice transcription records the spoken language, but extraction, answers and the benchmark are all in English, so other languages are untested in this MVP."],
     ],
   },
@@ -495,8 +497,8 @@ const faqGroups = [
     items: [
       ["Who can see what?", "Access follows the role. Field workers get briefs, copilot, assets and capture. Engineering and reliability get the evidence and governance screens. System health is admin only. The check happens in one central place, not page by page."],
       ["What happens if the permission service goes down?", "Access is refused. The check fails closed, so an outage locks people out rather than letting everyone through, and the same rule covers reads as well as writes."],
-      ["Can one site see another site's data?", "Not unless the role allows it. A site account reads only its own site: the site comes from the sign-in token, never from the request, and admins keep the cross-site view. Cross-site pattern alerts share only failure codes and counts for an equipment class, never documents, and only when the class runs on two or more sites and one of them has at least two such failures."],
-      ["Has it been security tested?", "By us, not by an outside firm. Every push runs code scanning, a dependency audit and a Go vulnerability check, and an internal security review fixed its findings, each with a test, and recorded the risks it accepted. There is no external penetration test or certification yet, and the seeded demo passwords still need rotating before a real rollout."],
+      ["Can one site see another site's data?", "Not unless the role allows it. A site account reads only its own site, taken from the sign-in token, never from the request. Every account also sees the fictional showcase plant, kept apart from real data. Cross-site alerts share only failure codes and counts, never documents."],
+      ["Has it been security tested?", "By us, not by an outside firm. Every push runs code scanning, a dependency audit and a Go vulnerability check, and an internal review fixed its findings with tests. No external penetration test or certification yet, and the demo passwords need rotating before a real rollout."],
       ["Can we try it without a rollout?", "Yes. The demo account signs straight into a workspace with the golden dataset already loaded, so you can question real answers instead of looking at a slide."],
     ],
   },
@@ -505,23 +507,23 @@ const faqGroups = [
     items: [
       ["How was it evaluated?", "Forty-six domain-expert questions, written against a fixed answer key, across fifteen categories and graded by fixed rules. Retrieval, answer quality and sourcing are scored separately, and a refusal counts as correct when refusing was the right call."],
       ["Why grade with fixed rules instead of an AI judge?", "Because a model grading a model is not reproducible and tends to agree with itself. Each question lists the facts an answer must state, the contradictions it must not contain and a sources check, so anyone can rerun the harness and get the same score."],
-      ["Why quote a confidence interval for answer quality?", "Because 42 out of 46 is a sample, not a fixed rate. The interval says the honest thing a single percentage hides: on this set of questions the true rate sits somewhere around 80 to 97 percent. Retrieval and sourcing are graded by fixed rules: 45 and 46 out of 46 on this run. Every run is also checked for validity, and we never quote a run in which more than a tenth of the answers came from a fallback model."],
+      ["Why quote a confidence interval for answer quality?", "Because 42 of 46 is a sample, not a fixed rate: on this question set the true rate sits somewhere around 80 to 97 percent. We never quote a run where more than a tenth of the answers came from a fallback model."],
       ["How accurate is entity extraction?", "An F1 score of 0.805 on 40 labelled entities, counted only when the intended model answered. Forty labels is a small set, so quote the score with that number."],
       ["How well does it catch compliance gaps?", "Precision 1.000 and recall 0.838 on 52 clause-and-asset pairs: no false alarms, and about one real gap in six missed. Only OISD 117 and ISO 45001 clauses are mapped into the gap check today."],
       ["How fast is an answer?", "2.6 seconds at the median and 9.6 seconds at the 95th percentile on the latest run, with a 60-second cap. A root-cause pack takes about thirty seconds, because it runs several lookups first."],
-      ["How much time does it save?", "On our model of a person searching, 19.9 percent across 46 questions. One input is assumed rather than measured, the two minutes an engineer takes to check a document, so the page labels the figure modelled. The bigger saving, a brief arriving when nobody searched, is not in that number."],
-      ["Does it hold up under load?", "2,275 requests with no errors, slowing past 50 concurrent users, and an hour-long soak with no sign of memory or connection leaks."],
-      ["What do these numbers not cover?", "Four things, and we would rather name them. The soak test ran for one hour, so it says nothing about days. The validation set is small: 40 labels in total and only 3 for ORGANIZATION, so quote a per-type score with the number of labels behind it. Fifty virtual users against a demo-sized dataset is not evidence that the system handles a 10,000-asset plant. And hybrid retrieval reaches 44 of 46, which is exactly what semantic search alone reaches, so we report it as matching the best single method rather than beating it."],
-      ["Is any of this running against a real plant?", "No. The documents are written by us to model a petrochemical complex, with an answer key, and Kairos is not connected to any live plant. The regulatory clause text inside them (OISD, PESO and the Factories Act) is real public text. That is the intended limit of this MVP, and we would rather say so than let a number imply otherwise."],
+      ["How much time does it save?", "19.9 percent across 46 questions, on our model of a person searching. One input, the two minutes to check a document, is assumed, so the figure is labelled modelled. Briefs that arrive unasked are not counted in it."],
+      ["Does it hold up under load?", "2,275 requests with no errors, and an hour-long soak with no sign of memory or connection leaks. Latency grows with load: p95 was 2.85 times the single-user figure at 25 concurrent users and 6.75 times at 50, the most we tested."],
+      ["What do these numbers not cover?", "Four things. The soak ran one hour, not days. The validation set is small: 40 labels, only 3 for ORGANIZATION. Fifty virtual users on a demo dataset says nothing about a 10,000-asset plant. And hybrid retrieval matches semantic search alone (44 of 46) rather than beating it."],
+      ["Is any of this running against a real plant?", "No. We wrote the documents to model a petrochemical complex, with an answer key, and Kairos is not connected to a live plant. The regulatory clause text inside them is real public text."],
       ["Can we see the failures too?", "Yes. The test harness, the question set and every raw run are in the repository, including the runs where the answer was wrong."],
     ],
   },
   {
     name: "Rollout",
     items: [
-      ["How long does a rollout take?", "Search works from day one, because it needs no integration. Months one to three are search only while the graph is built, written answers and review queues come in months three to six, and proactive briefs start from month six, once push volume has stayed inside the alarm budget for 30 days."],
+      ["How long does a rollout take?", "Search works from day one with no integration. Months one to three build the graph, months three to six add written answers and review queues, and briefs start from month six, once push volume has held inside the alarm budget for 30 days."],
       ["How much work is onboarding a plant?", "Loading documents is not the work: each one takes seconds and nothing has to be rewritten. The work is mapping the plant's asset-tag convention and its regulations into Kairos, so that extracted tags resolve to real assets and clauses."],
-      ["Does it connect to SAP, Maximo or the historian?", "Not in this MVP. Work orders, permits, alarms and handovers come in through Kairos's event API, which a maintenance system can call. A PI historian client is written but not connected to a live historian, and the OPC-UA, SAP and Maximo connectors say they are not implemented rather than returning empty data."],
+      ["Does it connect to SAP, Maximo or the historian?", "Not in this MVP. Work orders, permits, alarms and handovers come in through Kairos's event API, which a maintenance system can call. A PI historian client exists but is not connected, and the OPC-UA, SAP and Maximo connectors report themselves as not implemented."],
       ["What does it cost to run?", "The backend runs on one small cloud server, about $68 a month at AWS Mumbai rates, with the frontend on Vercel and managed databases behind it. Model calls are billed per use by each provider."],
       ["What is the business model?", "A per-plant annual licence, starting with a 90-day pilot on one unit, since search alone needs no integration. It grows per site, then per connector as historian and maintenance-system links come online."],
       ["Which industries does it fit?", "It is built and tested on a petrochemical plant. The authority model is not tied to one industry: the top level is whichever regulation applies, such as OISD and PESO for Indian oil and gas, FDA 21 CFR Part 11 for pharma or CEA rules for power."],
@@ -530,38 +532,13 @@ const faqGroups = [
   },
 ] as const;
 
-const GITHUB_URL = "https://github.com/kr7shnasomani/kairos";
 
 // Footer links point only at real destinations: page anchors, /docs, /login and the repository.
 const footerColumns: { heading: string; links: [string, string][] }[] = [
   { heading: "Product", links: [["The problem", "#problem"], ["Capabilities", "#capabilities"], ["Use cases", "#field"]] },
-  { heading: "How it works", links: [["The pipeline", "#how"], ["System design", "#system"], ["Provenance", "#provenance"], ["Evals", "#evidence"]] },
+  { heading: "How it works", links: [["The pipeline", "#how"], ["System design", "#system"], ["Provenance", "#provenance"], ["Evals", "#evidence"], ["Tech stack", "#stack"]] },
   { heading: "Resources", links: [["Documentation", "/docs"], ["FAQ", "#faq"], ["Source code", GITHUB_URL]] },
 ];
-/** Adds .lp-anim, then reveals each [data-reveal] block as it scrolls in. */
-function useReveal() {
-  useEffect(() => {
-    const root = document.querySelector<HTMLElement>("main.landing");
-    if (!root) return;
-    // Gated on JS so a failed hydrate never leaves the page invisible.
-    root.classList.add("lp-anim");
-
-    const targets = root.querySelectorAll("[data-reveal]");
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          entry.target.classList.add("is-in");
-          io.unobserve(entry.target);
-        }
-      },
-      { rootMargin: "0px 0px -12% 0px", threshold: 0.05 },
-    );
-    targets.forEach((t) => io.observe(t));
-    return () => io.disconnect();
-  }, []);
-}
-
 /**
  * Surveyor marks pinned to the corners of a framed block.
  *
@@ -582,47 +559,6 @@ function Ticks({ solid = false, bottom = false }: { solid?: boolean; bottom?: bo
         </>
       ) : null}
     </>
-  );
-}
-
-/**
- * Demo player. A facade, not a bare iframe: the poster is the page's own media
- * panel, so YouTube is contacted only once someone presses play. That keeps the
- * third-party script (and its cookies) off first load, which is the difference
- * between a fast landing page and a slow one. `youtube-nocookie` on top.
- */
-function DemoPlayer({ videoId }: { videoId: string }) {
-  const [playing, setPlaying] = useState(false);
-  return (
-    <div className="lp-card lp-media lp-dither relative mt-10 border border-transparent p-3 sm:p-6">
-      <div className="relative aspect-video overflow-hidden border border-white/20">
-        {playing ? (
-          <iframe
-            className="absolute inset-0 size-full"
-            src={`https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0&modestbranding=1`}
-            title="Kairos demo"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            allowFullScreen
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => setPlaying(true)}
-            aria-label="Play the Kairos demo"
-            className="group absolute inset-0 grid place-items-center"
-          >
-            <span className="grid size-16 place-items-center bg-(--lp-accent-strong) text-white transition-transform duration-150 ease-out group-hover:scale-105 group-active:scale-95 sm:size-20">
-              <svg width="22" height="24" viewBox="0 0 22 24" fill="currentColor" aria-hidden="true">
-                <path d="M21 12 0 24V0z" />
-              </svg>
-            </span>
-            <span className="absolute bottom-4 left-4 text-[12px] uppercase tracking-[0.08em] text-white/80 sm:bottom-6 sm:left-6">
-              Play the demo
-            </span>
-          </button>
-        )}
-      </div>
-    </div>
   );
 }
 
@@ -699,33 +635,30 @@ function Shot({ src, alt }: { src: string; alt: string }) {
 }
 
 export default function Home() {
-  const [capability, setCapability] = useState(0);
-  const [systemTab, setSystemTab] = useState(0);
-  const [audience, setAudience] = useState(0);
-  const [faqGroup, setFaqGroup] = useState(0);
-  useReveal();
-
-  const active = capabilities[capability];
-  const activeSystem = systemDesign[systemTab];
-
   return (
-    <main className={`landing ${instrumentSans.variable} ${dmSans.variable} min-h-dvh`}>
+    <div className={`landing ${instrumentSans.variable} ${dmSans.variable} min-h-dvh`}>
+      <Reveal />
+      {/* Skip link and real landmarks: the header and footer sat inside <main>, and keyboard
+          users tabbed through every header link before reaching the page. */}
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:bg-(--lp-ink) focus:px-3 focus:py-2 focus:text-white">
+        Skip to content
+      </a>
       {/* ── Nav: segmented cells, not a plain row ──────────────────────── */}
       {/* Solid, no backdrop blur: the reference header is opaque #f8f8f8. */}
       <header className="sticky top-0 z-30 border-b border-(--lp-line) bg-(--lp-band)">
-        <nav className="lp-frame flex h-[49px] items-stretch">
+        <nav aria-label="Site" className="lp-frame flex h-[49px] items-stretch">
           <Link href="/" aria-label="Kairos home" className="flex items-center gap-2.5 border-r border-(--lp-line) px-4 sm:px-5">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/logo.png" alt="" width={24} height={24} className="object-cover" />
             <span className="lp-display text-[18px] text-(--lp-ink)">Kairos</span>
           </Link>
 
-          <div className="hidden items-stretch lg:flex">
+          <div className="hidden items-stretch xl:flex">
             {navLinks.map(([label, href]) => (
               <a
                 key={href}
                 href={href}
-                className="flex items-center whitespace-nowrap border-r border-(--lp-line) px-4 text-[13px] text-(--lp-muted) transition-colors duration-150 hover:bg-(--lp-ink) hover:text-white xl:px-5"
+                className="flex items-center whitespace-nowrap border-r border-(--lp-line) px-3 text-[13px] text-(--lp-muted) transition-colors duration-150 hover:bg-(--lp-ink) hover:text-white 2xl:px-4"
               >
                 {label}
               </a>
@@ -735,7 +668,7 @@ export default function Home() {
           <div className="ml-auto flex items-stretch">
             <Link
               href="/login"
-              className="group relative flex items-center gap-2 overflow-hidden border-l border-(--lp-line) bg-(--lp-accent-strong) px-5 text-[14px] font-medium text-white sm:px-7 transition-transform duration-150 ease-out active:scale-[0.98]"
+              className="group relative flex shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-l border-(--lp-line) bg-(--lp-accent-strong) px-5 text-[14px] font-medium text-white sm:px-7 transition-transform duration-150 ease-out active:scale-[0.98]"
             >
               <PixelFill />
               <span className="relative z-10">Open workspace</span>
@@ -743,8 +676,21 @@ export default function Home() {
             </Link>
           </div>
         </nav>
+        {/* Below xl the section links scroll in a second row: eleven cells and the CTA do not fit one row narrower than that. */}
+        <nav aria-label="Sections" className="lp-frame flex overflow-x-auto border-t border-(--lp-line) scrollbar-none xl:hidden">
+          {navLinks.map(([label, href]) => (
+            <a
+              key={href}
+              href={href}
+              className="flex min-h-11 shrink-0 items-center whitespace-nowrap border-r border-(--lp-line) px-4 text-[13px] text-(--lp-muted) transition-colors duration-150 hover:bg-(--lp-ink) hover:text-white"
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
       </header>
 
+      <main id="main">
       {/* ── Hero ────────────────────────────────────────────────────────── */}
       <section className="lp-frame relative px-4 pb-14 pt-16 sm:px-6 sm:pt-24">
         <div data-reveal className="grid gap-10 lg:grid-cols-[1.1fr_0.9fr] lg:items-start">
@@ -826,30 +772,41 @@ export default function Home() {
               <Box fill>It is a safety problem.</Box>
             </h2>
             <p className="mt-6 max-w-2xl text-[16px] leading-6 text-(--lp-dark-muted)">
-              A large plant runs on documents written over forty years by people who have mostly
-              left. When a technician cannot find the right one in the ten minutes they have, they
-              do the job from memory, either their own or someone else&apos;s. That is where incidents
-              start.
+              When a technician cannot find the right document in time, they work from memory. That
+              is where incidents start.
             </p>
           </div>
 
           <div data-reveal className="mt-14 grid gap-px bg-(--lp-dark-line) sm:grid-cols-2 lg:grid-cols-4">
             {problemStats.map((stat) => (
-              <div key={stat.figure} data-stagger className="lp-cell lp-cell--dark bg-(--lp-dark) flex h-full flex-col p-5">
+              <div key={stat.figure} data-stagger className="bg-(--lp-dark) flex h-full flex-col p-5">
                 <p className="lp-display text-[40px] leading-none text-(--lp-accent) sm:text-[48px]">{stat.figure}</p>
                 <p className="mt-3 text-[14px] font-semibold text-white">{stat.label}</p>
-                <p className="mt-3 text-[13px] leading-5 text-(--lp-dark-muted)">{stat.body}</p>
-                <p className="mt-auto border-t border-(--lp-dark-line) pt-3 text-[11px] uppercase tracking-[0.08em] text-(--lp-dark-muted)">
-                  {stat.source}
-                </p>
+                <p className="mb-5 mt-3 text-[13px] leading-5 text-(--lp-dark-muted)">{stat.body}</p>
+                <a
+                  href={stat.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  /* min-h holds two lines, so a one-line source keeps its rule level with
+                     the cards whose source wraps. */
+                  className="mt-auto block min-h-11 border-t border-(--lp-dark-line) pt-3 text-[11px] leading-4 uppercase tracking-[0.08em] text-(--lp-dark-muted) transition-colors duration-150 hover:text-white"
+                >
+                  {/* The last word and the arrow never wrap apart, so a two-line source
+                      does not leave the arrow alone on a line of its own. */}
+                  {stat.source.slice(0, stat.source.lastIndexOf(" ") + 1)}
+                  <span className="whitespace-nowrap">
+                    {stat.source.slice(stat.source.lastIndexOf(" ") + 1)}
+                    <Icon name="arrow-up-right" className="ml-1.5 inline-block size-3.5 align-[-3px] text-(--lp-accent)" />
+                  </span>
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
               </div>
             ))}
           </div>
 
           <p data-reveal className="mt-12 max-w-3xl text-[16px] leading-6 text-white">
-            Search alone cannot fix this, because the most dangerous gaps are the ones nobody knows
-            to search for. A technician who has never heard that this pump failed this way before
-            does not think to go looking.{" "}
+            Search alone cannot fix this: nobody searches for a failure they have never heard
+            of.{" "}
             <span className="text-(--lp-accent)">So Kairos does not wait to be asked.</span>
           </p>
         </div>
@@ -866,8 +823,7 @@ export default function Home() {
               <Box>start to finish.</Box>
             </h2>
             <p className="mt-6 max-w-xl text-[16px] leading-6 text-(--lp-muted)">
-              Everything below happens without anyone typing a search. Follow it once and the rest
-              of this page explains itself.
+              Five steps, and nobody types a search.
             </p>
           </div>
 
@@ -896,7 +852,7 @@ export default function Home() {
                       {item.tag}
                     </span>
                   </div>
-                  <p className="lp-display mt-4 text-[18px] leading-tight text-(--lp-ink)">{item.title}</p>
+                  <h3 className="lp-display mt-4 text-[18px] leading-tight text-(--lp-ink)">{item.title}</h3>
                   <p className="mt-3 text-[14px] leading-5 text-(--lp-muted)">{item.body}</p>
                 </li>
               );
@@ -904,16 +860,17 @@ export default function Home() {
           </ol>
 
           <p data-reveal className="mt-10 max-w-3xl text-[15px] leading-6 text-(--lp-muted)">
-            That last step is the one people miss. A system that always answers is easy to build and
-            impossible to trust in a plant.{" "}
+            That last step is the one people miss. A system that always answers is easy to build
+            and impossible to trust in a plant.{" "}
             <strong className="font-semibold text-(--lp-ink)">Knowing when to stay quiet is the
-              harder half</strong>, and it is why everything below exists.
+              harder half, and it is why everything below exists.</strong>
           </p>
         </div>
       </section>
 
       {/* ── Capabilities: split layout with a composite media card ─────── */}
       <section id="capabilities" className="lp-band border-t border-(--lp-line)">
+        <TabGroup>
         <div className="lp-frame relative px-4 py-16 sm:px-6 sm:py-24">
           <Ticks />
           <div className="grid gap-10 sm:gap-14 lg:grid-cols-[1fr_1.35fr]">
@@ -923,20 +880,15 @@ export default function Home() {
                 Answers paired with{" "}<br />their <Box>evidence.</Box>
               </h2>
               <p className="mt-6 max-w-md text-[16px] leading-6 text-(--lp-muted)">
-                Kairos already knows the plant&apos;s documents, assets and history. Every screen works
-                the same way, so nothing is claimed without a way to check it.
+                Eight screens, one rule: nothing is claimed without a way to check it.
               </p>
 
               <div className="mt-10">
-                {capabilities.map((item, index) => {
-                  const on = index === capability;
-                  return (
-                    <button
+                {capabilities.map((item, index) => (
+                    <TabButton
                       key={item.id}
-                      type="button"
-                      aria-pressed={on}
-                      aria-controls="capability-panel"
-                      onClick={() => setCapability(index)}
+                      index={index}
+                      panelId="capability-panel"
                       className="relative block w-full border-b border-(--lp-line) py-4 pl-3 text-left"
                     >
                       {/* 20px / 500-on-active, matching the reference's own tab
@@ -945,18 +897,15 @@ export default function Home() {
                         --lp-tab-idle are the pair that clears 4.5:1 here. At 20px
                         these are not "large text", so --lp-accent (3.35:1) and the
                         dark-band tokens do not qualify. */}
-                      <span
-                        className={`lp-display text-[20px] transition-colors duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] ${on ? "font-medium text-(--lp-accent-text)" : "text-(--lp-tab-idle) hover:font-medium hover:text-(--lp-ink)"}`}
-                      >
+                      <span className="lp-display text-[20px] text-(--lp-tab-idle) transition-colors duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[on=false]:hover:font-medium group-data-[on=false]:hover:text-(--lp-ink) group-data-[on=true]:font-medium group-data-[on=true]:text-(--lp-accent-text)">
                         {item.name}
                       </span>
                       <span
                         aria-hidden="true"
-                        className={`absolute -bottom-px left-0 h-0.5 bg-(--lp-accent) transition-all duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] ${on ? "w-4/5" : "w-0"}`}
+                        className="absolute -bottom-px left-0 h-0.5 w-0 bg-(--lp-accent) transition-all duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[on=true]:w-4/5"
                       />
-                    </button>
-                  );
-                })}
+                    </TabButton>
+                ))}
               </div>
             </div>
 
@@ -966,7 +915,8 @@ export default function Home() {
               is the point of the card, a taller paragraph is just white space. */}
             <div id="capability-panel" data-reveal className="lp-card relative flex flex-col border border-(--lp-accent) bg-(--lp-surface)">
               <Ticks solid bottom />
-              <div key={active.id} className="lp-swap flex flex-1 flex-col">
+              {capabilities.map((item, index) => (
+              <TabPanel key={item.id} index={index} className="lp-swap flex flex-1 flex-col">
                 {/* Both regions grow but neither shrinks (`flex: N 0 auto`), and the
                   slack is split 2:1 so a stretched card gives its extra height to
                   the mock rather than to the paragraph.
@@ -980,59 +930,24 @@ export default function Home() {
                   content as the floor and lets the card grow instead. */}
                 <div className="lp-media lp-dither relative flex min-h-[340px] flex-[2_0_auto] flex-col p-5 sm:min-h-[350px] sm:p-6">
                   <p className="inline-block self-start bg-(--lp-accent-strong) px-3 py-1.5 text-[10px] font-semibold uppercase leading-4 tracking-[0.06em] text-white sm:text-[11px]">
-                    {active.banner}
+                    {item.banner}
                   </p>
                   <div className="mt-5 flex flex-1 flex-col justify-center">
-                    <active.Mock />
+                    <item.Mock />
                   </div>
                 </div>
 
                 <div className="flex min-h-[208px] flex-[1_0_auto] flex-col justify-center p-5 sm:p-7">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-(--lp-accent-text)">{active.eyebrow}</p>
-                  <h3 className="mt-3 text-[24px] text-(--lp-ink) sm:text-[32px]">{active.title}</h3>
-                  <p className="mt-4 max-w-xl text-[15px] leading-6 text-(--lp-muted)">{active.body}</p>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-(--lp-accent-text)">{item.eyebrow}</p>
+                  <h3 className="mt-3 text-[24px] text-(--lp-ink) sm:text-[32px]">{item.title}</h3>
+                  <p className="mt-4 max-w-xl text-[15px] leading-6 text-(--lp-muted)">{item.body}</p>
                 </div>
-              </div>
-            </div>
-          </div>
-
-          {/* The same subject at a different altitude: eight screens above, the ten
-              things behind them here. It used to sit in its own section further down
-              the page, which read as a second, flatter capabilities list and repeated
-              claims the Ingestion and Provenance panels already make. Cell borders
-              rather than a gap mesh — a mesh paints its container colour into
-              whatever cells the last row leaves over. */}
-          <div data-reveal className="mt-16">
-            <div className="border-b border-(--lp-line) pb-4">
-              <p className="lp-display text-[20px] text-(--lp-ink) sm:text-[24px]">
-                What sits under those eight screens
-              </p>
-              {/* The counts differ because the axes differ, and a reader who is not
-                  told that reads "ten" as the complete set and the eight tabs as a
-                  subset of it. The tabs are screens; these are the technology beneath
-                  them plus the work that never gets a screen of its own. */}
-              <p className="mt-2 max-w-2xl text-[14px] leading-5 text-(--lp-muted)">
-                The eight above are screens. These are the machinery underneath them, and the
-                cross-cutting work that has no screen of its own.
-              </p>
-            </div>
-            <dl className="grid border-l border-(--lp-line) sm:grid-cols-2">
-              {capabilityList.map(([name, how]) => (
-                <div
-                  key={name}
-                  data-stagger
-                  className="lp-cell flex gap-3.5 border-b border-r border-(--lp-line) p-4 sm:p-5"
-                >
-                  <span aria-hidden="true" className="mt-[7px] size-2 shrink-0 bg-(--lp-accent)" />
-                  <div className="min-w-0">
-                    <dt className="text-[15px] font-semibold leading-snug text-(--lp-ink)">{name}</dt>
-                    <dd className="mt-1.5 text-[13px] leading-5 text-(--lp-muted)">{how}</dd>
-                  </div>
-                </div>
+              </TabPanel>
               ))}
-            </dl>
+            </div>
           </div>
         </div>
+              </TabGroup>
       </section>
 
       {/* ── System design: the capabilities layout, mirrored ─────────────── */}
@@ -1042,7 +957,8 @@ export default function Home() {
           A dark section, so lp-frame--dark: without it the side rails render in
           the light hairline colour against black. */}
       <section id="system" className="bg-(--lp-dark) text-white">
-        <div className="lp-frame lp-frame--dark relative grid gap-10 px-4 py-16 sm:gap-14 sm:px-6 sm:py-24 lg:grid-cols-[1.35fr_1fr]">
+        <TabGroup>
+        <div className="lp-frame lp-frame--dark relative grid grid-cols-[minmax(0,1fr)] gap-10 px-4 py-16 sm:gap-14 sm:px-6 sm:py-24 lg:grid-cols-[1.35fr_1fr]">
           {/* The card is the diagram, nothing else. White edge to edge, padding
               included: these diagrams are drawn in a palette built for a white
               ground, and a white plate floating inside a dark panel framed them
@@ -1059,61 +975,59 @@ export default function Home() {
               goes back in flow on its own min-height. */}
           <div id="system-panel" data-reveal className="lp-card relative flex flex-col border border-(--lp-dark-line)">
             <Ticks solid bottom />
-            <div
-              key={activeSystem.id}
-              className="lp-swap flex min-h-[420px] flex-1 items-center justify-center overflow-x-auto bg-white p-4 sm:min-h-[520px] sm:p-6 lg:absolute lg:inset-0 lg:min-h-0"
-            >
-              <SystemDiagramImage src={activeSystem.src} alt={activeSystem.alt} />
-            </div>
+            {systemDesign.map((item, index) => (
+              <TabPanel
+                key={item.id}
+                index={index}
+                className="lp-swap flex min-h-[420px] flex-1 items-center justify-center overflow-x-auto bg-white p-4 sm:min-h-[520px] sm:p-6 lg:absolute lg:inset-0 lg:min-h-0"
+              >
+                <SystemDiagramImage src={item.src} alt={item.alt} />
+              </TabPanel>
+            ))}
           </div>
 
           {/* order-first below lg so the heading still introduces the card on a
               phone, rather than arriving underneath it. */}
-          <div data-reveal className="order-first flex flex-col items-end text-right lg:order-last">
+          <div data-reveal className="order-first flex flex-col items-start text-left lg:order-last lg:items-end lg:text-right">
             <Eyebrow>System design</Eyebrow>
             <h2 className="mt-6 text-[30px] text-white sm:text-[44px]">
               Thirteen layers,{" "}<br />one <Box fill>path through.</Box>
             </h2>
             <p className="mt-6 max-w-md text-[16px] leading-6 text-(--lp-dark-muted)">
-              A document goes in at one end and comes out as an answer someone can act on. Open a
-              block to see what it is made of, and the rule it has to follow.
+              A document goes in at one end and comes out as an answer someone can act on. The
+              thirteen layers are grouped into the seven diagrams below; open one full size to read it.
             </p>
 
             <div className="mt-10 w-full">
-              {systemDesign.map((item, index) => {
-                const on = index === systemTab;
-                return (
-                  <button
+              {systemDesign.map((item, index) => (
+                  <TabButton
                     key={item.id}
-                    type="button"
-                    aria-pressed={on}
-                    aria-controls="system-panel"
-                    onClick={() => setSystemTab(index)}
-                    className="relative block w-full border-b border-(--lp-dark-line) py-4 pr-3 text-right"
+                    index={index}
+                    panelId="system-panel"
+                    className="relative block w-full border-b border-(--lp-dark-line) py-4 pr-3 text-left lg:text-right"
                   >
                     {/* Mirror of the Capabilities tab, on dark tokens: at 20px
                         this is not "large text", but --lp-accent clears 4.5:1
                         against --lp-dark, so it qualifies here where it would
                         not on the light band. */}
-                    <span
-                      className={`lp-display text-[20px] transition-colors duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] ${on ? "font-medium text-(--lp-accent)" : "text-(--lp-dark-muted) hover:font-medium hover:text-white"}`}
-                    >
+                    <span className="lp-display text-[20px] text-(--lp-dark-muted) transition-colors duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[on=false]:hover:font-medium group-data-[on=false]:hover:text-white group-data-[on=true]:font-medium group-data-[on=true]:text-(--lp-accent)">
                       {item.name}
                     </span>
                     <span
                       aria-hidden="true"
-                      className={`absolute -bottom-px right-0 h-0.5 bg-(--lp-accent) transition-all duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] ${on ? "w-4/5" : "w-0"}`}
+                      className="absolute -bottom-px left-0 h-0.5 w-0 bg-(--lp-accent) lg:left-auto lg:right-0 transition-all duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[on=true]:w-4/5"
                     />
-                  </button>
-                );
-              })}
+                  </TabButton>
+              ))}
             </div>
           </div>
         </div>
+              </TabGroup>
       </section>
 
       {/* ── Use cases: full-bleed tab bar over a media panel ───────────── */}
       <section id="field" className="border-t border-(--lp-line)">
+        <TabGroup>
         <div className="lp-frame relative px-4 py-16 sm:px-6 sm:py-24">
           <Ticks />
           <div data-reveal>
@@ -1125,36 +1039,34 @@ export default function Home() {
 
           <div data-reveal className="mt-10">
             <div className="grid grid-cols-2 gap-px bg-(--lp-tab-line) sm:grid-cols-3 lg:grid-cols-6">
-              {audiences.map((item, index) => {
-                const on = index === audience;
-                return (
-                  <button
+              {audiences.map((item, index) => (
+                  <TabButton
                     key={item.name}
-                    type="button"
-                    aria-pressed={on}
-                    aria-controls="audience-panel"
-                    onClick={() => setAudience(index)}
-                    className={`min-h-16 px-4 py-5 text-center text-[15px] font-medium transition-colors ${on ? "bg-(--lp-accent-strong) text-white" : "bg-(--lp-tab) text-(--lp-ink) hover:bg-(--lp-tab-hover)"}`}
+                    index={index}
+                    panelId="audience-panel"
+                    className="min-h-16 bg-(--lp-tab) px-4 py-5 text-center text-[15px] font-medium text-(--lp-ink) transition-colors data-[on=false]:hover:bg-(--lp-tab-hover) data-[on=true]:bg-(--lp-accent-strong) data-[on=true]:text-white"
                   >
                     {item.name}
-                  </button>
-                );
-              })}
+                  </TabButton>
+              ))}
             </div>
 
             <div id="audience-panel" className="lp-media lp-dither relative p-4 sm:p-8">
-              <div key={audiences[audience].name} className="lp-swap">
+              {audiences.map((item, index) => (
+              <TabPanel key={item.name} index={index} className="lp-swap">
                 <div className="max-w-2xl">
-                  <h3 className="text-[24px] text-white sm:text-[32px]">{audiences[audience].title}</h3>
-                  <p className="mt-3 text-[15px] leading-6 text-white/85">{audiences[audience].body}</p>
+                  <h3 className="text-[24px] text-white sm:text-[32px]">{item.title}</h3>
+                  <p className="mt-3 text-[15px] leading-6 text-white/85">{item.body}</p>
                 </div>
                 <div className="mt-6 border border-white/20 p-2 sm:p-3">
-                  <Shot src={audiences[audience].shot} alt={`Kairos workspace: ${audiences[audience].title.toLowerCase()}`} />
+                  <Shot src={item.shot} alt={`Kairos workspace: ${item.title.toLowerCase()}`} />
                 </div>
-              </div>
+              </TabPanel>
+              ))}
             </div>
           </div>
         </div>
+              </TabGroup>
       </section>
 
       {/* ── Evals: a real chart, on dark ───────────────────────────────── */}
@@ -1167,8 +1079,8 @@ export default function Home() {
               <Box fill>Provenance at 100%.</Box>
             </h2>
             <p className="mt-6 max-w-xl text-[16px] leading-6 text-(--lp-dark-muted)">
-              Forty-six domain-expert questions, written against a fixed answer key, across
-              fifteen categories and run against the live stack. Higher is better.
+              Forty-six domain-expert questions, written against a fixed answer key, across fifteen
+              categories. Higher is better.
             </p>
           </div>
 
@@ -1202,7 +1114,9 @@ export default function Home() {
                 />
                 <ul className="relative grid h-[460px] grid-cols-3">
                   {evalBars.map((bar) => (
-                    <li key={bar.label} className="relative">
+                    // Named for screen readers: the value and its label sat in separate lists, so a
+                    // reader heard three numbers and then three names.
+                    <li key={bar.label} className="relative" aria-label={`${bar.label}: ${bar.display}, ${bar.badge}, ${bar.sub}`}>
                       <div
                         className={`lp-bar absolute inset-x-[24%] bottom-0 ${bar.hero ? "lp-bar--hero lp-dither" : "bg-(--lp-bar-idle)"}`}
                         style={{ height: `${bar.value}%` }}
@@ -1224,7 +1138,7 @@ export default function Home() {
             </div>
 
             {/* x axis */}
-            <div className="ml-10 grid grid-cols-3 pt-4">
+            <div aria-hidden="true" className="ml-10 grid grid-cols-3 pt-4">
               {evalBars.map((bar) => (
                 <div key={bar.label} className="text-center">
                   <p className={`text-[14px] font-semibold ${bar.hero ? "text-(--lp-accent)" : "text-white"}`}>{bar.label}</p>
@@ -1233,12 +1147,11 @@ export default function Home() {
               ))}
             </div>
             <p className="mt-8 max-w-2xl text-[13px] leading-5 text-(--lp-dark-muted)">
-              One run: all 40 answers came from the pinned Nemotron 3 Super model on NVIDIA NIM, with
-              no fallback provider. Six safety-critical questions were refused because no authoritative source
-              covers them, and a correct refusal is graded as correct. Three of the four misses
-              retrieved the right evidence, so the gap there is in how the answer is written. The
-              fourth asks about a procedure the vault marks as superseded, so it is correctly not
-              answered from it.
+              One run, 18 October 2026, on Nemotron 3 Super with no fallback. The six refusals are
+              correct: no authoritative source covers those questions.{" "}
+              <Link href="/docs/benchmarks" className="underline underline-offset-2 hover:text-white">
+                What the four misses were
+              </Link>
             </p>
           </div>
 
@@ -1285,9 +1198,8 @@ export default function Home() {
                   Fixed rules, never another model.
                 </p>
                 <p className="mt-3 max-w-2xl text-[13px] leading-5 text-white">
-                  An answer has to contain the facts the question requires, avoid the ones it rules
-                  out, and cite a source. Miss any of the three and it counts as wrong. The same rules
-                  run every time, so two runs of the same question are always scored the same way.
+                  An answer must state the required facts, avoid the ruled-out ones and cite a source,
+                  or it counts as wrong. Same rules every run, so the same answer always scores the same.
                 </p>
               </div>
             </div>
@@ -1307,68 +1219,85 @@ export default function Home() {
               No <Box>claim</Box> without its <Box fill>source.</Box>
             </h2>
             <p className="mt-6 max-w-xl text-[16px] leading-6 text-(--lp-muted)">
-              Every fact in the graph carries six properties on the link itself. That is what lets you
-              check an answer, undo a replacement, and tell an uncertain guess apart from a verified
-              fact.
+              Every fact carries six properties on its link, so you can check an answer, undo a
+              replacement and tell a guess from a verified fact.
             </p>
           </div>
 
-          <div data-reveal className="lp-media lp-dither relative mt-12 p-3 sm:p-6">
-            <div className="border border-white/20 p-2 sm:p-3">
-              <Shot src="graph" alt="The Kairos knowledge graph: assets and facts joined by time-aware edges, each carrying its source and authority." />
+          {/* The live graph with the six properties attached under it: one illustrative
+              fact, then its properties grouped as the three questions they answer. */}
+          <div data-reveal className="mt-12 border border-(--lp-line) bg-(--lp-surface)">
+            <div className="lp-media lp-dither relative p-3 sm:p-6">
+              <div className="border border-white/20 p-2 sm:p-3">
+                <Shot src="graph" alt="The Kairos knowledge graph: assets and facts joined by time-aware edges, each carrying its source and authority." />
+              </div>
             </div>
-          </div>
-
-          {/* The six properties against one real fact rather than in the abstract.
-              A bare name-and-definition list asks the reader to imagine what a
-              stored fact looks like; this shows them one, so "checkable" stops
-              being a claim and becomes something they can read off the page.
-
-              The fact sits in the accent header of the same panel, so the six rows
-              below are visibly properties OF it rather than six loose definitions. */}
-          <div data-reveal className="lp-card mt-12 border border-(--lp-line) bg-(--lp-surface)">
-            <div className="border-b border-(--lp-line) bg-(--lp-accent-strong) px-5 py-4 sm:px-7">
-              {/* Full white, not white/80: at 11px this is small text, and 80% over
-                  --lp-accent-strong lands at 3.7:1 where it needs 4.5. The hierarchy
-                  against the line below comes from size and weight instead. */}
-              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-white">
-                One fact, and everything it carries
-              </p>
-              <p className="lp-display mt-2 text-[19px] leading-tight text-white sm:text-[22px]">
-                The EQ-101 seal specification was superseded on 15 January 2025.
+            <div className="border-t border-(--lp-line) p-5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-(--lp-accent-text)">An example fact</p>
+              <p className="lp-display mt-3 text-[18px] leading-tight text-(--lp-ink)">
+                Feed pump EQ-101 takes seal part FSL-2240B, per Fischer bulletin FP-SB-2025-04.
               </p>
             </div>
-
-            <dl className="grid sm:grid-cols-2">
-              {edgeProperties.map(({ name, value, note }) => (
-                <div
-                  key={name}
-                  /* Every cell keeps its bottom rule and the footer keeps none, so the
-                     divider above the footer is one hairline at every breakpoint rather
-                     than two stacked ones once the grid drops to a single column. */
-                  className="border-b border-(--lp-line) px-5 py-5 sm:px-7 sm:[&:nth-child(odd)]:border-r"
-                >
-                  <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                    <dt>
-                      {/* <code>: these are literal property names on the edge, not prose. */}
-                      <code className="text-[13px] font-semibold tracking-tight text-(--lp-accent-text)">{name}</code>
-                    </dt>
-                    {/* tabular-nums so the dates and scores line up down the column. */}
-                    <dd className="lp-display text-[15px] tabular-nums text-(--lp-ink)">{value}</dd>
-                  </div>
-                  <dd className="mt-2 text-[13px] leading-5 text-(--lp-muted)">{note}</dd>
+            <div className="grid border-t border-(--lp-line) lg:grid-cols-3">
+              {edgeGroups.map(({ tag, question, note, properties }) => (
+                <div key={question} className="border-b border-(--lp-line) p-5 last:border-b-0 lg:border-b-0 lg:[&:not(:last-child)]:border-r">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-(--lp-accent-text)">{tag}</span>
+                  <h3 className="lp-display mt-3 text-[18px] leading-tight text-(--lp-ink)">{question}</h3>
+                  <p className="mt-3 text-[14px] leading-5 text-(--lp-muted)">{note}</p>
+                  <dl className="mt-3 space-y-1">
+                    {properties.map(([name, value]) => (
+                      <div key={name} className="flex items-baseline gap-2">
+                        <dt>
+                          {/* <code>: literal property names on the edge, not prose. */}
+                          <code className="text-[13px] font-semibold tracking-tight text-(--lp-accent-text)">{name}</code>
+                        </dt>
+                        <dd className="whitespace-nowrap text-[14px] leading-5 tabular-nums text-(--lp-ink)">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
                 </div>
               ))}
-            </dl>
-
-            <p className="bg-(--lp-band) px-5 py-3 text-[12px] text-(--lp-muted) sm:px-7">
-              An illustrative fact. Every real one in the graph carries the same six.
-            </p>
+            </div>
           </div>
+        </div>
+      </section>
+      {/* ── Tech stack: a tile grid of the real marks beside one claim ──── */}
+      {/* The card sits centred on the textured backdrop with the same inset on every
+          side; the copy is on the left and a 5 x 4 grid of the marks on the right. */}
+      <section id="stack" className="border-t border-(--lp-line)">
+        <div className="lp-frame px-4 py-8 sm:px-6 sm:py-12">
+          <div className="lp-media lp-dither relative p-4 sm:p-10 lg:p-16">
+            <div className="relative z-10 grid border border-(--lp-line) bg-(--lp-surface) lg:grid-cols-[1fr_auto]">
+              <div className="flex flex-col items-start justify-center border-b border-(--lp-line) p-6 sm:p-10 lg:border-b-0 lg:px-14">
+                <Eyebrow>Tech stack</Eyebrow>
+                <h2 className="mt-6 text-[30px] text-(--lp-ink) sm:text-[40px]">
+                  Built on tools{" "}<br />your IT{"\u00a0"}team <Box>already knows.</Box>
+                </h2>
+                <p className="mt-5 max-w-md text-[16px] leading-6 text-(--lp-muted)">
+                  Standard, widely supported parts from the interface down to the models, so a
+                  plant can host it, audit it and find people who know it.
+                </p>
+              </div>
+              <div
+                aria-hidden="true"
+                className="grid grid-cols-5 gap-2 p-4 sm:gap-3 sm:p-10 lg:grid-cols-[repeat(5,88px)] lg:border-l lg:border-(--lp-line) lg:p-12 [&>*]:aspect-square"
+              >
+                {stackLayout.map((cell, i) =>
+                  typeof cell === "number" ? (
+                    <TechTile key={i} tech={techStack[cell]} />
+                  ) : (
+                    <div key={i} className="bg-(--lp-tab)" />
+                  ),
+                )}
+              </div>
+            </div>
+          </div>
+          <p className="sr-only">Built with {techStack.map((t) => t.name).join(", ")}.</p>
         </div>
       </section>
       {/* ── FAQ: two columns, category rail then the answers ──────────── */}
       <section id="faq" className="bg-(--lp-dark) text-white">
+        <TabGroup>
         <div className="lp-frame lp-frame--dark px-4 py-16 sm:px-6 sm:py-24">
           <div data-reveal>
             <Eyebrow>FAQ</Eyebrow>
@@ -1390,29 +1319,25 @@ export default function Home() {
 
           <div data-reveal className="mt-12 grid gap-10 lg:grid-cols-[0.8fr_1.4fr]">
             <div className="lp-dashed border-t">
-              {faqGroups.map((group, index) => {
-                const on = index === faqGroup;
-                return (
-                  <button
+              {faqGroups.map((group, index) => (
+                  <TabButton
                     key={group.name}
-                    type="button"
-                    aria-pressed={on}
-                    aria-controls="faq-answers"
-                    onClick={() => setFaqGroup(index)}
+                    index={index}
+                    panelId="faq-answers"
                     className="lp-dashed flex w-full items-center justify-between border-b py-6 text-left"
                   >
-                    <span className={`lp-display text-[26px] transition-colors sm:text-[32px] ${on ? "text-white" : "text-(--lp-dark-muted) hover:text-white"}`}>
+                    <span className="lp-display text-[26px] text-(--lp-dark-muted) transition-colors sm:text-[32px] group-data-[on=false]:hover:text-white group-data-[on=true]:text-white">
                       {group.name}
                     </span>
-                    <span aria-hidden="true" className={`text-[18px] transition-transform ${on ? "rotate-90 text-(--lp-accent)" : "text-(--lp-dark-muted)"}`}>›</span>
-                  </button>
-                );
-              })}
+                    <span aria-hidden="true" className="text-[18px] text-(--lp-dark-muted) transition-transform group-data-[on=true]:rotate-90 group-data-[on=true]:text-(--lp-accent)">›</span>
+                  </TabButton>
+              ))}
             </div>
 
             <div id="faq-answers" className="lp-dashed border-t">
-              <div key={faqGroups[faqGroup].name} className="lp-swap">
-                {faqGroups[faqGroup].items.map(([question, answer], index) => (
+              {faqGroups.map((group, index) => (
+              <TabPanel key={group.name} index={index} className="lp-swap">
+                {group.items.map(([question, answer], index) => (
                   <details key={question} className="lp-dashed group border-b" open={index === 0}>
                     <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-[17px] font-medium text-white marker:hidden hover:text-(--lp-accent)">
                       {question}
@@ -1421,41 +1346,24 @@ export default function Home() {
                     <p className="max-w-2xl pb-6 text-[15px] leading-6 text-(--lp-dark-muted)">{answer}</p>
                   </details>
                 ))}
-              </div>
+              </TabPanel>
+              ))}
             </div>
           </div>
         </div>
+              </TabGroup>
       </section>
 
-      {/* Tech stack band, directly above the footer as on the reference: one
-          continuous full-bleed strip, no framed label floating over a
-          full-bleed row. Hovering pauses the scroll. */}
-      {/* Tech roller, built the way the reference builds its marquee band:
-          a light outer band whose padding is what separates the strip from the
-          dark section above and the footer below, wrapping a dark inner strip.
-          No borders; the light band does that job. Items are mx-9 / gap-9 at
-          32px, and the track translates exactly -50%. */}
-      <div aria-hidden="true" className="overflow-hidden bg-(--lp-band) py-2">
-        <div className="overflow-hidden bg-(--lp-dark) py-2.5">
-          {/* Each half must be at least as wide as the viewport or the -50%
-              slide opens a gap at the right edge. */}
-          <div className="lp-marquee-track flex w-max whitespace-nowrap">
-            {[...techStack, ...techStack].map((tech, i) => (
-              <span key={`${tech.name}-${i}`} className="mx-9 flex items-center gap-9 text-[32px] text-white">
-                <TechLogo tech={tech} />
-                {tech.name}
-              </span>
-            ))}
-          </div>
-        </div>
-      </div>
-      <p className="sr-only">Built with {techStack.map((t) => t.name).join(", ")}.</p>
 
       {/* ── Footer ──────────────────────────────────────────────────────── */}
+      </main>
+
       <footer className="bg-(--lp-bg)">
-        <div className="lp-frame px-4 py-14 sm:px-6">
+        {/* At lg the vertical padding moves from the frame onto the columns, so the
+            column dividers run the band's full height instead of stopping at the text. */}
+        <div className="lp-frame px-4 py-14 sm:px-6 lg:py-0">
           <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-[2fr_repeat(3,0.6fr)]">
-            <div>
+            <div className="lg:py-14">
               <div className="flex items-center gap-2.5">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src="/logo.png" alt="" width={26} height={26} className="object-cover" />
@@ -1467,7 +1375,7 @@ export default function Home() {
             </div>
 
             {footerColumns.map(({ heading, links }) => (
-              <div key={heading}>
+              <div key={heading} className="lg:border-l lg:border-(--lp-line) lg:py-14 lg:pl-8">
                 <p className="lp-display text-[18px] text-(--lp-ink)">{heading}</p>
                 <ul className="mt-4 space-y-2.5">
                   {links.map(([label, href]) => (
@@ -1498,7 +1406,7 @@ export default function Home() {
         <div className="lp-frame px-4 pb-8 pt-6 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <p className="text-[12px] uppercase tracking-[0.08em] text-(--lp-muted)">
-              © 2026 Kairos Inc
+              © 2026 Kairos
             </p>
             <div className="flex items-center gap-2">
               <a
@@ -1510,19 +1418,22 @@ export default function Home() {
               >
                 <GithubIcon />
               </a>
-              <a
-                href={demoVideoId ? `https://www.youtube.com/watch?v=${demoVideoId}` : DEMO_FALLBACK_URL}
-                target="_blank"
-                rel="noreferrer noopener"
-                aria-label="Watch the Kairos demo"
-                className="grid size-9 place-items-center bg-[#ff0000] text-white transition-opacity hover:opacity-80"
-              >
-                <YoutubeIcon />
-              </a>
+              {/* The YouTube mark only when the video is on YouTube; it pointed at a Drive file. */}
+              {demoVideoId && (
+                <a
+                  href={`https://www.youtube.com/watch?v=${demoVideoId}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  aria-label="Watch the Kairos demo"
+                  className="grid size-9 place-items-center bg-(--lp-ink) text-white transition-colors hover:bg-(--lp-accent-strong)"
+                >
+                  <YoutubeIcon />
+                </a>
+              )}
             </div>
           </div>
         </div>
       </footer>
-    </main>
+    </div>
   );
 }

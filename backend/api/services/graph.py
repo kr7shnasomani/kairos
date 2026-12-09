@@ -75,6 +75,12 @@ def person_names_from_edges(affected: list[dict[str, Any]]) -> list[str]:
     return sorted(n for n in names if n)
 
 
+
+def _plain(entity: Any) -> dict[str, Any]:
+    """A node or relationship as JSON-safe properties. Neo4j temporal values (`neo4j.time.DateTime`)
+    are not serialisable: the blast radius of any document whose edges stored one answered 500."""
+    return {k: (v.iso_format() if hasattr(v, "iso_format") else v) for k, v in dict(entity).items()}
+
 class GraphService:
     """
     Service layer for all Neo4j temporal graph operations.
@@ -120,7 +126,7 @@ class GraphService:
     def __init__(self, driver: AsyncDriver, database: str | None = None):
         self.driver = driver
         # Default to the configured database, not a hardcoded "neo4j" — Aura names its DB after the
-        # instance ID (e.g. "2016aa75"), so callers that omit `database` must still hit the right one.
+        # instance id (eight hex characters), so callers that omit `database` must still hit the right one.
         if database is None:
             from api.config import settings
             database = settings.NEO4J_DATABASE
@@ -170,11 +176,20 @@ class GraphService:
         return asset_id
 
     async def get_asset(self, asset_id: str) -> dict[str, Any] | None:
-        cypher = "MATCH (a:Asset {asset_id: $asset_id}) RETURN a"
+        # The parent lives only as a PARENT_OF edge (`create_asset_node` does not keep it as a
+        # property), so the detail page's "Parent asset" always read "none" while the hierarchy
+        # panel beside it showed one.
+        cypher = """
+        MATCH (a:Asset {asset_id: $asset_id})
+        OPTIONAL MATCH (p:Asset)-[:PARENT_OF]->(a)
+        RETURN a, head(collect(p.asset_id)) AS parent_asset_id
+        """
         async with self.driver.session(database=self.database) as session:
             result = await session.run(cypher, asset_id=asset_id)
             record = await result.single()
-            return dict(record["a"]) if record else None
+            if not record:
+                return None
+            return {**dict(record["a"]), "parent_asset_id": record["parent_asset_id"]}
 
     async def existing_asset_ids(self, asset_ids: list[str]) -> set[str]:
         """Which of these asset_ids already exist. One round-trip, not one per id.
@@ -255,13 +270,17 @@ class GraphService:
         # a variable-length bound (`*1..$n` is a syntax error), so it is an f-string over an int
         # constant — never over user input.
         ancestors_cypher = f"""
-        MATCH (a:Asset {{asset_id: $asset_id}})<-[:PARENT_OF*1..{MAX_TRAVERSAL_DEPTH}]-(ancestor:Asset)
-        RETURN DISTINCT ancestor
-        ORDER BY ancestor.created_at ASC
+        MATCH path = (a:Asset {{asset_id: $asset_id}})<-[:PARENT_OF*1..{MAX_TRAVERSAL_DEPTH}]-(ancestor:Asset)
+        WITH ancestor, max(length(path)) AS depth
+        RETURN ancestor
+        ORDER BY depth DESC
         """
+        # Ordered by depth, not created_at: a parent registered after its child printed the chain
+        # out of order. Children by id, so P-1101A comes before P-1101B.
         children_cypher = """
         MATCH (a:Asset {asset_id: $asset_id})-[:PARENT_OF]->(child:Asset)
         RETURN child
+        ORDER BY child.asset_id
         """
         async with self.driver.session(database=self.database) as session:
             asset_result = await session.run(asset_cypher, asset_id=asset_id)
@@ -420,6 +439,14 @@ class GraphService:
                 props=props or {},
                 created_at=datetime.now(UTC).isoformat(),
             )
+
+    async def person_names(self, limit: int = 5000) -> list[str]:
+        """Every Person node's name: the redaction list for an export that is not tied to one
+        document (the audit log). Read-only."""
+        cypher = "MATCH (p:Person) WHERE p.name IS NOT NULL RETURN DISTINCT p.name AS name LIMIT $limit"
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(cypher, limit=limit)
+            return [r["name"] async for r in result if r["name"]]
 
     async def merge_organisation_node(self, org_id: str, props: dict[str, Any] | None = None) -> None:
         """MERGE an Organisation node (idempotent).
@@ -704,8 +731,8 @@ class GraphService:
     # -------------------------------------------------------------------------
 
     async def get_asset_neighbourhood(
-        self, asset_id: str, *, hide_demo: bool, as_of: datetime | None = None, max_documents: int = 12,
-        max_people: int = 8, max_assets: int = 8, max_events: int = 6, max_children: int = 10,
+        self, asset_id: str, *, hide_demo: bool, site_id: str | None = None, as_of: datetime | None = None,
+        max_documents: int = 12, max_people: int = 8, max_assets: int = 8, max_events: int = 6, max_children: int = 10,
     ) -> dict[str, Any]:
         """The asset and what surrounds it, two hops out, as raw nodes and edges for the graph view.
 
@@ -713,54 +740,66 @@ class GraphService:
         document it (the best-authority, newest first) and its latest events. Hop two: the people and
         organisations those documents mention, and the other assets that same documents document, so the
         view is a network rather than a star. Every list is capped, because a hub asset would otherwise
-        return hundreds of nodes. Neighbouring assets honour `hide_demo` like every other asset read.
+        return hundreds of nodes.
+
+        Every hop answers for `as_of`: a knowledge edge counts inside its validity window, an event once it
+        has occurred, a neighbouring asset once Kairos registered it. Neighbouring assets are read like any
+        asset list: no test assets, the showcase only when `hide_demo` is off, and only the caller's site.
         """
         # UTC, compared as datetimes: an as_of with an offset (or none) compared as a string
         # against stored `+00:00` values put the cut-off hours away from the moment asked for.
         now = (as_utc(as_of) or datetime.now(UTC)).isoformat()
+        # Neighbouring assets are bound as `a`, the name the shared fragments use.
+        visible = f"{REAL_ASSET_CYPHER} AND {DEMO_VISIBLE_CYPHER} AND {SITE_PIN_CYPHER}"
+        known = "(a.created_at IS NULL OR datetime(a.created_at) <= datetime($now))"
+        valid = "datetime(r.valid_from) <= datetime($now) AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime($now))"
         asset_cypher = "MATCH (a:Asset {asset_id: $id}) RETURN a"
-        parent_cypher = "MATCH (p:Asset)-[:PARENT_OF]->(a:Asset {asset_id: $id}) RETURN p LIMIT 1"
-        children_cypher = "MATCH (a:Asset {asset_id: $id})-[:PARENT_OF]->(c:Asset) RETURN c ORDER BY c.asset_id LIMIT $n"
-        documents_cypher = """
-        MATCH (a:Asset {asset_id: $id})-[r:KNOWLEDGE_EDGE]->(d:Document)
-        WHERE datetime(r.valid_from) <= datetime($now) AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime($now))
+        parent_cypher = f"MATCH (a:Asset)-[:PARENT_OF]->(:Asset {{asset_id: $id}}) WHERE {visible} AND {known} RETURN a AS p LIMIT 1"
+        children_cypher = (
+            f"MATCH (:Asset {{asset_id: $id}})-[:PARENT_OF]->(a:Asset) WHERE {visible} AND {known} "
+            "RETURN a AS c ORDER BY a.asset_id LIMIT $n"
+        )
+        documents_cypher = f"""
+        MATCH (a:Asset {{asset_id: $id}})-[r:KNOWLEDGE_EDGE]->(d:Document)
+        WHERE {valid}
         WITH d, r ORDER BY r.authority_level ASC, r.valid_from DESC
         WITH d, head(collect(r)) AS r
         RETURN d, r ORDER BY r.authority_level ASC, r.valid_from DESC LIMIT $n
         """
-        mentions_cypher = """
+        mentions_cypher = f"""
         MATCH (d:Document)-[r:KNOWLEDGE_EDGE]->(x)
-        WHERE d.document_id IN $docs AND r.relationship_type IN ['MENTIONS_PERSON', 'MENTIONS_ORGANISATION']
+        WHERE d.document_id IN $docs AND r.relationship_type IN ['MENTIONS_PERSON', 'MENTIONS_ORGANISATION'] AND {valid}
         RETURN d.document_id AS doc, x, labels(x)[0] AS kind, r
         """
-        related_cypher = """
-        MATCH (o:Asset)-[r:KNOWLEDGE_EDGE]->(d:Document)
-        WHERE d.document_id IN $docs AND o.asset_id <> $id
-          AND ($hide_demo = false OR NOT o.asset_id STARTS WITH 'DEMO-')
-        RETURN d.document_id AS doc, o, r
+        related_cypher = f"""
+        MATCH (a:Asset)-[r:KNOWLEDGE_EDGE]->(d:Document)
+        WHERE d.document_id IN $docs AND a.asset_id <> $id AND {visible} AND {valid}
+        RETURN d.document_id AS doc, a AS o, r
         """
         events_cypher = """
-        MATCH (a:Asset {asset_id: $id})-[:OCCURRED_ON]->(e:Event)
-        RETURN e ORDER BY e.occurred_at DESC LIMIT $n
+        MATCH (:Asset {asset_id: $id})-[:OCCURRED_ON]->(e:Event)
+        WHERE datetime(e.occurred_at) <= datetime($now)
+        RETURN e ORDER BY datetime(e.occurred_at) DESC LIMIT $n
         """
+        scope = {"hide_demo": hide_demo, "site_id": site_id, "now": now}
         async with self.driver.session(database=self.database) as session:
             record = await (await session.run(asset_cypher, id=asset_id)).single()
             if not record:
                 return {}
             asset = dict(record["a"])
-            parent_rec = await (await session.run(parent_cypher, id=asset_id)).single()
-            children = [dict(r["c"]) async for r in await session.run(children_cypher, id=asset_id, n=max_children)]
+            parent_rec = await (await session.run(parent_cypher, id=asset_id, **scope)).single()
+            children = [dict(r["c"]) async for r in await session.run(children_cypher, id=asset_id, n=max_children, **scope)]
             documents = [(dict(r["d"]), dict(r["r"])) async for r in await session.run(documents_cypher, id=asset_id, now=now, n=max_documents)]
             doc_ids = [d["document_id"] for d, _ in documents]
             mentions = [
                 (r["doc"], dict(r["x"]), r["kind"], dict(r["r"]))
-                async for r in await session.run(mentions_cypher, docs=doc_ids)
+                async for r in await session.run(mentions_cypher, docs=doc_ids, now=now)
             ] if doc_ids else []
             related = [
                 (r["doc"], dict(r["o"]), dict(r["r"]))
-                async for r in await session.run(related_cypher, docs=doc_ids, id=asset_id, hide_demo=hide_demo)
+                async for r in await session.run(related_cypher, docs=doc_ids, id=asset_id, **scope)
             ] if doc_ids else []
-            events = [dict(r["e"]) async for r in await session.run(events_cypher, id=asset_id, n=max_events)]
+            events = [dict(r["e"]) async for r in await session.run(events_cypher, id=asset_id, n=max_events, now=now)]
 
         # Keep the people and organisations mentioned by the most of these documents, and the assets that
         # share the most of them: the connections that join one document to another.
@@ -837,17 +876,20 @@ class GraphService:
         self,
         asset_id: str,
         window_start: str,
+        window_end: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         """
-        Returns Event nodes linked to an asset (by property or relationship)
-        with occurred_at >= window_start, ordered chronologically.
+        Returns the newest `limit` Event nodes linked to an asset (by property or relationship) with
+        window_start <= occurred_at < window_end. Newest first: ascending with a limit kept the
+        oldest events and cut the ones just before an incident. Callers re-sort (`merge_timeline`).
         """
         cypher = """
         MATCH (e:Event)
         WHERE (e.asset_id = $asset_id
                OR EXISTS { MATCH (a:Asset {asset_id: $asset_id})-[]->(e) })
           AND e.occurred_at >= $window_start
+          AND ($window_end IS NULL OR e.occurred_at < $window_end)
         RETURN DISTINCT
             e.event_id   AS event_id,
             e.event_type AS event_type,
@@ -855,11 +897,11 @@ class GraphService:
             e.description AS description,
             e.document_id AS document_id,
             e.source      AS source
-        ORDER BY e.occurred_at ASC
+        ORDER BY e.occurred_at DESC
         LIMIT $limit
         """
         async with self.driver.session(database=self.database) as session:
-            result = await session.run(cypher, asset_id=asset_id, window_start=window_start, limit=limit)
+            result = await session.run(cypher, asset_id=asset_id, window_start=window_start, window_end=window_end, limit=limit)
             return [
                 {
                     "event_id": r["event_id"],
@@ -890,7 +932,7 @@ class GraphService:
             seen: set = set()
             affected = []
             async for record in result:
-                edge = dict(record["r"])
+                edge = _plain(record["r"])
                 edge_id = edge.get("edge_id")
                 if edge_id and edge_id in seen:
                     continue
@@ -898,8 +940,8 @@ class GraphService:
                     seen.add(edge_id)
                 affected.append({
                     "edge": edge,
-                    "source": dict(record["source"]),
-                    "target": dict(record["target"]),
+                    "source": _plain(record["source"]),
+                    "target": _plain(record["target"]),
                 })
             return {"document_id": document_id, "affected_count": len(affected), "affected": affected}
 

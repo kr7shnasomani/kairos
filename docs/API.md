@@ -1,8 +1,8 @@
-# Kairos — API Reference
+# API reference
 
-> **For AI coding agents:** Every HTTP endpoint is documented here. Base URL: `http://localhost:8000`. All endpoints except `/health/`, `/docs`, `/openapi.json`, `POST /auth/login` and `POST /auth/refresh` require `Authorization: Bearer <access_token>`.
+> Every HTTP endpoint. Base URL: `http://localhost:8000`. All endpoints except `/health/`, `/docs`, `/openapi.json`, `POST /auth/login` and `POST /auth/refresh` require `Authorization: Bearer <access_token>`.
 >
-> Also read `docs/BACKEND.md` for architecture, service internals, and non-negotiable rules before modifying any endpoint.
+> Service internals and the rules each endpoint enforces are in the [backend reference](./BACKEND.md).
 
 ---
 
@@ -61,14 +61,14 @@ The `demo` account backs the login page's "Explore the live demo" button. It can
 | `/compliance` | `read_compliance` | engineer · reliability · compliance · admin |
 | `/governance/conflicts` · `/governance/quarantine` | `read_nonconformance` | engineer · reliability · compliance · admin |
 | `/governance` (everything else) | `read_governance` | engineer · reliability · admin |
-| `/documents` | `read_documents` | engineer · reliability · admin |
+| `/documents` | `read_documents` | engineer · reliability · compliance · admin (compliance reads only: ingest, supersede, verify and the redacted export are `ingest_document`) |
 | `/events` | `read_events` | engineer · reliability · compliance · admin |
 
 `field_worker` gets **403** on all six. `/search`, `/briefs`, `/assets`, `/elicitation` and `/annotations` reads stay open to every authenticated role. Two deliberate exemptions: **`OPTIONS`** is never gated (the CORS preflight carries no token, and this middleware is outermost), and **`/events/plant-state`** is exempt from `read_events` because every persona's app shell renders plant state.
 
 **Site scope is derived from the token, not the query string.** `site_id` on `GET /assets/` and the two `/compliance` reads narrows within the caller's own site; requesting another site is a **403** (with `SHOWCASE_VISIBLE_TO_ALL` a read may also name a showcase site), and an account with no `site_id` gets nothing rather than everything. `admin` keeps the cross-site view. The same scoping applies by id: every `/assets/{asset_id}/...` read and the alias confirm and reject routes return one `404` for an asset that does not exist **or** sits on another site (the response does not reveal which); `GET /assets/coverage` and `/assets/aliases/pending` keep only the caller's site; `GET /events/` and `GET /events/{event_id}` filter on `site_id`; `POST /search/rca-pack` and `GET /compliance/audit-pack` drop other sites' evidence; and event ingest routes refuse a payload whose `site_id` or asset belongs to another site.
 
-**Event ingest needs `ingest_event`.** `POST /events/work-order`, `/ptw`, `/shift-handover`, `/alarm`, `/tag-out` and `/inspection-complete` are listed by route in the OPA action map and granted to `engineer`, `reliability`, `admin` and the internal key (which resolves to admin). `field_worker` and `compliance` get `403`. They create critical-priority briefs and compliance evidence. Field-worker flows (`deviation-flag`, `{event_id}/ack`) and the engineer-only `plant-state` stay on the generic write action. `POST /governance/moc/webhook` is the one write exempt from OPA, because it is authenticated by its own HMAC (section 8). OPA is asked about `request.scope["path"]`, never a path rebuilt from the `Host` header.
+**Event ingest needs `ingest_event`.** `POST /events/work-order`, `/ptw`, `/shift-handover`, `/alarm`, `/tag-out` and `/inspection-complete` are listed by route in the OPA action map and granted to `engineer`, `reliability`, `admin` and the internal key (which resolves to admin). `field_worker` and `compliance` get `403`. They create critical-priority briefs and compliance evidence. Field-worker flows (`deviation-flag`, `{event_id}/ack`) and the admin-only `plant-state` (admin, plus the demo role on the showcase plant) stay on the generic write action. `POST /governance/moc/webhook` is the one write exempt from OPA, because it is authenticated by its own HMAC (section 8). OPA is asked about `request.scope["path"]`, never a path rebuilt from the `Host` header.
 
 ---
 
@@ -171,26 +171,24 @@ Liveness probe. Returns 200 if the API process is running.
 
 ### `GET /health/detailed`
 
-Readiness probe. Checks all 5 downstream services concurrently.
+Readiness probe. Checks Neo4j, Qdrant, Elasticsearch, Redis, Temporal, Supabase and OPA concurrently. Each client is reached inside its own check, so one that cannot connect (Temporal is the one that connects eagerly) reports `"error"` instead of failing the whole request with a 500. A degraded answer is a **503 with the same body**; the frontend reads that body (`getJson`'s `bodyOn`) rather than treating it as a failed call.
 
-**Auth required:** Yes, any signed-in user (`CurrentUserDep`). It makes five store round-trips per call, so it is not public; `/health/` stays open as the cheap liveness probe. `/health` is outside the OPA map, so the dependency is the gate. `/docs` and `/openapi.json` stay public. The deploy workflow therefore checks `/health`, not `/health/detailed`.
+**Auth required:** Yes, any signed-in user (`CurrentUserDep`), by decision (2026-12-06): the overview's health strip reads it for every staff role, while the System Health page itself is admin-only. It makes seven store round-trips per call, so it is not public; `/health/` stays open as the cheap liveness probe. `/health` is outside the OPA map, so the dependency is the gate. `/docs` and `/openapi.json` stay public. The deploy workflow therefore checks `/health`, not `/health/detailed`.
 
-**Response `200`:**
+**Response `200`** (`503` with the same shape when any check fails):
 ```json
 {
-  "status": "healthy",
-  "services": {
-    "neo4j": "ok",
-    "qdrant": "ok",
-    "elasticsearch": "ok",
-    "redis": "ok",
-    "temporal": "ok"
+  "status": "ready",
+  "checks": {
+    "neo4j": "ok", "qdrant": "ok", "elasticsearch": "ok", "redis": "ok",
+    "temporal": "error", "supabase": "ok", "opa": "ok"
   },
-  "timestamp": "2024-01-01T00:00:00Z"
+  "phase": 3,
+  "phase_enforced": {"synthesis": true, "proactive_delivery": true}
 }
 ```
 
-If any service is unreachable, its value is `"error: <message>"`.
+A failed check is the bare word `"error"`; the reason goes to the server log only.
 
 ---
 
@@ -409,8 +407,13 @@ hidden as `excluded_test_assets`.
 ### `GET /assets/coverage`
 
 Knowledge-coverage matrix across **all** assets — what backs the `/overview/coverage` heatmap.
-Per asset: facts held, how many are authoritative, how many are human-verified, linked documents
-and pending quarantine items.
+Counted on the same current, outgoing `KNOWLEDGE_EDGE`s the asset page reads: each edge once by
+`edge_id` however often its document was re-ingested, and only while `valid_to` is in the future.
+Per asset: `documents` (distinct documents linked by a non-asserting edge such as `DOCUMENTED_BY`),
+`facts` (asserting edges), `authoritative_facts` (edges from a level 1 to 3 source),
+`verified_facts` (edges a person promoted through the quarantine gate) and `pending_quarantine`.
+Edges from test-artifact documents are left out; test assets are left out and counted in
+`excluded_test_assets`. A site-pinned caller gets only its own site's assets.
 
 Read-only and **model-free** — no OCR/NER/embedding call, so it spends no provider quota.
 
@@ -423,14 +426,15 @@ Read-only and **model-free** — no OCR/NER/embedding call, so it spends no prov
   "items": [
     {
       "asset_id": "EQ-101",
-      "fact_count": 5,
-      "authoritative_count": 2,
-      "verified_count": 1,
-      "document_count": 4,
-      "quarantine_pending": 21
+      "name": "Centrifugal Feed Pump",
+      "documents": 14,
+      "facts": 1,
+      "authoritative_facts": 4,
+      "verified_facts": 0,
+      "pending_quarantine": 21
     }
   ],
-  "total": 10
+  "excluded_test_assets": 0
 }
 ```
 
@@ -528,18 +532,18 @@ Get the parent–child asset hierarchy (up to 10 levels deep via Neo4j `PARENT_O
 ---
 
 | `POST` | `/documents/{document_id}/extract-form` | Read a form or checklist's fields (PDF table cells and `label: value` lines) into quarantine items, for one document, when a person asks. `engineer`, `reliability`, `admin` (and `demo` on a showcase document). Returns `{document_id, fields, status}` with `status` `quarantined`, `no_fields` or `no_text`. **409** when that document's form fields are already in the queue, **404** for an unknown document. Deterministic, no model call; writes an audit row (`form_fields_extracted`). Nothing reaches the graph: promotion stays a human decision in the quarantine queue. |
-| `GET` | `/assets/cross-site-patterns` | Failure families that repeat on one equipment class across sites, from `work_order_created` events in the last 180 days. A pattern needs 2 work orders in one family at one site and the class on 2 or more sites; `kind` is `shared` (seen at 2 or more sites) or `advisory` (one site has it, a sister site runs the class). Counts, failure families, equipment classes and site ids only, never text or people. `engineer`, `reliability`, `admin` (and `demo`); a site-pinned caller sees its own site plus the showcase sites while they are visible, so with one site the list is empty. Returns `patterns`, `total`, `sites`, `window_days`, `min_events`, `work_orders_considered`, `truncated` (true at the 1000-row page). Read-only and model-free. |
+| `GET` | `/assets/cross-site-patterns` | Failure families that repeat on one equipment class across sites, from `work_order_created` events in the last 180 days. A pattern needs 2 work orders in one family at one site and the class on 2 or more sites; `kind` is `shared` (seen at 2 or more sites) or `advisory` (one site has it, a sister site runs the class). Counts, failure families, equipment classes and site ids only, never text or people. `engineer`, `reliability`, `admin` (and `demo`); a site-pinned caller sees its own site plus the showcase sites while they are visible, so with one site the list is empty. A showcase site is compared only with showcase sites and a real site only with real ones. Returns `patterns`, `total`, `sites`, `site_names` (display names for the sites that have one), `window_days`, `min_events`, `work_orders_considered`, `truncated` (true at the 1000-row page). Read-only and model-free. |
 | `GET` | `/assets/coverage` | Knowledge-coverage matrix across all assets — facts, authoritative facts, verified facts, linked documents, pending quarantine. Read-only and model-free (spends no provider quota). Declared **above** `/{asset_id}` so the literal path is not swallowed by the path parameter. |
 ### `GET /assets/{asset_id}/graph`
 
 The asset and its surroundings, two hops out, as `nodes` and `edges` for the graph page. Accepts a canonical id or an alias, like `/knowledge`.
 
-**Auth required:** Yes. **Query:** `as_of` (ISO8601, default now) limits the documents to those valid at that moment.
+**Auth required:** Yes. **Query:** `as_of` (ISO8601, default now) applies to every hop: the parent and children that existed then, the documents and mentions valid then, the related assets linked then, and the events that had happened by then. A site-pinned caller sees only assets on its own site (plus the showcase sites when they are visible to all).
 
-What it returns, each kind capped so a hub asset cannot return hundreds of nodes: the unit above the asset and the instruments below it (`PARENT_OF`), up to 12 documents (best authority, newest first), the people and organisations those documents mention (the 8 mentioned by the most of them), the other assets that the same documents cover (up to 8, joining the documents into a network), and the latest 6 events (`OCCURRED_ON`). Edges are marked `structural: true` for the hierarchy and events, which are not knowledge facts and carry no authority or validity window. Test-artifact documents are left out and counted in `excluded_test_documents`.
+What it returns, each kind capped so a hub asset cannot return hundreds of nodes: the unit above the asset and the instruments below it (`PARENT_OF`), up to 12 documents (best authority, newest first), the people and organisations those documents mention (the 8 mentioned by the most of them), the other assets that the same documents cover (up to 8, joining the documents into a network), and the latest 6 events (`OCCURRED_ON`). An asset node is labelled with its canonical `asset_id` (`DEMO-E-1101`), as the asset page shows it, not its plant tag. Edges are marked `structural: true` for the hierarchy and events, which are not knowledge facts: every other field of a structural edge is `null`. A knowledge edge with a missing field reads as unrecorded (`valid_from`, `document_id` and `confidence` `null`, `verification_status` `unverified`), never as a made-up value. Test-artifact documents are left out and counted in `excluded_test_documents`.
 
 ```json
-{ "asset_id": "DEMO-P-1101A", "as_of": "now", "excluded_test_documents": 0,
+{ "asset_id": "DEMO-P-1101A", "requested_id": "DEMO-P-1101A", "resolved_from_alias": false, "as_of": "now", "excluded_test_documents": 0,
   "nodes": [{ "id": "DOC-WQJHXNN63FD4", "kind": "Document", "label": "HFS-SB-2026-05-minimum-flow", "properties": {} }],
   "edges": [{ "id": "doc-DOC-WQJHXNN63FD4", "source": "DEMO-P-1101A", "target": "DOC-WQJHXNN63FD4", "label": "DOCUMENTED_BY",
               "structural": false, "authority_level": 3, "verification_status": "unverified",
@@ -940,7 +944,7 @@ Both write an `audit_log` row (`ocr_review_released` / `ocr_review_rejected`) wi
 
 ---
 
-### `GET /documents/{document_id}/redacted`
+### `POST /documents/{document_id}/redacted`
 
 Export the document's extracted text with personal identifiers masked — the DPDP Act 2023
 export boundary.
@@ -960,7 +964,7 @@ employee ID, shift ID) are matched by pattern in `services/pii.py`: Aadhaar as `
 pseudonyms** within a document — the same name is always `[PERSON_1]` — so cross-references
 in the text survive redaction, which a blanket `[REDACTED]` would destroy.
 
-Every call writes a `pii_redacted_export` row to `audit_log` with PII **type counts only**,
+A POST since 2026-11-30, because every call writes a `pii_redacted_export` row to `audit_log` with PII **type counts only**,
 never the matched values.
 
 **Response `200`:**
@@ -1306,9 +1310,9 @@ that did not happen.
 
 **Layer 11 RCA synthesis.** Assembles a failure timeline, ranked hypotheses, and supporting documents for a specific asset incident.
 
-**Auth required:** Yes
+**Auth required:** Yes. OPA action `rca_pack`: engineer, reliability, admin and demo (2026-11-30; field_worker and compliance get `403`, matching the staff-only `/rca` page).
 
-**Three parallel retrieval passes:**
+**Three parallel retrieval passes**, each ending with the incident day (`timeline.rca_window_end`; later events are not evidence for the cause) and keeping the newest 50 events:
 1. **Neo4j** — Event nodes linked to the asset in a 90-day window (chronological timeline)
 2. **Qdrant** — Semantic search on `failure_code + asset_class` against `kairos_knowledge`
 3. **Supabase** — `operational_events` (work orders, alarms, PTWs) in the same 90-day window
@@ -1317,7 +1321,9 @@ that did not happen.
 
 **Test documents are hidden on read, never deleted** (2026-10-17). Test-artifact documents (`corpus.partition_test_artifacts`) are dropped from the evidence **before** synthesis, so no hypothesis or supporting document can rest on one; the exclusion is logged with its count (`rca_pack.test_artifacts_excluded`).
 
-**Safety-critical queries:** `refused=True` when the failure code matches a safety-critical category. Sources returned directly.
+**Fixture topology is never evidence** (2026-11-30). Documents whose stored P&ID topology is a `demo_fixture` (`topology.fixture_document_ids`) are dropped from the retrieved evidence and from every agent lookup, as in the Copilot and permit briefs.
+
+**Safety-critical failure codes** (`llm.rca_refusal`): a code is safety-critical when it names pressure, isolation, torque, electrical, relief, shutdown, interlock, lockout/tagout, explosion, toxic or flame, has a token such as LOTO, H2S, GAS, FIRE, ESD, SIS, PSV, PRV, TRIP or ARC, or classifies as a safety parameter. Such a pack is `refused` (hypotheses withheld, timeline and documents still returned) unless the model's confidence is at least 0.7 **and** a hypothesis cites a verified, non-quarantined source of authority 3 or better. The old check trusted the model's own `CONFIDENCE:` line alone.
 
 **Request body:**
 ```json
@@ -1374,19 +1380,23 @@ that did not happen.
       "document_id": "doc-p101-failure-hist",
       "title": "P-101 Failure History",
       "authority_level": 2,
-      "confidence": 0.91
+      "match": 0.91,
+      "is_quarantine": false
     }
   ],
   "confidence": 0.85,
   "refused": false,
-  "synthesis_available": true
+  "synthesis_available": true,
+  "pending_moc": []
 }
 ```
+
+`supporting_documents` is sorted by authority (1 first), then `match`, the retrieval similarity (renamed from `confidence` 2026-11-30: it was never a confidence in the claim). Documents found through the knowledge graph have `match: null`. `is_quarantine` marks unverified material included by `include_quarantine`. `pending_moc` lists open conflicts on the asset awaiting MoC sign-off, shown above the result.
 
 - `synthesis_available: false` when NIM/Ollama is unavailable — timeline and documents still returned.
 - `refused: true` with empty `hypotheses` when the failure code is safety-critical.
 - Every call writes an `audit_log` entry with `action=rca_pack_generated`.
-- `failure_code` is capped at 200 characters. A caller on another site than the asset gets `404 Asset not found` (an asset with no registry row fails closed for non-admins; admin sees every site). A hypothesis may cite only document ids the model was shown; any other id is dropped. A missing or unparseable `CONFIDENCE` counts as low, so a safety-keyword failure code is refused rather than answered.
+- `asset_id` must be an asset tag (`ASSET_TAG_PATTERN`, at most 64 characters) and `failure_code` 1 to 200 characters; both are trimmed, and an empty one is `422`. An asset with no registry row is `404 Asset not found` for every role, admin included, before any model call; so is a caller on another site than the asset. A hypothesis may cite only document ids the model was shown; any other id is dropped. A missing or unparseable `CONFIDENCE` counts as low, so a safety-keyword failure code is refused rather than answered.
 
 ---
 
@@ -1414,11 +1424,44 @@ Paginated operational-event feed (the `/events` workspace reads this).
 | Param | Type | Default | Notes |
 |---|---|---|---|
 | `event_type` | string | — | Optional filter, e.g. `work_order_created` |
+| `priority` | string | — | `critical`, `high`, `normal` or `low` (else `422`) |
+| `q` | string | — | Up to 100 characters; matches the event id, asset, type and every text value in the payload (its description) |
+| `occurred_after` | ISO 8601 | — | Only events at or after it |
 | `limit` | int | `50` | 1–200 |
 | `offset` | int | `0` | ≥ 0 |
 
-Ordered by `occurred_at` descending. Returns `event_id`, `event_type`, `event_subtype`, `asset_id`,
-`site_id`, `occurred_at` and `payload` per item, with an exact `total`.
+Ordered by `occurred_at` descending, then `event_id`. Returns `event_id`, `event_type`, `event_subtype`,
+`asset_id`, `site_id`, `occurred_at` and `payload` per item, with `total` (the rows matching the filters),
+plus `priority` and `acknowledged`.
+
+- **`priority` is derived** (`events.event_priority`), the same way on every route: the payload's own
+  `priority` (work orders), else `critical` for a permit, else the alarm's `severity` (`medium` reads
+  `normal`), else `high` for a failed inspection, else `normal`. Only work orders store one.
+- **`acknowledged`** is whether the caller has acknowledged the event (`POST /events/{id}/ack` writes one
+  audit row per user per event).
+- With `priority` or `q` the feed filters every visible row in Python, since neither is a column.
+  Shortcut, fine at hundreds of events: store priority in a column and page in SQL past tens of thousands.
+- An `offset` past the last row returns an empty `items` with the true `total` (PostgREST answers that range with 416, which used to surface as a 500).
+
+---
+
+### `GET /events/summary`
+
+Counts for the `/events` filter tabs and the `/events` and `/overview` charts, over every event the caller can see.
+Takes the same `event_type`, `priority` and `q` filters, plus `tz_offset`: the viewer's UTC offset in minutes
+east (IST is `330`, range `-840` to `840`, else `422`; default `0`). Each facet counts under the *other* filters, so a tab's number is
+what clicking it shows; the chart follows all three.
+
+```json
+{
+  "total": 712,
+  "by_priority": {"critical": 57, "high": 137, "normal": 429, "low": 89},
+  "by_type": {"work_order_created": 243, "inspection_complete": 192},
+  "daily": [{"day": "2026-11-22", "critical": 1, "high": 2, "normal": 8}]
+}
+```
+
+`daily` holds the viewer's 14 calendar days (by `tz_offset`) ending today, every day present (empty when quiet).
 
 ---
 
@@ -1637,7 +1680,7 @@ Ingest an inspection completion event. Optionally creates a Neo4j knowledge edge
 
 ### `POST /events/deviation-flag`
 
-Report a physical deviation from the last known state for an asset. Freezes all unacknowledged briefs for the asset until resolved. Carries a 24-hour SLA (overrides default 5-day quarantine SLA).
+Report a physical deviation from the last known state for an asset. Freezes all unacknowledged briefs for the asset until resolved, and any brief assembled for it while the flag is open is held too (`brief_engine.raised_deviation_open`, checked in `deliver()`). Carries a 24-hour SLA (overrides default 5-day quarantine SLA).
 
 **Auth required:** Yes (any authenticated role; this is the field-worker flow and stays on the generic write action). The reporter is always the token's `user_id`.
 
@@ -1657,13 +1700,13 @@ Report a physical deviation from the last known state for an asset. Freezes all 
   "asset_id": "P-101",
   "status": "quarantined",
   "briefs_frozen": 3,
-  "stream_id": "1704067200000-0"
+  "stream_entry_id": "1704067200000-0"
 }
 ```
 
 **Side effects:**
 - Inserts item into `quarantine_items` with `input_type=deviation_flag` and `sla_due_at = NOW() + 24h`
-- Sets `delivery_frozen=true` on all unacknowledged briefs for this asset
+- Sets `delivery_frozen=true` on all unacknowledged briefs for this asset; while any pending flag a person raised (`submitted_by` is not `extraction_pipeline`) is open, new briefs for the asset are stored with `delivery_frozen=true`
 - Publishes to `kairos:events:alarms` stream
 - Writes to `audit_log`
 
@@ -1671,7 +1714,7 @@ Report a physical deviation from the last known state for an asset. Freezes all 
 
 ### `POST /events/deviation-flag/{item_id}/resolve`
 
-Resolve a physical deviation flag. Unfreezes briefs and optionally creates an MoC record.
+Resolve a physical deviation flag. Unfreezes the asset's briefs only when no other raised flag is still open on it (otherwise `briefs_unfrozen` is `0`), and optionally creates an MoC record.
 
 **Auth required:** Yes. `engineer`, `reliability` or `admin` (role gate; OPA `write_api`). **`promoted` (confirm) needs `reliability` or `admin`**, because it marks the quarantine item promoted, the same rule as `POST /governance/quarantine/{id}/promote`; an engineer gets `403` and may only send `disputed` (since 2026-10-25, review C17). The demo role may confirm only on showcase rows.
 
@@ -1702,9 +1745,9 @@ Resolve a physical deviation flag. Unfreezes briefs and optionally creates an Mo
 
 ### `POST /events/plant-state`
 
-Set the current plant operating state for a site. Non-critical briefs are suppressed during `turnaround`, `shutdown`, or `emergency` states.
+Set the current plant operating state for a site. In `turnaround`, `shutdown` and `emergency` the inbox delivers only critical and permit-to-work briefs and holds the rest until the site is `normal` again; nothing else reads the state.
 
-**Auth required:** Yes — `engineer` or `admin`. An engineer may only set their own site's state (`403` otherwise).
+**Auth required:** Yes, `admin` only (the `demo` role on the showcase plant). Any other role gets `403`.
 
 **Request body:**
 ```json
@@ -1715,7 +1758,7 @@ Set the current plant operating state for a site. Non-critical briefs are suppre
 }
 ```
 
-`state` values: `normal | turnaround | shutdown | emergency`
+`state` values: `normal | turnaround | shutdown | emergency`; any other value is a `422`, so a typo is never stored.
 
 `expires_at` (optional ISO8601 datetime) — if set, the state automatically reverts to `PLANT_STATE_DEFAULT` after this time.
 
@@ -1724,7 +1767,11 @@ Set the current plant operating state for a site. Non-critical briefs are suppre
 {
   "status": "set",
   "site_id": "SITE_001",
-  "state": "turnaround"
+  "site_name": null,
+  "state": "turnaround",
+  "set_by": "Prakash Menon",
+  "set_at": "2026-12-06T10:00:00+00:00",
+  "expires_at": null
 }
 ```
 
@@ -1742,9 +1789,15 @@ Get the current plant operating state for a site.
 ```json
 {
   "site_id": "SITE_001",
-  "state": "turnaround"
+  "site_name": null,
+  "state": "turnaround",
+  "set_by": "Prakash Menon",
+  "set_at": "2026-12-06T10:00:00+00:00",
+  "expires_at": null
 }
 ```
+
+`site_name` is the showcase site's display name, null for a site without one. `set_by`, `set_at` and `expires_at` are null when the site is on its default.
 
 Returns `PLANT_STATE_DEFAULT` (default: `"normal"`) if no state has been set or if the latest state has expired.
 
@@ -1766,11 +1819,25 @@ Get a single operational event with event correlation metadata.
   "occurred_at": "2026-07-02T09:00:00Z",
   "payload": {},
   "compound_event_id": "compound-uuid",
-  "correlated_event_ids": ["alarm-evt-uuid"]
+  "correlated_event_ids": ["alarm-evt-uuid"],
+  "correlated_events": [{"event_id": "alarm-evt-uuid", "event_type": "alarm_acknowledged", "occurred_at": "2026-07-02T09:02:00Z"}],
+  "priority": "critical",
+  "site_name": null,
+  "brief_id": "brief-uuid",
+  "acknowledged": false,
+  "acknowledged_at": null,
+  "acknowledged_by": null,
+  "can_ack": true,
+  "people": {"cad613ea-...": "Kiran Joshi"}
 }
 ```
 
-`compound_event_id` and `correlated_event_ids` are set when this event was correlated with other same-asset events within `DEDUP_WINDOW_MINUTES`.
+`compound_event_id` and `correlated_event_ids` are set when this event was correlated with other same-asset events within `DEDUP_WINDOW_MINUTES`; `correlated_events` adds each one's type and time.
+
+- `priority`: derived as on `GET /events/`. `site_name`: the showcase site's name, null for a site without one.
+- `brief_id`: a brief this event triggered that the caller may open (their own first; a permit brief is open to staff), else null.
+- `acknowledged*`: the caller's own acknowledgement, with their display name. `can_ack`: whether `POST /events/{id}/ack` would accept the caller's acknowledgement (staff or a recipient of its brief, and the demo role only on a showcase event).
+- `people`: display names for the person ids (`*_id`, `*_by`) the payload carries, for those that are auth users.
 
 **`404`** if not found, or if it sits on another site than the caller's (admin sees every site).
 
@@ -2006,11 +2073,13 @@ Knowledge conflict detection, quarantine management, Management of Change, SLA t
 
 ### `GET /governance/conflicts`
 
-List open knowledge conflicts. Runs lazy SLA escalation before returning results.
+List open knowledge conflicts. A pure read: SLA escalation runs every 15 minutes in the `workers.sla_escalation` beat task.
 
 **Auth required:** Yes (`engineer`, `admin`, `reliability`)
 
-**Query params:** `status` (`open | pending_moc | resolved | all`, default `open`), `track` (`administrative | engineering`), `asset_id`, `include_non_asserting` (bool, default `false`), `limit`, `offset`
+**Query params:** `status` (`open | pending_moc | resolved`, or a comma list such as `open,pending_moc`; none returns every status), `track` (`administrative | engineering`), `asset_id`, `overdue` (bool: undecided conflicts past their SLA deadline), `include_non_asserting` (bool, default `false`), `limit` (max 200), `offset`
+
+Rows on a test asset (`corpus.TEST_ASSET_PREFIXES`) are hidden in the query (`corpus.real_assets`), so `total` stays correct; a row with no asset is kept.
 
 Conflicts whose `parameter` is a **provenance or structural** relationship type
 (`GraphService.NON_ASSERTING_RELATIONSHIPS` — `DOCUMENTED_BY`, `MENTIONS_PERSON`,
@@ -2066,7 +2135,7 @@ Get conflict detail + blast-radius report.
 
 **Auth required:** Yes
 
-**Response `200`:** Full conflict object + `blast_radius: [{"asset_id": ..., "affected_facts": 5}]`
+**Response `200`:** Full conflict object + `blast_radius: [{"asset_id": ..., "affected_facts": 5}]`. Each source carries `file_name` from the vault, and a resolved conflict carries `resolved_by_name` and `resolved_at`.
 
 ---
 
@@ -2091,7 +2160,7 @@ Resolve an administrative-track conflict. Engineering-track conflicts must be re
 
 ### `GET /governance/quarantine`
 
-List items in the quarantine layer. Runs lazy SLA escalation before returning results.
+List items in the quarantine layer. A pure read: SLA escalation runs every 15 minutes in the `workers.sla_escalation` beat task. Items the e2e script wrote (`corpus.TEST_QUARANTINE_CONTENT`, text starting "E2E check") are hidden, never deleted, and counted in `excluded_test_items`.
 
 **Auth required:** Yes
 
@@ -2133,6 +2202,8 @@ Items enter quarantine when `confidence < 0.7` or entity resolution fails. `sla_
 Promote a quarantine item to the canonical graph. **Human action only — no auto-promotion, ever.**
 
 **Auth required:** Yes — `reliability` or `admin` only (OPA `can_promote_quarantine`; `engineer` and `field_worker` get 403). The frontend hides the Promote button accordingly (`PROMOTE_ROLES`).
+
+**Response `409`:** the item is a deviation flag a person raised. Those are resolved with `POST /events/deviation-flag/{id}/resolve`, which also releases the asset's briefs; promoting one here left them frozen. The extraction pipeline's own rows (`submitted_by: extraction_pipeline`) are not affected.
 
 **Request body:**
 ```json
@@ -2180,7 +2251,7 @@ On promotion, `detect_conflict()` runs. If a conflict is detected, `kairos.confl
 
 ### `POST /governance/quarantine/{item_id}/dispute`
 
-Mark a quarantine item as incorrect. Prevents accidental promotion.
+Mark a quarantine item as incorrect. Prevents accidental promotion. The reason is written to `audit_log` (`quarantine_disputed`). A deviation flag a person raised answers `409`, as for promote.
 
 **Auth required:** Yes
 
@@ -2206,7 +2277,7 @@ Layer 6's fourth review action — a reviewer asks for clarification instead of 
 
 ### `GET /governance/sla-report`
 
-SLA escalation report for all overdue conflicts and quarantine items. Runs lazy escalation then returns full overdue inventory. Escalation is one conditional batch update per table with audit rows only for the rows it changed, so overlapping reads escalate a row once.
+SLA report for all overdue conflicts and quarantine items: the full overdue inventory and how many of those items are already escalated. A pure read. Escalation runs every 15 minutes in the `workers.sla_escalation` beat task (Celery beat inside the single worker); it is one conditional batch update per table with audit rows only for the rows it changed, so overlapping runs escalate a row once.
 
 **Auth required:** Yes
 
@@ -2214,7 +2285,7 @@ SLA escalation report for all overdue conflicts and quarantine items. Runs lazy 
 ```json
 {
   "checked_at": "2024-01-06T12:00:00Z",
-  "escalated_this_run": {
+  "escalated": {
     "conflicts": 1,
     "quarantine_items": 0
   },
@@ -2234,7 +2305,12 @@ SLA escalation report for all overdue conflicts and quarantine items. Runs lazy 
 }
 ```
 
-Escalation is idempotent — `escalated_this_run` is 0 on subsequent calls for already-escalated items.
+`escalated` counts the overdue items that already carry `escalated_at`.
+
+The report filters exactly as the lists it summarises do, so it and the hub's Overdue tile always agree
+with them: conflicts skip the non-asserting relationship types and test assets (`corpus.real_assets`),
+quarantine skips the P&ID manifest row and the e2e items (`TEST_QUARANTINE_CONTENT`). Each conflict
+carries its `parameter` and each quarantine item its `submitted_by`, so the page can name the item.
 
 ---
 
@@ -2245,6 +2321,8 @@ List Management of Change records.
 **Auth required:** Yes
 
 **Query params:** `status` (`draft | pending_approval | approved | rejected`)
+
+Each item carries `conflict_id`, `parameter`, `source_a`, `source_b` (from the linked conflict) and `blast_radius_count`, measured live from the same document the detail view uses, so the list and the case agree.
 
 **Response `200`:**
 ```json
@@ -2258,7 +2336,7 @@ List Management of Change records.
 
 ### `GET /governance/moc/{moc_id}`
 
-Get one MoC item enriched for the detail view. The `moc_items` table stores only the linkage; `parameter`, `source_a`, and `source_b` are joined from the linked `knowledge_conflicts` row, and `blast_radius_count` is computed from the affected document's graph traversal (best-effort).
+Get one MoC item enriched for the detail view. The `moc_items` table stores only the linkage; `parameter`, `source_a`, `source_b`, `authority_a` and `authority_b` are joined from the linked `knowledge_conflicts` row. A supersession MoC (no conflict) returns the old and new document as `source_a` and `source_b`. `kind` is `supersession`, `conflict` or `change`. `blast_document_id` is the document whose dependants the change reaches (the conflict's source A, else the superseded document), and `blast_radius_count` is counted live from it (0 when the graph is unreachable).
 
 **Auth required:** Yes
 
@@ -2270,8 +2348,13 @@ Get one MoC item enriched for the detail view. The `moc_items` table stores only
   "parameter": "max_allowable_pressure",
   "source_a": { "value": "1200 psi", "document_id": "DOC-...", "edge_id": "..." },
   "source_b": { "value": "1400 psi", "document_id": "DOC-..." },
+  "authority_a": 4,
+  "authority_b": 3,
+  "kind": "conflict",
+  "conflict_id": "...",
+  "blast_document_id": "DOC-...",
   "blast_radius_count": 3,
-  "status": "pending",
+  "status": "draft",
   "created_at": "2024-02-20T10:00:00Z",
   "draft_content": "...",
   "draft": null,
@@ -2374,11 +2457,11 @@ On `approved`: closes the old validity window on the conflicting Neo4j edge and 
 
 ### `GET /governance/circuit-breaker`
 
-Get the current SPC circuit breaker state for all monitored entity types.
+Get the current SPC circuit breaker state for every asset class under watch.
 
 **Auth required:** Yes
 
-One state per **asset class** that has recorded extraction overrides in the last 30 days. An asset class trips to `halted: true` when its 7-day override-count z-score exceeds 2.0; new extractions for that class are then queued for human review rather than written to the graph. An empty `states` array means no class has any override records yet (all ingestion paths open).
+One state per **asset class** with a reviewer correction (`extraction_overrides`) in the last 28 days. A class trips to `halted: true` when this week's correction count is more than 2.0 standard deviations above the 3 weeks before it (strictly `z > 2.0`), or when the latest model gate run blocked it (`reason: "model_gate_regression"`, only with `MODEL_GATE_ENFORCE` on). New documents of a halted class still enter the vault but are held out of the graph and sent for review (`document_pipeline.link_to_graph`). The halt lifts by itself once the rate falls back; there is no reset endpoint. An empty `states` array means no class is under watch.
 
 **Response `200`:**
 ```json
@@ -2497,7 +2580,7 @@ The endpoint only **enqueues** the task and returns immediately. The Celery task
 
 ### `GET /governance/model-gate/history`
 
-Return the last 20 model gate run results.
+Return the last 20 model gate run results, the count of every run (`total`), and whether a failed run is enforced (`enforced`, from `MODEL_GATE_ENFORCE`, off by default: a failed run is reported only).
 
 **Auth required:** Yes
 
@@ -2531,11 +2614,12 @@ Return the last 20 model gate run results.
       "timestamp": "2026-08-23T09:05:00Z"
     }
   ],
-  "total": 1
+  "total": 1,
+  "enforced": false
 }
 ```
 
-> Shape is **contract-locked** to `{items, total}` (raw `audit_log` rows) by `tests/test_contract.py` and `tests/test_governance.py`. The frontend `getModelGateHistory` adapter flattens each row's `details` into the UI `ModelGateResult` shape and returns `{ history: [...] }`.
+> Shape is **contract-locked** to `{items, total}` (raw `audit_log` rows) by `tests/test_contract.py` and `tests/test_governance.py`. The frontend `getModelGateHistory` adapter flattens each row's `details` into the UI `ModelGateResult` shape and returns `{ history, total, enforced }`. The page leaves a `SUSPECT` run out of the pass rate and labels it.
 
 **Reading a run — three fields decide whether the score means anything.**
 
@@ -2551,7 +2635,7 @@ Return the last 20 model gate run results.
 - **`passed`** — means "no regression against the baseline", and is orthogonal to `validity`. With
   no eligible baseline it is `true` by default, which is a fresh-install state rather than a pass.
 
-`by_document_type` is the cut the problem statement asks for and costs no extra model calls: all
+`by_document_type` is the per-type breakdown, and it costs no extra model calls: all
 three partitions share the run's extraction cache.
 
 ---
@@ -2567,7 +2651,11 @@ exactly the bursts EEMUA 191 exists to prevent).
 30 days of history would otherwise be unable to deliver briefs at all, which is a worse failure than
 the one it prevents. Phase activation stays a deliberate `KAIROS_PHASE` decision, informed by this.
 
-**Response `200`:** `{window_days, ceiling_per_operator_per_hour, peak_per_operator_per_hour, breach_count, breaches[], briefs_delivered, within_eemua_norms, current_phase, enforcement}`
+Permit and critical briefs are left out of the count, as the inbox governor leaves them out of its
+budget (`event_bus.governor_exempt`, the one predicate both use). Briefs are bucketed by
+`delivered_at`, which is stamped when a brief is assembled.
+
+**Response `200`:** `{window_days, ceiling_per_operator_per_hour, peak_per_operator_per_hour, breach_count, breaches[], briefs_delivered, exempt_briefs, within_eemua_norms, current_phase, enforcement}`. `breaches` holds the first 20 operator-hours, each with `recipient_name` beside `recipient_user_id`; `breach_count` counts all of them.
 
 ---
 
@@ -2579,9 +2667,13 @@ source systems**, reusing the `compound_event_id` grouping Layer 8 already build
 > Deliberately **not** `occurred_at` vs `ingested_at` — a document that occurred months before it was
 > ingested is history, not skew, and that comparison would flag an entire golden corpus.
 
-Report-only while `TIMESTAMP_DRIFT_ENFORCE=false`: drift is surfaced but opens no conflict row.
+**A pure read, whatever the flag.** It checks the 50 newest compound events (ordered by
+`occurred_at`, so the same set on every load) with `TimestampAlignmentService.report_compound_event`,
+which writes nothing. With `TIMESTAMP_DRIFT_ENFORCE=true` a conflict is opened only at ingest
+(`event_bus` calls `check_compound_event`), at most one per compound event: the row carries
+`compound_event_id` in `source_a`, and a second detection finds it and writes nothing.
 
-**Response `200`:** `{compound_events_checked, drift_detected_count, tolerance_minutes, enforcement, items[]}`
+**Response `200`:** `{compound_events_checked, drift_detected_count, tolerance_minutes, enforcement, items[]}`. Each item has `compound_event_id`, `drift_minutes`, `sources`, `canonical_timestamp`, `canonical_source`, `asset_id`, `event_types` and `action` (`reported_only`, or `flagged_at_ingest` when enforcing).
 
 ---
 
@@ -2615,6 +2707,13 @@ Two kinds of finding are returned:
 
 Covered pairs are not returned. `severity` derives from the clause's `authority_level`:
 level 1 → `critical`, level 2 → `major`, everything else → `minor`.
+
+**Query params:** `framework` (must be one a regulation carries, else `422`), `asset_id`, `site_id`,
+`severity` (`critical` | `major` | `minor`), `status` (`gap` | `unverified_evidence`), `limit` (1 to 500,
+default 100), `offset` (0 or more). Since 2026-12-01 every filter runs inside the query before
+`SKIP`/`LIMIT`, `offset` pages, and `total`, `gap_total` and `unverified_total` count the whole filtered
+result, not the page (before, `total` was the page length and `offset` was ignored, so the register
+showed "100 of 100" out of 872). The frontend pages through all of it (`getComplianceGaps`).
 
 **Auth required:** Yes (`compliance` or `admin`)
 
@@ -2696,28 +2795,43 @@ conflating the two is what previously made every clause read as non-compliant.
 
 ### `GET /compliance/audit-pack`
 
-Generate an audit evidence package (all gaps + evidence + clearance status).
+Evidence per regulatory clause for one framework, with clearance status. Draft only: human sign-off is
+mandatory and nothing here clears a clause.
 
 **Auth required:** Yes (`compliance` or `admin`)
 
-**Query params:** `framework` (optional filter)
+**Query params:** `framework` (required; one a regulation carries, else `422`), `clauses` (optional list).
+
+A clause is **ready for sign-off** only when every applicable asset has verified evidence of the required
+type and not all of it is below confidence 0.7 (`clearance_block_reason`, 2026-12-01). It used to read
+confidence alone, so clauses with 0 of 85 documents verified and 44 assets without evidence showed ready.
 
 **Response `200`:**
 ```json
 {
-  "generated_at": "2024-01-01T00:00:00Z",
-  "framework": "OISD-117",
-  "total_clauses": 24,
-  "covered": 14,
-  "clearance_blocked": false,
-  "evidence": [
+  "framework": "OISD_117",
+  "clauses": [
     {
-      "clause_id": "6.4.2",
-      "status": "covered",
-      "document_id": "doc-oisd-evidence",
-      "clearance_blocked": false
+      "clause_id": "4.3.1",
+      "requirement_text": "...",
+      "applies_to": "pressure_vessel",
+      "authority_level": 1,
+      "severity": "critical",
+      "evidence": [{"document_id": "DOC-1", "title": "SOP-....pdf", "document_type": "procedure", "confidence": 0.95, "verification_status": "unverified", "asset_ids": ["C-1101"]}],
+      "verified_evidence_count": 0,
+      "applicable_assets": 47,
+      "assets_with_evidence": 3,
+      "assets_verified": 0,
+      "clearance_blocked": true,
+      "blocked_reason": "44 of 47 applicable assets have no evidence."
     }
-  ]
+  ],
+  "total_clauses": 4,
+  "total_evidence_docs": 108,
+  "human_review_required": ["4.3.1"],
+  "note": "Human sign-off required for all clearances. This package is audit-preparation only.",
+  "status": "draft",
+  "excluded_test_assets": 0
 }
 ```
 
@@ -2789,7 +2903,7 @@ Evaluate whether elicitation should be triggered. Three conditions trigger it:
 
 Get generated interview questions (available after workflow reaches `status=questions_ready`).
 
-**Auth required:** Yes
+**Auth required:** Yes. The session's asset must be on a site the caller can see; otherwise `404`, the same answer as no session.
 
 **Response `200`:**
 ```json
@@ -2828,9 +2942,19 @@ Submit Q&A responses. Stored in `quarantine_items` for expert review before grap
     {"question": "Did the bearing housing show thermal cycling?", "answer": "Yes — discolouration on the outboard face."},
     {"question_index": 1, "answer": "Shares the discharge header with EQ-102."}
   ],
-  "submitted_by": "field_worker@kairos.local"
+  "submitted_by": "field_worker@kairos.local",
+  "submission_id": "6f1c2a9e-1b7d-4c3e-9a51-0f2d8e7b4c10"
 }
 ```
+
+`submission_id` (optional, 8 to 64 of `[A-Za-z0-9-]`) makes a submission idempotent: it names the
+Temporal workflow (`elicitation-store-{work_order_id}-{submission_id}`), so a retry or an offline
+replay with the same id returns the first result instead of storing the answers twice. The page
+sends one per interview, and the offline queue replays it unchanged.
+
+**Errors:** `404` when the work order has no interview or it is on a site the caller cannot see;
+`409` "This interview has already been answered." when the session is `completed` and the
+`submission_id` is not the one that completed it.
 
 Questions are a `string[]`, so the question **text** is the identifier. `question_index` is
 accepted as an alternative for callers holding the position instead; supply one or the other.
@@ -2860,13 +2984,13 @@ reviewer can see exactly what was asked.
 
 Submit a voice note for a work order. Transcribed via Groq Whisper, NER extracted, stored as a `quarantine_items` entry.
 
-**Auth required:** Yes
+**Auth required:** Yes. The path segment is a work order or asset tag, resolved with `tenant.work_order_asset` (work order event, then asset, then confirmed alias); `404` "No work order or asset 'X'." when it does not resolve or its asset is on a site the caller cannot see, before anything is stored. The demo role may file only against a showcase asset.
 
 **Request:** `multipart/form-data`
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `file` | binary | Yes | Audio file (WAV, MP3, M4A, FLAC). Over `MAX_UPLOAD_MB` is `413`, read in 1 MB chunks so an unsized upload is never held whole in memory |
+| `file` | binary | Yes | Audio file: WAV, MP3, M4A, AAC, OGG or WEBM. Any other content type is `415`, before upload. Over `MAX_UPLOAD_MB` is `413`, read in 1 MB chunks so an unsized upload is never held whole in memory |
 | `submitted_by` | string | No | Ignored: the submitter is the authenticated user |
 
 The object path is `voice_notes/{work_order_id}/{sha8}_{name}` with both segments reduced to `[A-Za-z0-9._-]` (directory parts and leading dots dropped), so a name such as `../../x` cannot escape the folder.
@@ -2892,6 +3016,16 @@ The object path is `voice_notes/{work_order_id}/{sha8}_{name}` with both segment
 
 ---
 
+### `GET /elicitation/{work_order_id}/voice`
+
+Resolve a voice-note target before recording, with the same rules and `404` as the upload above.
+The `/field/voice/[workOrderId]` page calls it so a worker never records against a tag the upload
+would refuse.
+
+**Response `200`:** `{"work_order_id": "WO-2024-001", "asset_id": "P-101"}`
+
+---
+
 ### `POST /elicitation/offboarding`
 
 Start an off-boarding interview programme for a departing employee. Identifies the top equipment families from the employee's work order history (up to 6), creates one session item per family, and schedules a Celery task to generate questions for each.
@@ -2908,7 +3042,7 @@ Start an off-boarding interview programme for a departing employee. Identifies t
 }
 ```
 
-`session_interval_days` — spacing between successive interview sessions (default 12).
+`retirement_date` must be a date after today (422 otherwise). `session_interval_days` is the spacing between sessions, 1 to 90 (default 12). Every session lands before the retirement date: the interval is shortened to fit, and when fewer days remain than families, the programme keeps only as many sessions as there are days. The demo role cannot start a programme (not in `tenant.DEMO_WRITE_ALLOWED`).
 
 **Response `201`:**
 ```json
@@ -2927,13 +3061,13 @@ Start an off-boarding interview programme for a departing employee. Identifies t
 }
 ```
 
-Session 1 fires in 10 seconds (demo/test). Subsequent sessions are spaced by `session_interval_days`.
+Session 1 fires in 10 seconds. Later sessions follow the schedule above.
 
 ---
 
 ### `GET /elicitation/offboarding`
 
-List all active off-boarding programmes with completion percentage.
+List all active off-boarding programmes with completion percentage. Completed sessions are counted with one query for the whole page, not one per programme.
 
 **Auth required:** Yes
 
@@ -3045,7 +3179,7 @@ Submit responses for one session item. Stores in `quarantine_items` with `input_
 }
 ```
 
-`question_index` is an integer (0-based). `submitted_by` is accepted and ignored: the submitter is the authenticated user. Off-boarding programmes are restricted to staff (`engineer`, `reliability`, `admin`) and the person being offboarded (matched on id or e-mail): the list returns only programmes the caller may see, and reading, fetching questions for, answering or completing any other programme is `403` (unknown id `404`).
+`question_index` is an integer (0-based) and must name one of the session's questions (422 otherwise); an answer holds at most 4,000 characters and a submission at most 20 answers (422). A session takes answers once and only when its questions are ready: the item is claimed with a conditional update, so a second submit, or one before the questions exist, is `409` ("This session has already been answered." / "This session's questions are not ready yet."). If the quarantine write fails, the claim is released so the session can be answered again. The programme moves to `in_progress` on its first answered session and `completed` on its last. The demo role may answer showcase programmes only, capped per IP (`demo_answer_cap`, 30 an hour). `submitted_by` is accepted and ignored: the submitter is the authenticated user. Off-boarding programmes are restricted to staff (`engineer`, `reliability`, `admin`) and the person being offboarded (matched on id or e-mail): the list returns only programmes the caller may see, and reading, fetching questions for, answering or completing any other programme is `403` (unknown id `404`).
 
 **Response `200`:**
 ```json
@@ -3151,15 +3285,19 @@ Immutable audit trail. Every write operation in Kairos appends an entry. Read-on
 
 Query the audit log with optional filters.
 
-**Auth required:** Yes (`engineer` or `admin`)
+**Auth required:** Yes (`read_audit`: engineer, reliability, compliance, admin, demo). Not site-scoped: the log has no site column (accepted gap, `status.md`).
 
 **Query params:**
 | Param | Type | Description |
 |-------|------|-------------|
 | `action` | string | Filter by action type |
 | `entity_type` | string | Filter by entity type (`document`, `brief`, `asset`, …) |
-| `entity_id` | string | Filter by entity ID |
-| `limit` | int | Max results (default 50) |
+| `entity_id` | string | Filter by entity ID (exact, case-sensitive) |
+| `performed_by` | string | Filter by actor id |
+| `limit` | int | 1 to 200 (default 50); outside that is 422 |
+| `offset` | int | 0 or more (422 when negative). An offset past the end is an empty page with the true `total`, not a 500 |
+
+`total` counts every matching entry, not the page. Each item also carries `performed_by_name` when the actor is a signed-in user.
 
 **Common action values:** `brief_acknowledged` · `confidence_recheck_queued` · `plant_state_changed` · `rca_pack_generated` · `timestamp_drift_detected` · `attribution_flag` · `quarantine_promoted` · `quarantine_disputed` · `info_requested` · `moc_resolved` · `moc_webhook_received` · `circuit_breaker_override` · `equipment_tag_out` · `sla_escalated` · `model_gate_result` · `offboarding_programme_created` · `recurring_failure_detected`
 
@@ -3184,6 +3322,14 @@ Query the audit log with optional filters.
   "total": 1
 }
 ```
+
+### `GET /audit-log/summary`
+
+Entries per entity type over the whole visible log, optionally under `entity_id`: `{"total": 1764, "by_entity_type": {"document": 985, "query": 573, ...}}`. The Audit Trail page's type tabs read it, so they count the log rather than the page loaded. Rows are read in pages of 1,000 and counted in Python (PostgREST has no GROUP BY), capped at 50,000.
+
+### `POST /audit-log/export`
+
+Every matching entry (body `{"entity_type"?, "entity_id"?}`), newest first, up to 5,000, with personal identifiers masked by the same `PIIService` the document export uses: entity ids and every string in `details` are masked, with one pseudonym per value across the whole file (`[EMAIL_1]`); the id, timestamp, action, entity type and actor id are kept as written, and display names are not included. Response: `items`, `total`, `exported`, `truncated`, `pii_counts`, `note`. A POST because each export appends an `audit_log_exported` row (filters, row count, PII counts, never the values). Policy maps it to `read_audit`, so the compliance auditor can export; the demo role may call it (`tenant.DEMO_UNGUARDED`).
 
 ---
 
@@ -3291,7 +3437,7 @@ Proxy an EAM work order into Kairos event ingestion. Forwards raw body to FastAP
 }
 ```
 
-**Request size caps** (all `422`): `POST /search/synthesize` and `/synthesize/stream` take a `query` of at most 2000 characters, `as_of` at most 64, `context` at most 50 items; `rca-pack` `failure_code` at most 200; `POST /assets/bulk` 1 to 5000 rows; the feedback `note` at most 2000 and the OCR review `note` at most 1000. Error responses never carry upstream exception text: Supabase foreign-key violations return `A referenced record does not exist.`, unique violations `A record with these identifiers already exists.`, and storage and signing failures fixed messages.
+**Request size caps** (all `422`): `POST /search/synthesize` and `/synthesize/stream` take a `query` of at most 2000 characters, `as_of` at most 64, `context` at most 50 items; `rca-pack` `asset_id` an asset tag of at most 64 and `failure_code` 1 to 200; `POST /assets/bulk` 1 to 5000 rows; the feedback `note` at most 2000 and the OCR review `note` at most 1000. Error responses never carry upstream exception text: Supabase foreign-key violations return `A referenced record does not exist.`, unique violations `A record with these identifiers already exists.`, and storage and signing failures fixed messages.
 
 **Pydantic 422 response shape:**
 ```json

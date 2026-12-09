@@ -11,12 +11,12 @@ shared name would silently join the showcase to the real plant.
 
 from dataclasses import dataclass
 
-from api.services.tenant import DEMO_GENERAL_ASSET, DEMO_PREFIX
+from api.services.tenant import DEMO_GENERAL_ASSET, DEMO_PREFIX, SITE_NAMES
 
 SITE_A = "SITE_DEMO"
 SITE_B = "SITE_DEMO_B"
 FACILITY = {SITE_A: "BHC", SITE_B: "DTF"}
-SITE_NAME = {SITE_A: "Bharuch Complex", SITE_B: "Dahej Tank Farm"}
+SITE_NAME = SITE_NAMES  # one source: the API shows these names too
 PLANT_NAME = "Veridian Petrochemicals"
 
 # Equipment classes contain the words the seeded regulations apply to ("pump", "vessel", "valve",

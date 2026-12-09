@@ -33,3 +33,19 @@ describe("landing eval figures match the benchmark of record", () => {
     expect(results).toContain(badgeFor("Answer quality"));
   });
 });
+
+/** A hand-exported mermaid SVG carries width="100%" and no height, so the landing's
+ *  <img> collapses to 0x0 and the System panel renders blank (P66). */
+describe("system-design diagrams carry an intrinsic size", () => {
+  const page = readFileSync(join(process.cwd(), "src", "app", "page.tsx"), "utf8");
+  const srcs = [...page.matchAll(/src: "(\/diagrams\/[a-z]+\.svg)"/g)].map((m) => m[1]);
+
+  it("finds the seven diagrams", () => {
+    expect(srcs).toHaveLength(7);
+  });
+
+  it.each(srcs)("%s has a pixel width and height (tools/render_diagrams.sh --stamp-only)", (src) => {
+    const svg = readFileSync(join(process.cwd(), "public", src), "utf8");
+    expect(svg).toMatch(/^<svg[^>]* width="\d+" height="\d+"/);
+  });
+});

@@ -7,13 +7,13 @@ import { BrandLink } from "./brand-link";
 import { MobileAppHeader } from "./mobile-app-header";
 import { CommandPalette, ShortcutsHelp, type PaletteItem } from "./command-palette";
 import { getMe, logout } from "@/lib/auth";
-import { GOVERNOR_UPDATED, expireSession, getToken, getGovernorState, getPlantState, isStrictAuth } from "@/lib/api";
+import { GOVERNOR_UPDATED, expireSession, getToken, getGovernorState, getPlantState, isStrictAuth, loginUrl } from "@/lib/api";
 import { flushQueue, takeRejectedWrites } from "@/lib/idb";
 import { getUserInitials } from "@/lib/user-initials";
 import { ADMIN_VIEW_ROLES, routeAllowed, roleHome } from "./use-role";
 import type { Role, User, GovernorEventState, GovernorState, PlantState } from "@/lib/types";
 import { capitalize, cn } from "@/lib/utils";
-import { ThemeToggle } from "./theme-toggle";
+import { ThemeToggle, toggleTheme } from "./theme-toggle";
 import { Button } from "./ui";
 import { PageSkeleton } from "./skeleton";
 import { Icon as SharedIcon, isIconName, type IconName as SharedIconName } from "./icon";
@@ -69,15 +69,16 @@ const NAV: { group: string; items: NavItem[] }[] = [
     group: "Analyze",
     items: [
       { href: "/rca", label: "RCA", icon: "rca", roles: STAFF },
-      { href: "/graph", label: "Graph", icon: "graph", roles: STAFF },
-      { href: "/overview/coverage", label: "Coverage", icon: "coverage", roles: STAFF },
+      // Open to every role: both read only the `/assets` APIs, which every role may call.
+      { href: "/graph", label: "Graph", icon: "graph" },
+      { href: "/overview/coverage", label: "Coverage", icon: "coverage" },
     ],
   },
   {
     group: "Assure",
     items: [
-      // The compliance auditor sees exactly these two and nothing else in the sidebar —
-      // matching `read_compliance` / `read_audit` in kairos.rego and ROUTE_ACCESS.
+      // The compliance auditor sees these two plus Documents (read-only) in the sidebar,
+      // matching `read_compliance` / `read_audit` / `read_documents` in kairos.rego and ROUTE_ACCESS.
       { href: "/compliance", label: "Compliance", icon: "compliance", roles: STAFF_AND_COMPLIANCE },
       { href: "/governance", label: "Governance", icon: "governance", roles: STAFF },
       { href: "/audit", label: "Audit Trail", icon: "audit", roles: STAFF_AND_COMPLIANCE },
@@ -86,9 +87,12 @@ const NAV: { group: string; items: NavItem[] }[] = [
   {
     group: "Knowledge",
     items: [
-      { href: "/documents", label: "Documents", icon: "documents", roles: STAFF },
-      { href: "/projects", label: "Projects", icon: "projects", roles: STAFF },
-      { href: "/offboarding", label: "Off-Boarding", icon: "offboarding", roles: STAFF },
+      { href: "/documents", label: "Documents", icon: "documents", roles: STAFF_AND_COMPLIANCE },
+      // Projects reads documents, events and assets, all open to the auditor (owner call 2026-12-06).
+      { href: "/projects", label: "Engineering Portfolio", icon: "projects", roles: STAFF_AND_COMPLIANCE },
+      // Open to every role: the API lists only the programmes a caller may work on, so a departing
+      // expert of any role reaches their own handover.
+      { href: "/offboarding", label: "Expert Handovers", icon: "offboarding" },
     ],
   },
 ];
@@ -132,11 +136,15 @@ export type RailActions = { onSearch: () => void; onCreate?: () => void; onOpenU
 
 export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate?: () => void; role: Role; user: User | null; actions?: RailActions }) {
   const pathname = usePathname();
-  const homeHref = role === "field_worker" || role === "demo" ? roleHome(role) : "/overview";
+  const homeHref = role ? roleHome(role) : "/overview";
   const shortcut = getSearchShortcut(typeof navigator === "undefined" ? undefined : navigator.platform);
   const sections = NAV
     .map((s) => ({ ...s, items: s.items.filter((it) => navAllowed(it, role)) }))
     .filter((s) => s.items.length > 0);
+  const activeHref = sections
+    .flatMap((s) => s.items.map((it) => it.href))
+    .filter((href) => pathname === href || pathname.startsWith(href + "/"))
+    .sort((a, b) => b.length - a.length)[0];
 
   return (
     <div className="flex h-full flex-col">
@@ -172,38 +180,38 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
         </div>
       )}
 
-      {/* No section headings: they cost four rows of chrome. The grouping survives as
-          spacing plus each list's aria-label, and the ⌘K palette still groups its
-          results by the same NAV section names. */}
-      <nav className="rail-nav flex-1 space-y-[var(--rail-section-gap,1.25rem)] overflow-y-auto px-3 pb-2 pt-5 scrollbar-none">
-        {sections.map((section) => (
-          <ul key={section.group || "top"} aria-label={section.group || undefined} className="space-y-1">
-            {section.items.map((item) => {
-              const active = pathname === item.href || pathname.startsWith(item.href + "/");
-              return (
-                <li key={item.href}>
-                  <Link
-                    href={item.href}
-                    onClick={onNavigate}
-                    aria-label={item.label}
-                    title={item.label}
-                    className={cn(
-                      "rail-link flex items-center gap-3 px-2.5 py-2 text-body transition-colors",
-                      // Square row with a 2px accent rule, the landing's active-cell mark.
-                      active
-                        ? "bg-surface-2 font-semibold text-ink shadow-[inset_2px_0_0_var(--accent)] [&>svg]:text-accent"
-                        : "text-muted hover:bg-surface-2 hover:text-ink",
-                    )}
-                  >
-                    <Icon name={item.icon} active={active} />
-                    <span>{item.label}</span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        ))}
-
+      {/* One list, spread evenly down the whole rail so no empty band sits above the governor.
+          No section headings or section gaps; the ⌘K palette still groups its results by the
+          NAV section names. On a short screen the rows keep their height and the list scrolls. */}
+      <nav aria-label="Main" className="rail-nav flex flex-1 flex-col overflow-y-auto px-3 pb-2 pt-5 scrollbar-none">
+        <ul className="flex flex-1 flex-col justify-between gap-1">
+          {sections.flatMap((section) => section.items).map((item) => {
+            // One active item: the longest href that matches. /overview/coverage used to light
+            // both Overview and Coverage.
+            const active = item.href === activeHref;
+            return (
+              <li key={item.href}>
+                <Link
+                  href={item.href}
+                  onClick={onNavigate}
+                  aria-label={item.label}
+                  aria-current={active ? "page" : undefined}
+                  title={item.label}
+                  className={cn(
+                    "rail-link flex items-center gap-3 px-2.5 py-2 text-body transition-colors",
+                    // Square row with a 2px accent rule, the landing's active-cell mark.
+                    active
+                      ? "bg-surface-2 font-semibold text-ink shadow-[inset_2px_0_0_var(--accent)] [&>svg]:text-accent"
+                      : "text-muted hover:bg-surface-2 hover:text-ink",
+                  )}
+                >
+                  <Icon name={item.icon} active={active} />
+                  <span>{item.label}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
       </nav>
 
       {user && <GovernorPill userId={user.user_id} />}
@@ -236,8 +244,7 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
   );
 }
 
-/** Bottom tab bar for all roles on mobile — thumb-reachable, ≥44px targets.
-    Field workers keep Voice + Me (sign-out); staff get Overview + More (nav sheet). */
+/** The account menu: who is signed in, and sign-out. */
 function AccountMenu({ open, onClose, name, role, onSignOut }: { open: boolean; onClose: () => void; name: string; role: string; onSignOut: () => void }) {
   if (!open) return null;
   return (
@@ -257,7 +264,6 @@ function AccountMenu({ open, onClose, name, role, onSignOut }: { open: boolean; 
 
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const [moreOpen, setMoreOpen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -265,12 +271,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const goSeqRef = useRef<number | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authed, setAuthed] = useState<boolean | null>(null);
+  const [unreachable, setUnreachable] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const unreachableHeading = useRef<HTMLHeadingElement>(null);
   const [plantState, setPlantState] = useState<PlantState | null>(null);
   // Offline writes the server refused on replay. They were removed from the queue, so the person who
   // made them has to hear about it: the screen had told them the write was saved.
   const [rejectedWrites, setRejectedWrites] = useState(0);
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const pathname = usePathname();
 
@@ -282,38 +290,46 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       router.replace(roleHome(user.role));
     }
   }, [pathname, user, router]);
+  // While that redirect is in flight, render nothing of the page: a field worker on /overview
+  // used to mount it and fire six API reads (five answered 403) before being sent to /briefs.
+  const routeBlocked = !!user && !routeAllowed(pathname, user.role);
+  // The unreachable screen replaces the skeleton: move focus to it, or a screen reader stays silent.
+  useEffect(() => {
+    if (unreachable) unreachableHeading.current?.focus();
+  }, [unreachable]);
 
   useEffect(() => {
     let alive = true;
+    // No profile. A rejected token is already gone (`fetchWithSession` ends the session on a 401
+    // its refresh could not fix), so re-authenticate. A token still present means the API did not
+    // answer: say so and keep the session, or an outage signed every user out.
+    function noProfile() {
+      if (getToken()) {
+        setUnreachable(true);
+        return;
+      }
+      // expireSession, not logout: a failed profile lookup must not wipe the offline queue.
+      expireSession();
+      router.replace(loginUrl(true));
+    }
     async function authorize() {
       const token = getToken();
       if (isStrictAuth()) {
         if (!token) {
-          router.replace("/login");
+          router.replace(loginUrl());
           return;
         }
         const profile = await getMe();
         if (!alive) return;
-        if (!profile) {
-          // expireSession, not logout: a failed profile lookup must not wipe the offline queue.
-          expireSession();
-          router.replace("/login");
-          return;
-        }
+        if (!profile) return noProfile();
         setUser(profile);
       } else if (token) {
         const profile = await getMe();
         if (!alive) return;
-        if (!profile) {
-          // A token exists but is stale/expired (e.g. Supabase JWT past its 1h TTL).
-          // Don't silently fall back to the engineer dev-default — that reads as a
-          // surprise account switch (field_worker → engineer) and hides field nav.
-          // Re-authenticate instead; the anonymous no-token demo bypass is untouched.
-          // expireSession, not logout, so the offline queue survives a failed lookup.
-          expireSession();
-          router.replace("/login");
-          return;
-        }
+        // A token exists but is stale/expired (e.g. Supabase JWT past its 1h TTL). Don't silently
+        // fall back to the engineer dev-default: that reads as a surprise account switch
+        // (field_worker to engineer) and hides field nav. The no-token demo bypass is untouched.
+        if (!profile) return noProfile();
         setUser(profile);
       }
       if (!alive) return;
@@ -359,46 +375,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => { alive = false; };
   }, [user]);
 
-  // The menu-button drawer is a modal too, so Escape closes it like the sheet below.
-  useEffect(() => {
-    if (!mobileDrawerOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMobileDrawerOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileDrawerOpen]);
-
-  // Focus trap for the mobile "More" nav sheet; focus returns to its trigger on close.
-  useEffect(() => {
-    if (!moreOpen) return;
-    const trigger = moreTriggerRef.current;
-    sheetRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMoreOpen(false);
-      if (event.key === "Tab" && sheetRef.current) {
-        const focusable = sheetRef.current.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        );
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (!first || !last) {
-          event.preventDefault();
-        } else if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      trigger?.focus();
-    };
-  }, [moreOpen]);
+  // The mobile menu drawer moves focus in, traps Tab, closes on Escape and hands focus back to
+  // whatever opened it. It used to handle Escape only, leaving focus on <body>.
+  useModalFocus(mobileDrawerOpen, drawerRef, setMobileDrawerOpen);
 
   const role: Role = user?.role ?? "engineer";
 
@@ -413,12 +392,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {
         group: "Actions",
         label: "Toggle dark mode",
-        action: () => {
-          const root = document.documentElement;
-          const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
-          root.setAttribute("data-theme", next);
-          try { localStorage.setItem("kairos-theme", next); } catch {}
-        },
+        action: toggleTheme,
       },
       { group: "Actions", label: "System Settings", href: "/settings" },
       { group: "Actions", label: "Keyboard shortcuts", hint: "?", action: () => setHelpOpen(true) },
@@ -461,27 +435,55 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     router.replace("/login");
   }
 
+  const canIngest = routeAllowed("/documents/ingest", role);
   const railActions: RailActions = {
     onSearch: () => setPalette(true),
-    onCreate: () => router.push("/documents/ingest"),
+    // Hidden from roles that cannot open the ingest page (field worker, compliance auditor).
+    onCreate: canIngest ? () => router.push("/documents/ingest") : undefined,
     onOpenUser: () => setAccountOpen((open) => !open),
     accountName: user?.email ?? "Kairos user",
     accountInitials: getUserInitials(user?.email),
   };
 
-// Auth gate: never blank. Show shell chrome + skeleton until token resolves.
+// Auth gate: never blank. The shell's own frame (rail brand row, mobile header bar, page padding)
+  // with a skeleton until the token resolves, so nothing moves when the real shell replaces it.
   if (authed !== true) {
     return (
       <div className="flex min-h-dvh">
         <aside data-rail className="sidebar-scope hidden w-[var(--rail-w)] shrink-0 border-r border-line lg:block" aria-hidden="true">
-          <div className="sticky top-0 h-dvh px-4 py-4">
-            <BrandLink href="/overview" />
+          <div className="sticky top-0 h-dvh">
+            <div className="rail-brand-row flex h-14 shrink-0 items-center gap-2 border-b border-line px-5">
+              <BrandLink href="/overview" />
+            </div>
           </div>
         </aside>
         <div className="flex min-w-0 flex-1 flex-col">
-          <main id="main" className="min-w-0 flex-1" aria-busy="true">
-            <PageSkeleton />
-          </main>
+          <div className="sticky top-0 z-30 h-16 shrink-0 border-b border-line bg-surface shadow-sm lg:hidden" aria-hidden="true" />
+          {unreachable ? (
+            <main id="main" className="grid min-w-0 flex-1 place-items-center px-5">
+              <div role="alert" className="max-w-md text-center">
+                <h1 ref={unreachableHeading} tabIndex={-1} className="text-title font-semibold text-ink outline-none">Server Unavailable</h1>
+                <p className="mt-2 text-body text-muted">
+                  You are still signed in, but Kairos could not load your profile: the server did not answer, or answered with an error. Retry in a moment.
+                </p>
+                <Button
+                  variant="primary"
+                  className="mt-5"
+                  disabled={retrying}
+                  aria-busy={retrying}
+                  onClick={() => { setRetrying(true); window.location.reload(); }}
+                >
+                  {retrying ? "Retrying" : "Retry"}
+                </Button>
+              </div>
+            </main>
+          ) : (
+            <main id="main" className="flex min-w-0 flex-1 flex-col overflow-x-clip" aria-busy="true">
+              <div className="mx-auto w-full max-w-[1464px] flex-1 px-5 py-8 sm:px-8 sm:py-10 xl:border-x">
+                <PageSkeleton />
+              </div>
+            </main>
+          )}
         </div>
       </div>
     );
@@ -510,44 +512,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
           <button className="absolute inset-0 animate-[overlay-in_150ms_ease-out] bg-[var(--scrim)]" aria-label="Close menu" onClick={() => setMobileDrawerOpen(false)} />
-          <div className="sidebar-scope absolute inset-y-0 left-0 w-[316px] max-w-[86vw] overflow-y-auto border-r border-line outline-none animate-[drawer-in_250ms_ease-out]">
+          <div ref={drawerRef} tabIndex={-1} className="sidebar-scope absolute inset-y-0 left-0 w-[316px] max-w-[86vw] overflow-y-auto border-r border-line outline-none animate-[drawer-in_250ms_ease-out]">
             <SidebarContent onNavigate={() => setMobileDrawerOpen(false)} role={role} user={user} />
           </div>
         </div>
       )}
 
-      {/* Mobile "More" nav sheet — full grouped nav, same dark rail palette */}
-      {moreOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
-          <button
-            className="absolute inset-0 animate-[overlay-in_150ms_ease-out] bg-[var(--scrim)]"
-            aria-label="Close menu"
-            onClick={() => setMoreOpen(false)}
-          />
-          <div
-            ref={sheetRef}
-            tabIndex={-1}
-            className="sidebar-scope absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-2xl border-t border-line pb-[env(safe-area-inset-bottom)] outline-none animate-[sheet-in_250ms_ease-out]"
-          >
-            <SidebarContent
-              onNavigate={() => setMoreOpen(false)}
-              role={role}
-              user={user}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Mobile: 56px bottom tabs + safe-area for all roles; content padding clears them */}
-      {/* inert while the sheet dialog is open so screen readers can't wander behind it */}
+      {/* Safe-area padding on phones; inert while the menu drawer is open so screen readers can't
+          wander behind it */}
       <div
-        inert={moreOpen || mobileDrawerOpen || undefined}
-        className="flex min-w-0 flex-1 flex-col pb-[calc(56px+env(safe-area-inset-bottom))] lg:pb-0 print:pb-0"
+        inert={mobileDrawerOpen || undefined}
+        className="flex min-w-0 flex-1 flex-col pb-[env(safe-area-inset-bottom)] lg:pb-0 print:pb-0"
       >
         <MobileAppHeader
           onOpenMenu={() => setMobileDrawerOpen(true)}
           onOpenSearch={() => setPalette(true)}
-          onCreate={() => router.push("/documents/ingest")}
+          onCreate={railActions.onCreate}
           onOpenUser={() => setAccountOpen((open) => !open)}
           userInitial={getUserInitials(user?.email)}
         />
@@ -582,10 +562,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             of a centred column, visible once the viewport is wider than the column. */}
         <main id="main" className="flex min-w-0 flex-1 flex-col overflow-x-clip">
           {pathname === "/copilot" ? (
-            <div key={pathname} className="app-route flex-1">{children}</div>
+            <div key={pathname} className="app-route flex-1">{routeBlocked ? <PageSkeleton /> : children}</div>
           ) : (
             <div className="relative mx-auto flex w-full max-w-[1464px] flex-1 flex-col xl:border-x print:border-0">
-              <div key={pathname} className="app-route flex-1 px-5 py-8 sm:px-8 sm:py-10 print:p-0">{children}</div>
+              <div key={pathname} className="app-route flex-1 px-5 py-8 sm:px-8 sm:py-10 print:p-0">{routeBlocked ? <PageSkeleton /> : children}</div>
             </div>
           )}
         </main>
@@ -597,4 +577,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <AccountMenu open={accountOpen} onClose={() => setAccountOpen(false)} name={user?.email ?? "Kairos user"} role={role} onSignOut={signOut} />
     </div>
   );
+}
+
+function useModalFocus(open: boolean, panelRef: React.RefObject<HTMLDivElement | null>, setOpen: (open: boolean) => void) {
+  useEffect(() => {
+    if (!open) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Tab" && panelRef.current) {
+        const focusable = panelRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first || !last) {
+          event.preventDefault();
+        } else if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      trigger?.focus();
+    };
+  }, [open, panelRef, setOpen]);
 }

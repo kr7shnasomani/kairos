@@ -6,7 +6,7 @@ import { Button } from "@/components/ui";
 
 // Work order and PTW are the two headline flows (a technician's brief; a permit that needs two
 // signatures). The panel used to offer only tag-out, inspection, alarm and handover, so neither could
-// be started from the UI — only the demo loader could trigger them.
+// be started from the UI, only from the demo loader.
 const EMIT_TYPES = [
   { key: "work-order", label: "Work order" },
   { key: "ptw", label: "Permit to work" },
@@ -21,12 +21,17 @@ type Kind = (typeof EMIT_TYPES)[number]["key"];
 const shortId = () => crypto.randomUUID().slice(0, 8).toUpperCase();
 
 const FIELD = "h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body lg:h-9";
+// A wrapping row, not a fixed grid: the panel shows two to four fields depending on the type.
+const CELL = "flex min-w-[160px] flex-1 flex-col gap-1 text-caption";
 
-export function EmitPanel({ siteId, userId, onEmitted }: { siteId: string; userId: string; onEmitted: () => void }) {
+/** `demo`: the demo account may only emit on the showcase plant (the API refuses any other asset),
+ *  so its asset starts on a showcase pump and the field says so. */
+export function EmitPanel({ siteId, userId, demo = false, onEmitted }: { siteId: string; userId: string; demo?: boolean; onEmitted: () => void }) {
   const [kind, setKind] = useState<Kind>("work-order");
-  const [assetId, setAssetId] = useState("EQ-101");
+  const [assetId, setAssetId] = useState(demo ? "DEMO-P-1101A" : "EQ-101");
   const [failureCode, setFailureCode] = useState("MECH-SEAL-FAIL");
   const [note, setNote] = useState("");
+  const [outgoingLead, setOutgoingLead] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -50,25 +55,26 @@ export function EmitPanel({ siteId, userId, onEmitted }: { siteId: string; userI
       } else if (kind === "alarm") {
         res = await postAlarm({ ...base, asset_id: asset, alarm_id: `ALM-${shortId()}`, alarm_tag: `${asset}-PAH`, alarm_description: note || "High pressure", severity: "high", acknowledged_by: userId });
       } else {
-        // The handover brief goes to the incoming lead. This sent the literal ids "shift-A"/"shift-B",
-        // which are not users, so the brief was addressed to no one.
-        res = await postShiftHandover({ ...base, outgoing_shift_lead_id: "previous-shift", incoming_shift_lead_id: userId, handover_time: new Date().toISOString() });
+        // The handover brief goes to the incoming lead, the person emitting it. The outgoing lead is a
+        // real person the user names; a placeholder id here showed as a person on the event page.
+        res = await postShiftHandover({ ...base, outgoing_shift_lead_id: outgoingLead.trim(), incoming_shift_lead_id: userId, handover_time: new Date().toISOString() });
       }
       setMsg(res.status === "deduplicated"
-        ? "Duplicate suppressed — an identical event arrived within the 10-minute window."
+        ? "Duplicate suppressed: an identical event arrived within the 10-minute window."
         : kind === "ptw"
-          ? "Permit emitted — its brief will reach your inbox and wait for a reliability countersignature."
-          : "Event emitted — brief assembly triggered.");
+          ? "Permit emitted. Its brief will reach your inbox and wait for a reliability countersignature."
+          : "Event emitted. Brief assembly has started.");
       setNote("");
       onEmitted();
     } catch (err) {
-      setMsg(err instanceof Error ? `Failed — ${err.message}` : "Failed — backend unreachable.");
+      setMsg(err instanceof Error ? `Failed: ${err.message}` : "Failed: the server could not be reached.");
     } finally {
       setBusy(false);
     }
   }
 
-  const needsAsset = kind !== "shift-handover";
+  const isHandover = kind === "shift-handover";
+  const ready = isHandover ? !!outgoingLead.trim() : !!assetId.trim();
 
   return (
     <section className="mt-5 rounded-xl border border-line bg-surface p-4 shadow-sm sm:p-5">
@@ -78,35 +84,43 @@ export function EmitPanel({ siteId, userId, onEmitted }: { siteId: string; userI
           Send an event through the live event-to-brief workflow. Briefs are addressed to you, so you can open them.
         </p>
       </div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[180px_160px_minmax(220px,1fr)_auto] lg:items-end">
-        <label className="flex flex-col gap-1 text-caption">
+      <div className="mt-4 flex flex-wrap items-end gap-3">
+        <label className={CELL}>
           <span className="font-semibold text-ink">Type</span>
           <select value={kind} onChange={(e) => setKind(e.target.value as Kind)} className={FIELD}>
             {EMIT_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
           </select>
         </label>
-        {needsAsset && (
-          <label className="flex flex-col gap-1 text-caption">
-            <span className="font-semibold text-ink">{kind === "ptw" ? "Boundary assets" : "Asset"}</span>
+        {isHandover ? (
+          <label className={CELL}>
+            <span className="font-semibold text-ink">Outgoing lead</span>
+            <input value={outgoingLead} onChange={(e) => setOutgoingLead(e.target.value)} placeholder="Who is handing over" className={FIELD} />
+          </label>
+        ) : (
+          <label className={CELL}>
+            <span className="font-semibold text-ink">
+              {kind === "ptw" ? "Boundary assets" : "Asset"}
+              {demo && <span className="font-normal text-muted"> (showcase DEMO- ids)</span>}
+            </span>
             <input value={assetId} onChange={(e) => setAssetId(e.target.value)}
-              placeholder={kind === "ptw" ? "V-247, XV-203" : "EQ-101"} className={FIELD} />
+              placeholder={kind === "ptw" ? (demo ? "DEMO-V-4101, DEMO-XV-3102" : "V-247, XV-203") : (demo ? "DEMO-P-1101A" : "EQ-101")} className={FIELD} />
           </label>
         )}
         {kind === "work-order" && (
-          <label className="flex flex-col gap-1 text-caption">
+          <label className={CELL}>
             <span className="font-semibold text-ink">Failure code</span>
             <input value={failureCode} onChange={(e) => setFailureCode(e.target.value)} className={FIELD} />
           </label>
         )}
-        <label className="flex min-w-0 flex-col gap-1 text-caption sm:col-span-2 lg:col-span-1">
-          <span className="font-semibold text-ink">{kind === "ptw" ? "Work area" : "Note"}</span>
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="optional" className={FIELD} />
-        </label>
-        <>
-          <Button className="h-11 sm:col-span-2 lg:col-span-1 lg:h-9" variant="primary" onClick={emit} disabled={busy || (needsAsset && !assetId.trim())}>
-            {busy ? "Emitting…" : "Emit"}
-          </Button>
-        </>
+        {!isHandover && (
+          <label className={CELL}>
+            <span className="font-semibold text-ink">{kind === "ptw" ? "Work area" : "Note"}</span>
+            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" className={FIELD} />
+          </label>
+        )}
+        <Button className="h-11 w-full shrink-0 sm:w-auto lg:h-9" variant="primary" onClick={emit} disabled={busy || !ready}>
+          {busy ? "Emitting…" : "Emit"}
+        </Button>
       </div>
       {msg && <p role="status" className="mt-3 text-caption text-muted">{msg}</p>}
     </section>

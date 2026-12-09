@@ -486,7 +486,7 @@ def _briefs(sc: Showcase, by_tag, doc, rng, anchor, demo_user_id):
         site = SITE_A if i % 4 else SITE_B
         wo, al = rng.randint(0, 4), rng.randint(0, 2)
         out_lead, in_lead = PERSON[leads[i % 3]].name, PERSON[leads[(i + 1) % 3]].name
-        brief("shift_handover", None, f"Shift handover: {wo} open work orders, {al} alarms",
+        brief("shift_handover", None, f"Shift handover: {wo} open work order{'s' if wo != 1 else ''}, {al} alarm{'s' if al != 1 else ''}",
               f"Handover from {out_lead} to {in_lead} at the {SITE_NAME[site]}. {wo} open work order{'s' if wo != 1 else ''} and "
               f"{al} alarm{'s' if al != 1 else ''} carried over. Review open permits and conflicts before taking over.",
               "normal", age, ["Review open permits", "Read the previous shift log"], [], [],

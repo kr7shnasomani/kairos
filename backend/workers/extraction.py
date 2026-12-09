@@ -39,7 +39,7 @@ def run_form_extraction(document_id: str, asset_id: str | None = None) -> dict:
     return run_with_client(extract_form(document_id, asset_id))
 
 
-async def extract_form(document_id: str, asset_id: str | None, submitted_by: str = "extraction_pipeline") -> dict:
+async def extract_form(document_id: str, asset_id: str | None, submitted_by: str | None = None) -> dict:
     """Parse one vault document's form fields into quarantine items. Also called inline by
     `POST /documents/{id}/extract-form`, which is the only thing that triggers it: a person asks."""
     # Lazy imports inside the task body — Celery runs a fresh event loop per task.
@@ -80,7 +80,8 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
         log.info("form_extraction.no_fields", document_id=document_id)
         return {"document_id": document_id, "fields": 0, "status": "no_fields"}
 
-    rows = quarantine_items_for(document_id, fields, asset_id=asset_id, submitted_by=submitted_by)
+    from api.services.tenant import PIPELINE_SUBMITTER
+    rows = quarantine_items_for(document_id, fields, asset_id=asset_id, submitted_by=submitted_by or PIPELINE_SUBMITTER)
     await asyncio.to_thread(lambda: supabase.table("quarantine_items").insert(rows).execute())
 
     log.info("form_extraction.complete", document_id=document_id, fields=len(rows),

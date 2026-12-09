@@ -1,4 +1,7 @@
 import { render } from "@testing-library/react";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderMarkdown, resolveHref, slugify, type MarkdownContext } from "./markdown";
 
@@ -27,9 +30,23 @@ describe("resolveHref", () => {
     expect(resolveHref("../../docs/API.md", ctx)).toEqual({ kind: "doc", href: "/docs/api" });
   });
 
-  it("gives a path in the repository no link, because the site has no page for it", () => {
+  it("gives a path no link when the repository cannot be seen", () => {
     expect(resolveHref("../backend/api/main.py", ctx).kind).toBe("none");
     expect(resolveHref("../README.md", ctx).kind).toBe("none");
+  });
+
+  it("sends a repo file the site does not publish to GitHub, and nothing that is not in the repo", () => {
+    const repo = mkdtempSync(path.join(tmpdir(), "kairos-repo-"));
+    mkdirSync(path.join(repo, "docs"));
+    mkdirSync(path.join(repo, "benchmark"));
+    writeFileSync(path.join(repo, "docs", "INFRA.md"), "# Infra\n");
+    writeFileSync(path.join(repo, "benchmark", "RESULTS.md"), "# Results\n");
+    const c = { ...ctx, file: "BACKEND", root: path.join(repo, "docs") };
+    expect(resolveHref("./INFRA.md#6", c)).toEqual({ kind: "external", href: "https://github.com/kr7shnasomani/kairos/blob/main/docs/INFRA.md#6" });
+    expect(resolveHref("../benchmark/RESULTS.md", c).href).toBe("https://github.com/kr7shnasomani/kairos/blob/main/benchmark/RESULTS.md");
+    expect(resolveHref("../benchmark", c).href).toBe("https://github.com/kr7shnasomani/kairos/blob/main/benchmark");
+    expect(resolveHref("../../outside.md", c).kind).toBe("none");
+    expect(resolveHref("missing.py", c).kind).toBe("none");
   });
 
   it("keeps external links and in-page anchors", () => {
@@ -51,7 +68,8 @@ describe("renderMarkdown", () => {
 
   it("renders a table with its alignment, and nested lists", () => {
     const { container } = html("| a | b |\n|:--|--:|\n| 1 | 2 |\n\n- one\n  - nested\n- two\n");
-    expect(container.querySelectorAll("th")[1]).toHaveClass("text-right");
+    expect(container.querySelectorAll("th")[1]).toHaveAttribute("data-align", "right");
+    expect(container.querySelector("th")).not.toHaveAttribute("data-align");
     expect(container.querySelectorAll("td")).toHaveLength(2);
     expect(container.querySelector("ul ul li")).toHaveTextContent("nested");
   });
@@ -69,6 +87,11 @@ describe("renderMarkdown", () => {
     const { container } = html(source);
     expect(container.querySelector("img")).toHaveAttribute("src", "/diagrams/overview.svg");
     expect(container.querySelectorAll("pre")).toHaveLength(2); // the diagram's source, and the block with no SVG
+  });
+
+  it("leaves a document's own contents list out of the page's contents rail", () => {
+    const { headings } = html("# T\n\n## Table of Contents\n\n## Setup\n");
+    expect(headings.map((h) => h.text)).toEqual(["Setup"]);
   });
 
   it("never turns document text into markup", () => {

@@ -46,6 +46,10 @@ services:
     user: root
     volumes:
       - ./backend:/app
+    # No `-B`: beat runs SLA escalation every 15 min, and each run writes `escalated_at` and audit
+    # rows to cloud Supabase. A dev stack left idle must not write to the golden dataset unattended;
+    # the server (base file only) keeps beat.
+    command: ["celery", "-A", "workers.celery_app", "worker", "--loglevel=info", "--queues=ingestion,extraction,attribution,transcription,validation,elicitation"]
 
   # --- Temporal activity worker: source mount ------------------------------
   kairos-temporal-activity-worker:

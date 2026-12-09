@@ -27,29 +27,49 @@ def _keys(ip: str, email: str) -> tuple[str, str]:
     return f"kairos:login_fail:ip:{ip}", f"kairos:login_fail:account:{digest}:ip:{ip}"
 
 
-async def blocked(redis, ip: str, email: str) -> bool:
-    """True when this IP, or this account from this IP, has failed too often in the window."""
-    ip_key, email_key = _keys(ip, email)
+async def reserve(redis, ip: str, email: str) -> bool:
+    """Count this attempt before Supabase is asked, then compare: True when it is over a limit.
+
+    Checking first and counting after the Supabase call let a parallel burst pass the check
+    together, so one burst got up to the global per-IP rate in guesses against one account.
+    An attempt that turns out not to be a wrong password gives its count back (`release`).
+    """
+    counts = []
     try:
-        ip_count, email_count = await redis.mget(ip_key, email_key)
+        for key in _keys(ip, email):
+            counts.append(await redis.incr(key))
+            # Every time, not only on the first count: an expiry lost after the first INCR would
+            # otherwise leave a counter that never resets. NX keeps the window from sliding.
+            await redis.expire(key, WINDOW_SECONDS, nx=True)
     except Exception as exc:  # noqa: BLE001 — fail open
         log.warning("login_throttle.redis_unavailable", error=str(exc))
         return False
-    return int(ip_count or 0) >= MAX_FAILURES_PER_IP or int(email_count or 0) >= MAX_FAILURES_PER_ACCOUNT
+    return counts[0] > MAX_FAILURES_PER_IP or counts[1] > MAX_FAILURES_PER_ACCOUNT
 
 
-async def record_failure(redis, ip: str, email: str) -> None:
+async def _give_back(redis, key: str) -> None:
+    # A counter that expired after this attempt was reserved comes back from DECR at -1 with no
+    # expiry, which would hand out an extra guess for good: floor it at 0 and give it a window.
+    if await redis.decr(key) < 0:
+        await redis.incr(key)
+    await redis.expire(key, WINDOW_SECONDS, nx=True)
+
+
+async def release(redis, ip: str, email: str) -> None:
+    """Give back a reserved attempt that was not a wrong password (an outage, Supabase's own 429)."""
     try:
         for key in _keys(ip, email):
-            if await redis.incr(key) == 1:
-                await redis.expire(key, WINDOW_SECONDS)
+            await _give_back(redis, key)
     except Exception as exc:  # noqa: BLE001 — fail open
         log.warning("login_throttle.redis_unavailable", error=str(exc))
 
 
 async def clear_account(redis, ip: str, email: str) -> None:
-    """A successful sign-in clears this account's count from this IP (not the IP's: one success must not reset a spray)."""
+    """A successful sign-in clears this account's count from this IP and gives back its own reserved
+    IP attempt (the IP's earlier failures stay: one success must not reset a spray)."""
+    ip_key, email_key = _keys(ip, email)
     try:
-        await redis.delete(_keys(ip, email)[1])
+        await redis.delete(email_key)
+        await _give_back(redis, ip_key)
     except Exception as exc:  # noqa: BLE001 — fail open
         log.warning("login_throttle.redis_unavailable", error=str(exc))

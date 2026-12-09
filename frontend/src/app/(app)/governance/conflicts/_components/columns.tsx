@@ -1,16 +1,35 @@
 import Link from "next/link";
 import type { Conflict } from "@/lib/types";
-import { relativeTime, slaCountdown } from "@/lib/utils";
+import { capitalize, relativeTime, slaCountdown } from "@/lib/utils";
 import { Button, StatusBadge, type TableColumn } from "@/components/ui";
 
 /** Conflict re-mapped so it satisfies DataTable's Record constraint. */
 export type ConflictRow = Pick<Conflict, keyof Conflict>;
 
-const SEV_TONE: Record<string, "danger" | "caution" | "verified" | "neutral"> = {
+/** Minor is neutral: green read as "fine", and an unresolved contradiction is not. */
+export const SEV_TONE: Record<string, "danger" | "caution" | "neutral"> = {
   critical: "danger",
   major: "caution",
-  minor: "verified",
 };
+
+const sourceName = (s: ConflictRow["source_a"] | undefined): string | null => {
+  if (!s) return null;
+  if (typeof s.file_name === "string") return s.file_name;
+  if (typeof s.source === "string") return s.source;
+  return s.document_id ?? null;
+};
+
+/** "Accept higher authority" keeps the side with the lower authority level (L1 outranks L4). */
+export function winningSide(c: Pick<ConflictRow, "authority_a" | "authority_b">): "a" | "b" {
+  return (c.authority_b ?? 5) < (c.authority_a ?? 5) ? "b" : "a";
+}
+
+/** What a resolve keeps, in words: the value when the conflict recorded one, else the source's name. */
+export function winningLabel(c: ConflictRow): string {
+  const s = winningSide(c) === "a" ? c.source_a : c.source_b;
+  if (s?.value != null) return String(s.value);
+  return sourceName(s) ?? `Source ${winningSide(c).toUpperCase()}`;
+}
 
 /** The two conflict producers emit different source shapes, and the column has to read both.
  *
@@ -39,7 +58,7 @@ function contradiction(c: ConflictRow): { text: string; conflicting: boolean } |
 
   const label = (s: typeof a): string | null => {
     if (!s) return null;
-    const name = typeof s.source === "string" ? s.source : s.document_id;
+    const name = sourceName(s);
     if (!name) return null;
     const auth = s.authority_level;
     return typeof auth === "number" ? `${name} (L${auth})` : String(name);
@@ -50,24 +69,37 @@ function contradiction(c: ConflictRow): { text: string; conflicting: boolean } |
 }
 
 function SlaChip({ c, nowMs }: { c: ConflictRow; nowMs: number }) {
-  if (c.status === "resolved" || !c.sla_due_at) return <span className="text-muted">—</span>;
+  if (c.status === "resolved" || !c.sla_due_at) return <span className="text-muted">None</span>;
   if (c.is_overdue) return <span className="tabular whitespace-nowrap text-label font-semibold text-danger">SLA overdue</span>;
   const { label, tone } = slaCountdown(c.sla_due_at, nowMs);
   return <span className={`tabular whitespace-nowrap text-label font-semibold ${tone}`}>{label}</span>;
 }
 
-export function buildColumns(nowMs: number, busy: string | null, onResolve: (c: ConflictRow) => void): TableColumn<ConflictRow>[] {
+export function buildColumns(
+  nowMs: number,
+  busy: string | null,
+  onResolve: (c: ConflictRow) => void,
+  mocFor: (conflictId: string) => string | undefined,
+): TableColumn<ConflictRow>[] {
   return [
-    { key: "conflict_id", label: "Conflict", sortable: true, render: (r) => <Link href={`/governance/conflicts/${r.conflict_id}`} className="tabular whitespace-nowrap font-semibold text-accent hover:underline">{r.conflict_id}</Link> },
-    { key: "track", label: "Track", sortable: true, render: (r) => <StatusBadge tone={r.track === "engineering" ? "danger" : "info"} dot={false}>{r.track}</StatusBadge> },
-    { key: "severity", label: "Severity", sortable: true, render: (r) => <StatusBadge tone={SEV_TONE[r.severity] ?? "neutral"}>{r.severity}</StatusBadge> },
     {
-      key: "parameter", label: "Parameter & sources", className: "w-[38%]",
+      key: "conflict_id", label: "Conflict", sortable: true, className: "w-[11%]",
+      // The full id is a UUID; eight characters tell rows apart and the title carries the rest.
+      render: (r) => (
+        <Link href={`/governance/conflicts/${encodeURIComponent(r.conflict_id)}`} title={r.conflict_id} className="tabular whitespace-nowrap font-semibold text-accent hover:underline">
+          {r.conflict_id.slice(0, 8)}
+        </Link>
+      ),
+    },
+    { key: "track", label: "Track", sortable: true, className: "w-[13%]", render: (r) => <StatusBadge tone={r.track === "engineering" ? "danger" : "info"}>{capitalize(r.track)}</StatusBadge> },
+    { key: "severity", label: "Severity", sortable: true, className: "w-[10%]", render: (r) => <StatusBadge tone={SEV_TONE[r.severity] ?? "neutral"}>{capitalize(r.severity)}</StatusBadge> },
+    {
+      key: "parameter", label: "Parameter & sources", className: "w-[27%]",
       render: (r) => {
         const detail = contradiction(r);
         return (
           <span className="block min-w-0">
-            <span className="block truncate font-medium text-ink">{r.parameter.replace(/_/g, " ")}</span>
+            <span className="block truncate font-medium text-ink">{capitalize(r.parameter.replace(/_/g, " "))}</span>
             {detail ? (
               <span
                 className="tabular block truncate text-label text-muted"
@@ -83,36 +115,38 @@ export function buildColumns(nowMs: number, busy: string | null, onResolve: (c: 
       },
     },
     {
-      key: "asset_id", label: "Asset",
+      key: "asset_id", label: "Asset", className: "w-[11%]",
       render: (r) => r.asset_id
-        ? <Link href={`/assets/${r.asset_id}`} className="tabular whitespace-nowrap text-caption font-medium text-accent hover:underline">{r.asset_id}</Link>
-        : <span className="text-muted">—</span>,
+        ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular whitespace-nowrap text-caption font-medium text-accent hover:underline">{r.asset_id}</Link>
+        : <span className="text-muted">None</span>,
     },
     {
-      key: "created_at", label: "Age", sortValue: (r) => Date.parse(r.created_at),
+      key: "created_at", label: "Age", className: "w-[8%]", sortValue: (r) => Date.parse(r.created_at),
       render: (r) => <span className="tabular whitespace-nowrap text-caption text-muted" title={r.created_at}>{relativeTime(r.created_at)}</span>,
     },
     {
-      key: "sla", label: "SLA",
+      key: "sla", label: "SLA", className: "w-[8%]",
       sortValue: (r) => (r.status !== "resolved" && r.is_overdue ? 0 : r.sla_due_at ? Date.parse(r.sla_due_at) : Number.MAX_SAFE_INTEGER),
       render: (r) => <SlaChip c={r} nowMs={nowMs} />,
     },
     {
-      key: "resolution", label: "Resolution",
-      render: (r) =>
-        r.status === "resolved" ? (
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-caption font-semibold text-verified">
-            <span className="size-1.5 rounded-full bg-verified" aria-hidden="true" />Resolved
-          </span>
-        ) : r.track === "engineering" ? (
-          <Link href="/governance/moc" className="whitespace-nowrap text-caption font-semibold text-accent hover:underline">MoC required ›</Link>
-        ) : (
-          <>
-            <Button variant="primary" onClick={() => onResolve(r)} disabled={busy === r.conflict_id} className="h-8 whitespace-nowrap px-3 text-caption">
-              {busy === r.conflict_id ? "Resolving…" : "Resolve"}
-            </Button>
-          </>
-        ),
+      key: "resolution", label: "Resolution", className: "w-[12%]",
+      render: (r) => {
+        if (r.status === "resolved") return <span className="whitespace-nowrap text-caption font-semibold text-verified">Resolved</span>;
+        if (r.track === "engineering") {
+          const moc = mocFor(r.conflict_id);
+          return (
+            <Link href={moc ? `/governance/moc/${encodeURIComponent(moc)}` : "/governance/moc"} className="whitespace-nowrap text-caption font-semibold text-accent hover:underline">
+              MoC required ›
+            </Link>
+          );
+        }
+        return (
+          <Button variant="primary" onClick={() => onResolve(r)} disabled={busy === r.conflict_id} className="h-11 whitespace-nowrap px-3 text-caption sm:h-8">
+            {busy === r.conflict_id ? "Resolving…" : "Resolve"}
+          </Button>
+        );
+      },
     },
   ];
 }

@@ -22,6 +22,7 @@ celery_app = Celery(
         "workers.brief_assembly",
         "workers.model_validation",
         "workers.offboarding",
+        "workers.sla_escalation",
     ],
 )
 
@@ -38,6 +39,12 @@ celery_app.conf.update(
         "workers.brief_assembly.*": {"queue": "ingestion"},
         "workers.model_validation.*": {"queue": "validation"},
         "workers.offboarding.*": {"queue": "elicitation"},
+        "workers.sla_escalation.*": {"queue": "ingestion"},
+    },
+    # The one scheduled job. Beat runs inside the single worker (`-B` in docker-compose.yml), so no
+    # extra container on the 4 GiB host; a second worker must not also pass -B or it double-runs.
+    beat_schedule={
+        "sla-escalation": {"task": "workers.sla_escalation.escalate_overdue", "schedule": 15 * 60},
     },
     task_track_started=True,
     task_acks_late=True,  # Ensure tasks aren't lost if worker crashes

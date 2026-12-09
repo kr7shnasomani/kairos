@@ -28,8 +28,10 @@ export function Card({
   );
 }
 
+/** `className` REPLACES the default padding: `cn` joins classes without merging, so a caller's
+ *  `p-4` used to lose to the default `pb-0` and the description sat on the header's border. */
 export function CardHeader({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <div className={cn("p-5 pb-0", className)}>{children}</div>;
+  return <div className={className ?? "p-5 pb-0"}>{children}</div>;
 }
 
 export function CardTitle({ className, children }: { className?: string; children: React.ReactNode }) {

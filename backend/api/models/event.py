@@ -4,7 +4,7 @@ Pydantic models — Events (Layer 8: Operational Event Subscription)
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -100,7 +100,8 @@ class DeviationFlagResolveRequest(BaseModel):
 
 class PlantStateEvent(BaseModel):
     site_id: str
-    state: str = Field(..., description="normal, turnaround, shutdown, emergency")
+    # Checked here, not only by the table's CHECK constraint: a bad value was a failed insert and a 500.
+    state: Literal["normal", "turnaround", "shutdown", "emergency"]
     expires_at: datetime | None = None
 
 

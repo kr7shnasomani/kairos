@@ -212,6 +212,19 @@ def _remember_rejection(token: str) -> None:
     _rejected_tokens[hashlib.sha256(token.encode()).hexdigest()] = time.monotonic() + _REJECTED_TTL_SECONDS
 
 
+# Supabase checks in flight, by token hash, so concurrent requests with one token share a check.
+_verifying: dict[str, asyncio.Future] = {}
+
+
+class AuthUnavailable(HTTPException):
+    """Supabase could not answer whether a token is valid (network error, timeout, 5xx). A 503,
+    never a 401: a 401 makes the frontend refresh and then sign the user out, and with the shared
+    check one blip would do that to every request of a page load."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sign-in check unavailable, try again")
+
+
 def _auth_cache_drop(token: str) -> None:
     _auth_cache.pop(hashlib.sha256(token.encode()).hexdigest(), None)
 
@@ -265,6 +278,23 @@ async def resolve_token(token: str, settings: Settings) -> dict | None:
     if _rejected_recently(token):
         return None
 
+    # One Supabase check per token at a time. A page load sends ~20 requests with one token, and on a
+    # cache miss (any reload more than AUTH_CACHE_TTL_SECONDS after the last) each ran its own check:
+    # ~20 round trips queued on the thread pool ahead of the handlers' own reads, which pushed the
+    # overview past the client's 4 s timeout.
+    key = hashlib.sha256(token.encode()).hexdigest()
+    task = _verifying.get(key)
+    if task is None:
+        task = asyncio.ensure_future(_verify_token(token, settings))
+        _verifying[key] = task
+        # Retrieving the exception keeps a failed check whose callers all left from logging as unretrieved.
+        task.add_done_callback(lambda t: (_verifying.pop(key, None), t.cancelled() or t.exception()))
+    # Shielded: one caller disconnecting must not cancel the check the others are waiting on.
+    return await asyncio.shield(task)
+
+
+async def _verify_token(token: str, settings: Settings) -> dict | None:
+    """The Supabase round-trip behind `resolve_token`; fills the cache on success."""
     try:
         # Use a fresh client with anon key for token verification — keeps the global
         # service-role client's session clean (auth.get_user mutates client state).
@@ -275,13 +305,18 @@ async def resolve_token(token: str, settings: Settings) -> dict | None:
             _remember_rejection(token)
             return None
     except (AuthInvalidJwtError, AuthApiError) as exc:
-        if isinstance(exc, AuthInvalidJwtError) or getattr(exc, "status", None) in (401, 403):
+        code = getattr(exc, "status", None)
+        if isinstance(exc, AuthInvalidJwtError) or code in (401, 403):
             _remember_rejection(token)
+        elif not code or code >= 500:
+            log.warning("auth.check_unavailable", error=str(exc), status=code)
+            raise AuthUnavailable() from exc
         log.info("auth.token_rejected", error=str(exc))
         return None
     except Exception as exc:
-        log.info("auth.token_rejected", error=str(exc))
-        return None
+        # Transport error or timeout: Supabase did not say the token is bad, so do not answer 401.
+        log.warning("auth.check_unavailable", error=str(exc))
+        raise AuthUnavailable() from exc
 
     meta = auth_metadata(user)
     # No role, no access. A missing role used to default to field_worker, safe only while signup
@@ -440,6 +475,8 @@ async def demo_llm_budget(
 _DEMO_CAPS = {
     "upload": {"per_ip_hour": 10, "per_day": 100, "fail_closed": True},
     "promote": {"per_ip_hour": 30, "per_day": None, "fail_closed": False},
+    # Off-boarding answers each add a review-queue row; fails open like promote.
+    "answer": {"per_ip_hour": 30, "per_day": None, "fail_closed": False},
 }
 
 
@@ -480,6 +517,7 @@ def _demo_cap(kind: str):
 
 demo_upload_cap = _demo_cap("upload")
 demo_promote_cap = _demo_cap("promote")
+demo_answer_cap = _demo_cap("answer")
 
 
 def require_role(*roles: str):

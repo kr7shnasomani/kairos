@@ -3,14 +3,17 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { Suspense, useMemo } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { BarList } from "@/components/charts/bar-list";
 import { Donut } from "@/components/charts/donut";
 import { ChartSkeleton } from "@/components/skeleton";
-import { DataTable, EmptyState, FilterTabs, MetricCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, MetricCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
 import { Card } from "@/components/ui-card";
 import { getComplianceDashboard, getComplianceGaps, type Fetched } from "@/lib/api";
+import { plainError } from "@/lib/utils";
 import { fmtRelTime } from "@/lib/format";
+import { frameworkLabel, label } from "@/lib/labels";
 import type { ComplianceDashboard, ComplianceGap, GapSeverity } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
 
@@ -19,33 +22,18 @@ type GapRow = Pick<ComplianceGap, keyof ComplianceGap>;
 
 const SEV_TONE: Record<GapSeverity, "danger" | "caution" | "info"> = { critical: "danger", major: "caution", minor: "info" };
 const SEV_RANK: Record<GapSeverity, number> = { critical: 0, major: 1, minor: 2 };
+const SEVERITIES: GapSeverity[] = ["critical", "major", "minor"];
 
-const fwLabel = (fw: string) => fw.replace(/_/g, "-");
-
-const truncate = (text: string | null | undefined, width: string) =>
-  text ? <span title={text} className={`block truncate ${width}`}>{text}</span> : "—";
-
+// What the user needs first comes first: on a phone the table scrolls sideways and only the first
+// three columns are in view, which used to be Framework, Clause and Asset.
 const COLUMNS: TableColumn<GapRow>[] = [
-  { key: "framework", label: "Framework", sortable: true, render: (g) => <span className="tabular font-semibold text-ink">{fwLabel(g.framework)}</span> },
-  { key: "clause_id", label: "Clause", render: (g) => <span className="tabular text-muted">§{g.clause_id}</span> },
-  {
-    key: "asset",
-    label: "Asset",
-    render: (g) => (
-      <Link href={`/assets/${g.asset_id}`} className="tabular font-semibold text-link hover:underline">
-        {g.tag_number ?? g.asset_id}
-      </Link>
-    ),
-  },
-  { key: "severity", label: "Severity", sortValue: (g) => SEV_RANK[g.severity], render: (g) => <StatusBadge tone={SEV_TONE[g.severity]}>{g.severity}</StatusBadge> },
+  { key: "severity", label: "Severity", className: "w-[110px]", sortValue: (g) => SEV_RANK[g.severity], render: (g) => <StatusBadge tone={SEV_TONE[g.severity]}>{label(g.severity)}</StatusBadge> },
   {
     key: "status",
     label: "Finding",
-    sortable: true,
+    className: "w-[170px]",
     sortValue: (g) => (g.status === "gap" ? 0 : 1),
-    // Without this the two finding kinds render identically and the clause-scoped
-    // detection is invisible: "no evidence at all" reads the same as "evidence exists
-    // but nobody verified it", which are different remediations.
+    // "No evidence at all" and "evidence exists but nobody verified it" are different remediations.
     render: (g) =>
       g.status === "unverified_evidence" ? (
         <StatusBadge tone="caution">Unverified evidence</StatusBadge>
@@ -54,51 +42,123 @@ const COLUMNS: TableColumn<GapRow>[] = [
       ),
   },
   {
+    key: "asset",
+    label: "Asset",
+    className: "w-[130px]",
+    sortValue: (g) => g.tag_number ?? g.asset_id,
+    render: (g) => (
+      <Link href={`/assets/${encodeURIComponent(g.asset_id)}`} className="tabular -my-3 inline-block py-3 font-semibold text-link hover:underline sm:my-0 sm:py-0">
+        {g.tag_number ?? g.asset_id}
+      </Link>
+    ),
+  },
+  {
+    key: "framework",
+    label: "Clause",
+    className: "w-[150px]",
+    sortValue: (g) => `${g.framework} ${g.clause_id}`,
+    render: (g) => (
+      <span className="tabular block text-ink">
+        <span className="font-semibold">{frameworkLabel(g.framework)}</span> <span className="text-muted">§{g.clause_id}</span>
+      </span>
+    ),
+  },
+  {
     key: "requires_document_type",
     label: "Requires",
+    className: "w-[160px]",
     render: (g) =>
       g.requires_document_type?.length ? (
-        <span className="text-caption text-muted">{g.requires_document_type.join(", ").replace(/_/g, " ")}</span>
+        <span className="block text-caption text-muted">{g.requires_document_type.map(label).join(", ")}</span>
       ) : (
-        "—"
+        <span className="text-muted">Any document</span>
       ),
   },
-  { key: "requirement_text", label: "Requirement", render: (g) => truncate(g.requirement_text, "max-w-[320px]") },
-  { key: "suggested_remediation", label: "Remediation", render: (g) => truncate(g.suggested_remediation, "max-w-[260px]") },
+  {
+    key: "requirement_text",
+    label: "Requirement",
+    // The widest column, two lines, the rest on hover. It used to be one of nine equal columns, cut
+    // to "Pressure vessels…".
+    render: (g) => <span title={g.requirement_text ?? undefined} className="line-clamp-2 text-caption text-ink">{g.requirement_text ?? "Not recorded"}</span>,
+  },
 ];
 
 interface ComplianceData {
   gaps: ComplianceGap[];
   dashboard: ComplianceDashboard | null;
+  excluded: number;
 }
 
-/** Live-only: gaps are required (getComplianceGaps throws on failure → the page
- *  shows a retry, never a fixture). The dashboard is optional chart enrichment. */
+/** Live-only: gaps are required (a failure shows a retry, never a fixture). The dashboard only
+ *  feeds the KPIs and charts, so its failure hides the charts instead of the whole page. */
 async function fetchCompliance(): Promise<Fetched<ComplianceData>> {
-  const [gr, dr] = await Promise.all([getComplianceGaps(), getComplianceDashboard()]);
+  const [gr, dashboard] = await Promise.all([
+    getComplianceGaps(),
+    getComplianceDashboard().then((r) => r.data, () => null),
+  ]);
   return {
-    data: { gaps: gr.data?.items ?? [], dashboard: dr.source === "live" ? dr.data : null },
+    data: { gaps: gr.data.items ?? [], dashboard, excluded: gr.data.excluded_test_assets ?? dashboard?.excluded_test_assets ?? 0 },
     source: "live",
   };
 }
 
 export default function CompliancePage() {
+  return (
+    <Suspense>
+      <ComplianceHub />
+    </Suspense>
+  );
+}
+
+function ComplianceHub() {
   const state = useFetch(fetchCompliance);
   const loading = state.status === "loading";
   const data = state.status === "live" ? state.data : null;
-  const [severity, setSeverity] = useState("all");
 
-  const counts = useMemo<Record<GapSeverity, number>>(() => {
+  // Filters live in the URL, so a deep link, a reload and Back keep them.
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const severity = params.get("severity") ?? "all";
+  const framework = params.get("framework") ?? "all";
+  function setParam(key: string, value: string) {
+    const next = new URLSearchParams(params.toString());
+    if (value === "all") next.delete(key);
+    else next.set(key, value);
+    const qs = next.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }
+
+  const gaps = useMemo(() => data?.gaps ?? [], [data]);
+
+  // KPIs count true gaps (no evidence of the required type), from the dashboard when it loaded.
+  const gapTotals = useMemo<Record<GapSeverity, number>>(() => {
     if (data?.dashboard?.total_gaps) return data.dashboard.total_gaps;
     const acc = { critical: 0, major: 0, minor: 0 };
-    for (const g of data?.gaps ?? []) acc[g.severity] += 1;
+    for (const g of gaps) if (g.status === "gap") acc[g.severity] += 1;
     return acc;
-  }, [data]);
+  }, [data, gaps]);
+  const unverified = useMemo<Record<GapSeverity, number>>(() => {
+    const acc = { critical: 0, major: 0, minor: 0 };
+    for (const g of gaps) if (g.status === "unverified_evidence") acc[g.severity] += 1;
+    return acc;
+  }, [gaps]);
+
+  const frameworks = useMemo(() => [...new Set(gaps.map((g) => g.framework))].sort(), [gaps]);
+
+  // The tabs and "N of M" count the same rows the table shows: every finding, gap or unverified.
+  const inFramework = useMemo(() => (framework === "all" ? gaps : gaps.filter((g) => g.framework === framework)), [gaps, framework]);
+  const tabCounts = useMemo(() => {
+    const acc = { critical: 0, major: 0, minor: 0 };
+    for (const g of inFramework) acc[g.severity] += 1;
+    return acc;
+  }, [inFramework]);
+  const rows = useMemo<GapRow[]>(() => (severity === "all" ? inFramework : inFramework.filter((g) => g.severity === severity)), [inFramework, severity]);
 
   const byFramework = useMemo(
     () =>
       Object.entries(data?.dashboard?.by_framework ?? {})
-        .map(([fw, sev]) => ({ label: fwLabel(fw), value: Object.values(sev ?? {}).reduce((a, b) => a + (b ?? 0), 0) }))
+        .map(([fw, sev]) => ({ label: frameworkLabel(fw), value: Object.values(sev ?? {}).reduce((a, b) => a + (b ?? 0), 0) }))
         .sort((a, b) => b.value - a.value),
     [data],
   );
@@ -106,19 +166,15 @@ export default function CompliancePage() {
   const slices = useMemo(
     () =>
       [
-        { label: "Critical", value: counts.critical, tone: "danger" as const },
-        { label: "Major", value: counts.major, tone: "caution" as const },
-        { label: "Minor", value: counts.minor, tone: "info" as const },
+        { label: "Critical", value: gapTotals.critical, tone: "danger" as const },
+        { label: "Major", value: gapTotals.major, tone: "caution" as const },
+        { label: "Minor", value: gapTotals.minor, tone: "info" as const },
       ].filter((d) => d.value > 0),
-    [counts],
+    [gapTotals],
   );
 
-  const rows = useMemo<GapRow[]>(() => {
-    const gaps = data?.gaps ?? [];
-    return severity === "all" ? gaps : gaps.filter((g) => g.severity === severity);
-  }, [data, severity]);
-
   const lastScan = data?.dashboard?.last_updated;
+  const kpiSub = (sev: GapSeverity, base: string) => (unverified[sev] > 0 ? `${base}, plus ${unverified[sev]} unverified` : base);
 
   return (
     <div data-testid="compliance-workspace" className="mx-auto max-w-[1400px]">
@@ -131,84 +187,91 @@ export default function CompliancePage() {
       />
 
       {state.status === "error" ? (
-        <section data-testid="compliance-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
+        <section data-testid="compliance-error" className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-line bg-surface p-8 text-center">
           <p className="text-body font-medium text-ink">Couldn&apos;t load compliance posture.</p>
-          <p className="mt-1 text-caption text-muted">{state.error.message}</p>
-          <button type="button" onClick={state.retry} className="mt-4 inline-flex min-h-11 items-center rounded-lg border border-line bg-surface-2 px-4 text-caption font-medium text-ink transition-colors hover:bg-canvas">
-            Retry
-          </button>
+          <p className="text-caption text-muted">{plainError(state.error)}</p>
+          <Button variant="primary" onClick={state.retry}>Retry</Button>
         </section>
       ) : (
         <>
-          {/* KPI strip — count-up via MetricCard; 0 gaps reads as verified, not alarming */}
+          {/* KPI strip: no evidence at all, by severity; unverified evidence is counted alongside. */}
           <div data-testid="compliance-kpis" className="mt-6 mesh stagger grid-cols-1 sm:grid-cols-3">
-            <MetricCard label="Critical" value={counts.critical} sub="Immediate evidence gap" tone={counts.critical > 0 ? "danger" : "verified"} loading={loading} />
-            <MetricCard label="Major" value={counts.major} sub="Remediation required" tone={counts.major > 0 ? "caution" : "verified"} loading={loading} />
-            <MetricCard label="Minor" value={counts.minor} sub="Track in review cycle" tone={counts.minor > 0 ? "info" : "verified"} loading={loading} />
+            <MetricCard label="Critical gaps" value={gapTotals.critical} sub={kpiSub("critical", "No evidence on file")} tone={gapTotals.critical > 0 ? "danger" : "verified"} loading={loading} />
+            <MetricCard label="Major gaps" value={gapTotals.major} sub={kpiSub("major", "No evidence on file")} tone={gapTotals.major > 0 ? "caution" : "verified"} loading={loading} />
+            <MetricCard label="Minor gaps" value={gapTotals.minor} sub={kpiSub("minor", "No evidence on file")} tone={gapTotals.minor > 0 ? "info" : "verified"} loading={loading} />
           </div>
 
-          {/* Charts — zone hidden when the dashboard source is unavailable (partial state) */}
+          {/* Charts: hidden when the dashboard did not load; the register below still works. */}
           {(loading || data?.dashboard) && (
             <div data-testid="compliance-charts" className="mt-4 grid gap-4 lg:grid-cols-2">
               <Card className="p-4">
                 <h2 className="text-body font-semibold text-ink">Gaps by framework</h2>
-                <p className="mt-0.5 text-caption text-muted">Total open gaps per regulation, ranked</p>
+                <p className="mt-0.5 text-caption text-muted">Open gaps per regulation, ranked.</p>
                 <div className="mt-3">
-                  {loading ? <ChartSkeleton height={220} /> : byFramework.length > 0 ? <BarList data={byFramework} height={220} /> : <EmptyState message="No gaps found ✓" />}
+                  {loading ? <ChartSkeleton height={220} /> : byFramework.length > 0 ? <BarList data={byFramework} height={220} /> : <EmptyState message="No gaps found" />}
                 </div>
               </Card>
               <Card className="p-4">
                 <h2 className="text-body font-semibold text-ink">Severity mix</h2>
                 {/* Clicking a segment filters the register below; clicking the active one clears. */}
-                <p className="mt-0.5 text-caption text-muted">Share of open gaps by severity — select a segment to filter</p>
+                <p className="mt-0.5 text-caption text-muted">Share of open gaps by severity. Select a segment to filter.</p>
                 <div className="mt-3">
-                  {loading ? <ChartSkeleton height={220} /> : slices.length > 0 ? <Donut data={slices} centerLabel="total gaps" height={220} activeLabel={severity === "all" ? null : severity} onSliceClick={(d) => setSeverity((cur) => (cur === d.label.toLowerCase() ? "all" : d.label.toLowerCase()))} /> : <EmptyState message="No gaps found ✓" />}
+                  {loading ? <ChartSkeleton height={220} /> : slices.length > 0 ? <Donut data={slices} centerLabel="total gaps" height={220} activeLabel={severity === "all" ? null : severity} onSliceClick={(d) => setParam("severity", severity === d.label.toLowerCase() ? "all" : d.label.toLowerCase())} /> : <EmptyState message="No gaps found" />}
                 </div>
               </Card>
             </div>
           )}
 
-          {/* Gap register — sortable severity/framework, paginated past 25 rows */}
+          {/* Gap register: every finding, sortable, paginated past 25 rows. */}
           <div className="mt-4">
             <DataTable<GapRow>
+              key={`${severity}-${framework}`}
               columns={COLUMNS}
               rows={rows}
               keyFn={(g) => `${g.framework}-${g.clause_id}-${g.asset_id}`}
               pageSize={25}
               loading={loading}
               emptyState={
-                <div className="rounded-xl border border-line bg-surface px-4 py-6">
-                  {(data?.gaps.length ?? 0) > 0 ? (
-                    <EmptyState message="No gaps match the current filter." action={{ label: "Clear filter", onClick: () => setSeverity("all") }} />
-                  ) : (
-                    <EmptyState message="No compliance gaps found." />
-                  )}
-                </div>
+                gaps.length > 0 ? (
+                  <EmptyState message="No findings match these filters." action={{ label: "Clear filters", onClick: () => router.replace(pathname, { scroll: false }) }} />
+                ) : (
+                  <EmptyState message="No compliance gaps found." />
+                )
               }
               toolbar={
-                <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                <div className="flex w-full flex-wrap items-center gap-2">
+                  {frameworks.length > 1 && (
+                    <FilterTabs
+                      tabs={[{ key: "all", label: "All frameworks" }, ...frameworks.map((f) => ({ key: f, label: frameworkLabel(f) }))]}
+                      active={framework}
+                      onChange={(k) => setParam("framework", k)}
+                      label="Framework"
+                    />
+                  )}
                   <FilterTabs
                     tabs={[
-                      { key: "all", label: "All severity" },
-                      { key: "critical", label: "Critical", count: counts.critical },
-                      { key: "major", label: "Major", count: counts.major },
-                      { key: "minor", label: "Minor", count: counts.minor },
+                      { key: "all", label: "All severity", count: inFramework.length },
+                      ...SEVERITIES.map((s) => ({ key: s, label: s[0].toUpperCase() + s.slice(1), count: tabCounts[s] })),
                     ]}
                     active={severity}
-                    onChange={setSeverity}
+                    onChange={(k) => setParam("severity", k)}
+                    label="Severity"
                   />
-                  <span className="tabular text-caption font-medium text-muted">{rows.length} of {data?.gaps.length ?? 0}</span>
+                  <span className="tabular ml-auto text-caption font-medium text-muted">
+                    {rows.length} of {gaps.length} findings
+                    {(data?.excluded ?? 0) > 0 && `, ${data?.excluded} test assets excluded`}
+                  </span>
                 </div>
               }
             />
           </div>
 
-          {/* Link-card footer — the two compliance workflows (wave-3 pages) */}
+          {/* Link-card footer: the two compliance workflows */}
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Link href="/compliance/audit-pack" className="block rounded-xl focus-visible:outline-2 focus-visible:outline-accent">
               <Card interactive className="h-full p-5">
                 <p className="text-body font-semibold text-ink">Assemble audit pack ›</p>
-                <p className="mt-1 text-caption text-muted">Bundle verified evidence for an auditor handover.</p>
+                <p className="mt-1 text-caption text-muted">Bundle evidence by clause for an auditor handover.</p>
               </Card>
             </Link>
             <Link href="/compliance/nonconformance" className="block rounded-xl focus-visible:outline-2 focus-visible:outline-accent">

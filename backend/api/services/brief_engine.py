@@ -24,9 +24,22 @@ from api.services.graph import GraphService
 from api.services.identity import display_names
 from api.services.llm import LLMService
 from api.services.metrics import briefs_delivered
+from api.services.topology import fixture_document_ids
 from api.services.vector_store import VectorStoreService
 
 log = structlog.get_logger(__name__)
+
+
+
+def raised_deviation_open(supabase: Client, asset_id: str) -> bool:
+    """Whether a person's deviation flag on `asset_id` is still waiting for an engineer. While one is,
+    every brief for the asset is held: those already out when it was raised, and any assembled after."""
+    rows = (
+        supabase.table("quarantine_items").select("item_id")
+        .eq("asset_id", asset_id).eq("input_type", "deviation_flag").eq("review_status", "pending")
+        .neq("submitted_by", tenant.PIPELINE_SUBMITTER).limit(1).execute()
+    )
+    return bool(rows.data)
 
 
 class BriefEngine:
@@ -108,9 +121,9 @@ class BriefEngine:
             lead += f", failure code {failure_code}"
         body_lines = [lead + "."]
         if graph_edges:
-            summary = f"\n{len(graph_edges)} knowledge record(s) on file"
+            summary = f"\n{_count(len(graph_edges), 'knowledge record')} on file"
             if rel_summary:
-                summary += f" — {rel_summary}"
+                summary += f": {rel_summary}"
             summary += ". Authority and verification status are shown per source below."
             body_lines.append(summary)
             if doc_ids:
@@ -118,7 +131,7 @@ class BriefEngine:
                     "Source documents: " + ", ".join(doc_ids[:5]) + (" …" if len(doc_ids) > 5 else "")
                 )
         if vector_hits:
-            body_lines.append(f"\nSimilar failure patterns from {len(vector_hits[:3])} related record(s):")
+            body_lines.append(f"\nSimilar failure patterns from {_count(len(vector_hits[:3]), 'related record')}:")
             for h in vector_hits[:3]:
                 p = h.get("payload", {})
                 excerpt = (p.get("content") or "").strip()
@@ -133,12 +146,12 @@ class BriefEngine:
                 body_lines.append(f"  • {p.get('title') or p.get('document_id', '?')}")
         if quarantine_items:
             body_lines.append(
-                f"\n⚠ {len(quarantine_items)} unverified field observation(s) linked to this asset — "
+                f"\n⚠ {_count(len(quarantine_items), 'unverified field observation')} linked to this asset, "
                 "not yet reviewed by engineering."
             )
         if conflicts:
             params = ", ".join(sorted({c.get("parameter", "?") for c in conflicts if isinstance(c, dict)}))
-            body_lines.append(f"\n⚠ Open knowledge conflict(s) on: {params}. Resolve via governance before acting.")
+            body_lines.append(f"\n⚠ Open knowledge conflicts on: {params}. Resolve via governance before acting.")
 
         # Enrich with correlated events from the same compound event window
         correlated = await self._get_correlated_events(str(event.event_id))
@@ -147,7 +160,7 @@ class BriefEngine:
             p = c.get("payload") or {}
             if et == "alarm_acknowledged":
                 body_lines.append(
-                    f"\n[DCS ALARM correlated] Tag: {p.get('alarm_tag', '?')} — {p.get('alarm_description', '')}"
+                    f"\n[DCS ALARM correlated] Tag: {p.get('alarm_tag', '?')}, {p.get('alarm_description', '')}"
                 )
             elif et == "ptw_generated":
                 body_lines.append(
@@ -201,7 +214,7 @@ class BriefEngine:
         sources = await _resolve_source_documents(self.supabase, _sources_from_graph(topology))
         warnings = []
         if quarantine_flags:
-            warnings.append(f"{len(quarantine_flags)} quarantine item(s) in isolation boundary — review before work")
+            warnings.append(f"{_count(len(quarantine_flags), 'quarantine item')} in the isolation boundary. Review before work")
         if regulations:
             warnings += [r.get("requirement_text", "") for r in regulations[:2]]
 
@@ -211,7 +224,7 @@ class BriefEngine:
         ]
         if topology:
             body_lines.append(
-                f"\n{len(topology)} knowledge record(s) on file for the boundary assets "
+                f"\n{_count(len(topology), 'knowledge record')} on file for the boundary assets "
                 f"({_summarize_relationships(topology)}). Each source document is listed below."
             )
         if regulations:
@@ -260,7 +273,7 @@ class BriefEngine:
 
         # The count below is the full figure; the warnings list is capped so a plant with hundreds of
         # open conflicts still produces a readable brief.
-        warnings = [c["parameter"] for c in conflicts if isinstance(c, dict) and "parameter" in c][:10]
+        warnings = _conflict_warnings(conflicts)
 
         # Shift leads are auth user ids; a person's name is what a handover reads by.
         leads = (event.outgoing_shift_lead_id, event.incoming_shift_lead_id)
@@ -271,18 +284,18 @@ class BriefEngine:
             f"Outgoing: {outgoing} → Incoming: {incoming}",
         ]
         if open_wos:
-            body_lines.append(f"\nOpen work orders ({len(open_wos)}):")
+            body_lines.append(f"\n{_list_heading('Open work orders', len(open_wos), 5)}")
             for wo in open_wos[:5]:
                 desc = (wo.get("payload") or {}).get("description") or "no description"
                 body_lines.append(f"  • {wo.get('asset_id') or 'Unassigned'}: {desc}")
         if alarms:
-            body_lines.append(f"\nActive/recent alarms ({len(alarms)}):")
+            body_lines.append(f"\n{_list_heading('Active and recent alarms', len(alarms), 5)}")
             for a in alarms[:5]:
                 p = a.get("payload") or {}
                 detail = p.get("alarm_description") or p.get("alarm_tag") or "alarm acknowledged"
                 body_lines.append(f"  • {a.get('asset_id') or 'Unassigned'}: {detail}, {_when(a.get('occurred_at', '?'))}")
         if conflicts:
-            body_lines.append(f"\nOpen knowledge conflicts ({len(conflicts)}) — review required")
+            body_lines.append(f"\nOpen knowledge conflicts ({len(conflicts)}), review required")
 
         return Brief(
             brief_id=str(uuid.uuid4()),
@@ -342,7 +355,7 @@ class BriefEngine:
         ]
 
         if timeline:
-            body_lines.append(f"\nFailure timeline — {len(timeline)} work order(s) in 90 days:")
+            body_lines.append(f"\nFailure timeline, {_count(len(timeline), 'work order')} in 90 days:")
             prev_ts: str | None = None
             for i, row in enumerate(timeline[:6]):
                 occurred = row.get("occurred_at", "?")
@@ -353,17 +366,17 @@ class BriefEngine:
                         t1 = datetime.fromisoformat(occurred.replace("Z", "+00:00"))
                         t2 = datetime.fromisoformat(prev_ts.replace("Z", "+00:00"))
                         # The timeline is newest first, so the gap is to the failure listed above.
-                        line += f", {abs((t2 - t1).days)} day(s) before the one above"
+                        line += f", {_count(abs((t2 - t1).days), 'day')} before the one above"
                     except Exception:
                         pass
                 body_lines.append(line)
                 prev_ts = occurred if occurred != "?" else prev_ts
             if len(timeline) >= 3:
-                body_lines.append("\n⚠ Three or more failures in 90 days — check for accelerating degradation")
+                body_lines.append("\n⚠ Three or more failures in 90 days. Check for accelerating degradation")
 
         if vector_hits:
             body_lines.append(
-                f"\n{min(3, len(vector_hits))} related record(s) from the same equipment class are listed in the sources."
+                f"\n{_count(min(3, len(vector_hits)), 'related record')} from the same equipment class are listed in the sources."
             )
 
         return Brief(
@@ -378,10 +391,10 @@ class BriefEngine:
             body="\n".join(body_lines),
             action_items=[
                 f"Investigate root cause of recurring {failure_family} failure ({total_occurrences}× in 90 days)",
-                "Review failure interval trend — check for accelerating degradation",
+                "Review the failure interval trend and check for accelerating degradation",
                 "Raise reliability review if interval between failures is decreasing",
             ],
-            warnings=[f"Recurring {failure_family} failure — pattern suggests systematic issue"],
+            warnings=[f"Recurring {failure_family} failure: the pattern suggests a systematic issue"],
             quarantine_flags=quarantine_flags,
             sources=sources,
             confidence=_calc_confidence(graph_edges, vector_hits),
@@ -419,24 +432,24 @@ class BriefEngine:
         )
 
         body_lines = [
-            f"Tag-out raised by: {performed_by} | Reason: {tag_out_reason}",
+            f"Tag-out raised by {performed_by}. Reason: {tag_out_reason}",
         ]
         if topology:
-            body_lines.append(f"\nP&ID isolation topology — {len(topology)} connected element(s):")
+            body_lines.append(f"\n{_list_heading('P&ID isolation topology', len(topology), 5, 'connected element')}")
             for t in topology[:5]:
                 body_lines.append(f"  • {t.get('element', '?')} [{t.get('type', '?')}]")
         if ptw_items:
-            body_lines.append(f"\nActive PTW items referencing this asset ({len(ptw_items)}):")
+            body_lines.append(f"\n{_list_heading('Active PTW items referencing this asset', len(ptw_items), 3)}")
             for p in ptw_items[:3]:
                 body_lines.append(f"  • PTW {(p.get('payload') or {}).get('ptw_id', '?')} at {_when(p.get('occurred_at', '?'))}")
         if moc_items:
-            body_lines.append(f"\nOpen MoC items for this asset ({len(moc_items)}):")
+            body_lines.append(f"\n{_list_heading('Open MoC items for this asset', len(moc_items), 3)}")
             for m in moc_items[:3]:
-                body_lines.append(f"  • {m.get('moc_id', '?')} — {m.get('description', '')[:80]}")
+                body_lines.append(f"  • {m.get('moc_id', '?')}: {_clip(m.get('description', ''))}")
         if compliance_reqs:
-            body_lines.append(f"\nCompliance obligations on tag-out ({len(compliance_reqs)} regulation(s)):")
+            body_lines.append(f"\nCompliance obligations on tag-out ({_count(len(compliance_reqs), 'regulation')}):")
             for r in compliance_reqs[:3]:
-                body_lines.append(f"  • [{r.get('clause_id', '?')}] {r.get('requirement_text', '')[:80]}")
+                body_lines.append(f"  • [{r.get('clause_id', '?')}] {_clip(r.get('requirement_text', ''))}")
 
         return Brief(
             brief_id=str(uuid.uuid4()),
@@ -448,7 +461,7 @@ class BriefEngine:
             headline=headline,
             body="\n".join(body_lines),
             action_items=[
-                f"Verify {len(topology)} downstream elements are safely isolated",
+                f"Verify {_count(len(topology), 'downstream element')} {'is' if len(topology) == 1 else 'are'} safely isolated",
                 "Confirm no active PTW items conflict with tag-out scope",
                 "Update CMMS with expected return date before work commences",
             ],
@@ -497,7 +510,7 @@ class BriefEngine:
         if findings:
             body_lines.append(f"Findings: {findings}")
         if timeline:
-            body_lines.append(f"\nFailure history — {len(timeline)} work order(s) in 90 days:")
+            body_lines.append(f"\n{_list_heading('Failure history in 90 days', len(timeline), 5, 'work order')}")
             for row in timeline[:5]:
                 body_lines.append(f"  • {_when(row.get('occurred_at', '?'))}, {(row.get('payload') or {}).get('failure_code', '?')}")
         if last_inspections:
@@ -509,7 +522,7 @@ class BriefEngine:
         if compliance_reqs:
             body_lines.append(f"\nRelated compliance obligations ({len(compliance_reqs)}):")
             for r in compliance_reqs[:2]:
-                body_lines.append(f"  • [{r.get('clause_id', '?')}] {r.get('requirement_text', '')[:80]}")
+                body_lines.append(f"  • [{r.get('clause_id', '?')}] {_clip(r.get('requirement_text', ''))}")
 
         return Brief(
             brief_id=str(uuid.uuid4()),
@@ -523,7 +536,7 @@ class BriefEngine:
             action_items=[
                 f"Review inspection findings for {asset_id}",
                 "Raise corrective work order if defects confirmed",
-                "Check compliance obligations — inspection interval may be affected",
+                "Check compliance obligations: the inspection interval may be affected",
             ],
             warnings=[f"Inspection result: {result.upper()}"] if result == "failed" else [],
             quarantine_flags=[],
@@ -587,6 +600,11 @@ class BriefEngine:
             "requires_countersignature": brief.requires_countersignature,
             "delivered_at": delivered_at,
         }
+        # A brief assembled while a deviation flag is open is held like the ones the flag froze, or the
+        # operator would get guidance for equipment that no longer matches its drawings.
+        if brief.asset_id and await asyncio.to_thread(raised_deviation_open, self.supabase, brief.asset_id):
+            row["delivery_frozen"] = True
+            log.info("brief_engine.held_by_deviation_flag", asset_id=brief.asset_id, brief_id=brief.brief_id)
         await asyncio.to_thread(
             lambda: self.supabase.table("briefs").insert(row).execute()
         )
@@ -705,7 +723,7 @@ class BriefEngine:
         return result.data or []
 
     async def _get_open_conflicts(self, asset_id: str | None, plant_site: str | None = None) -> list[dict[str, Any]]:
-        query = self.supabase.table("knowledge_conflicts").select("conflict_id, parameter, track, severity").in_("status", ["open", "pending_moc"])
+        query = self.supabase.table("knowledge_conflicts").select("conflict_id, asset_id, parameter, track, severity").in_("status", ["open", "pending_moc"])
         if asset_id:
             query = query.eq("asset_id", asset_id)
         elif tenant.is_demo_site(plant_site):
@@ -793,6 +811,13 @@ class BriefEngine:
         topology" when the real meaning was "this query cannot match anything".
         """
         rows = await self.graph.get_verified_topology_for_asset(asset_id)
+        # A fixture topology is not the drawing's, so its elements never go into an isolation brief.
+        fixtures = await fixture_document_ids(self.supabase)
+        if fixtures is None:
+            # Unknown which drawings are fixtures: list no isolation devices rather than wrong ones.
+            log.warning("brief.topology_skipped", asset_id=asset_id, reason="fixture lookup unavailable")
+            return []
+        rows = [r for r in rows if r.get("document_id") not in fixtures]
         # Keep the {element, type} shape the brief body and `_sources_from_graph` expect.
         return [
             {
@@ -953,6 +978,31 @@ def _permit_type(code: str | None) -> str:
     return _PERMIT_WORK.get(key) or (f"{key.replace('_', ' ')} work" if key else "work")
 
 
+def _clip(text: str, limit: int = 80) -> str:
+    """Shorten a clause for a brief line, marked as shortened: a bare cut read "includin"."""
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _list_heading(label: str, total: int, shown: int, noun: str | None = None) -> str:
+    """`Open work orders, 10 (showing 5):`. A capped list said "(10):" and then listed five."""
+    count = _count(total, noun) if noun else str(total)
+    return f"{label}, {count}" + (f" (showing {shown})" if total > shown else "") + ":"
+
+
+def _conflict_warnings(conflicts: list[Any], cap: int = 10) -> list[str]:
+    """One readable line per conflicting parameter and asset, deduplicated. The raw keys were listed
+    verbatim ("max_operating_pressure" three times), which also broke the page's React keys."""
+    lines: list[str] = []
+    for c in conflicts:
+        if not isinstance(c, dict) or not c.get("parameter"):
+            continue
+        line = f"Conflicting values for {str(c['parameter']).replace('_', ' ')}" + (f" on {c['asset_id']}" if c.get("asset_id") else "")
+        if line not in lines:
+            lines.append(line)
+    return lines[:cap]
+
+
 def _count(n: int, noun: str, plural: str | None = None) -> str:
     """`3 alarms`, `1 alarm`: a headline counts in words, never `alarm(s)`."""
     return f"{n} {noun if n == 1 else plural or noun + 's'}"
@@ -992,7 +1042,7 @@ def _sources_from_graph(edges: list[dict[str, Any]]) -> list[SourceCitation]:
             relevant_excerpt=(
                 f"Linked to this asset as {rel}."
                 if verified
-                else f"Linked to this asset as {rel} — link not yet engineer-verified."
+                else f"Linked to this asset as {rel}, link not yet engineer-verified."
             ),
             # `is_quarantine` means "this came from the quarantine layer", NOT "this edge is
             # unverified". Conflating them badged every vault document as quarantine, because

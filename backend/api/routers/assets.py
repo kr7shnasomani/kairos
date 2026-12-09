@@ -22,6 +22,7 @@ from api.dependencies import (
 )
 from api.models.asset import AssetBulkImport, AssetCreate
 from api.services import tenant
+from api.services.compliance import compliance_gap_counts
 from api.services.corpus import document_rows, partition_test_artifacts
 from api.services.coverage import CoverageService
 from api.services.cross_site import MIN_EVENTS, WINDOW_DAYS, find_patterns
@@ -67,7 +68,8 @@ async def scoped_asset(graph: GraphService, asset_id: str, current_user: dict) -
     asset = await graph.get_asset(asset_id)
     site = site_scope(current_user, None)
     if not asset or not tenant.on_visible_site(current_user, asset.get("site_id"), site):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' not found")
+        # Truncated: the detail echoed the whole id back, a 20,000-character one included.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id[:64]}' not found")
     return asset
 
 
@@ -385,7 +387,7 @@ async def create_asset(
     return {"asset_id": asset_id, "tag_number": payload.tag_number, "status": "created"}
 
 
-async def _issue_counts(supabase, asset_ids: list[str]) -> dict[str, dict[str, int | None]]:
+async def _issue_counts(supabase, driver, asset_ids: list[str]) -> dict[str, dict[str, int | None]]:
     """Open work orders + open compliance gaps for a page of assets, in two queries total.
 
     The obvious implementation — the detail handler's two `count="exact"` queries, per asset —
@@ -399,7 +401,8 @@ async def _issue_counts(supabase, asset_ids: list[str]) -> dict[str, dict[str, i
 
     Definitions are copied from `get_asset` deliberately: the list and the detail page must not
     disagree about the same number. Note `open_work_orders_count` counts `work_order_created`
-    events, which is what the detail endpoint has always returned.
+    events that carry no close notes, the same as the detail endpoint; compliance gaps are clause
+    `gap` findings from `compliance_gap_counts`, the same as /compliance/gaps.
 
     Degrades the way `get_asset` does — a failed lookup yields null ("unknown", rendered "—") and
     a warning, never a 500 on the list and never a 0 that reads as a clean record. An asset with
@@ -414,19 +417,24 @@ async def _issue_counts(supabase, asset_ids: list[str]) -> dict[str, dict[str, i
         .select("asset_id", count="exact")
         .in_("asset_id", asset_ids)
         .eq("event_type", "work_order_created")
+        # A closed work order carries close notes; counting every one ever raised read as "open".
+        .is_("payload->>close_notes", "null")
         .execute()
     )
-    gap_future = asyncio.to_thread(
-        lambda: supabase.table("knowledge_conflicts")
-        .select("asset_id", count="exact")
-        .in_("asset_id", asset_ids)
-        .eq("status", "open")
-        .execute()
+    wo_result, gap_result = await asyncio.gather(
+        wo_future, compliance_gap_counts(driver, asset_ids), return_exceptions=True
     )
-    wo_result, gap_result = await asyncio.gather(wo_future, gap_future, return_exceptions=True)
 
     counts: dict[str, dict[str, int | None]] = {aid: dict(blank) for aid in asset_ids}
-    for field, result in (("open_work_orders_count", wo_result), ("compliance_gap_count", gap_result)):
+    if isinstance(gap_result, BaseException):
+        log.warning("asset.list_counts_failed", field="compliance_gap_count", error=str(gap_result))
+        for aid in asset_ids:
+            counts[aid]["compliance_gap_count"] = None
+    else:
+        for aid, n in gap_result.items():
+            if aid in counts:
+                counts[aid]["compliance_gap_count"] = n
+    for field, result in (("open_work_orders_count", wo_result),):
         if isinstance(result, BaseException):
             log.warning("asset.list_counts_failed", field=field, error=str(result))
             for aid in asset_ids:
@@ -471,7 +479,7 @@ async def list_assets(
         hide_demo=tenant.hides_demo(current_user),
     )
     assets = result["assets"]
-    counts = await _issue_counts(supabase, [a["asset_id"] for a in assets if a.get("asset_id")])
+    counts = await _issue_counts(supabase, driver, [a["asset_id"] for a in assets if a.get("asset_id")])
     items = [
         {**a, **counts.get(a.get("asset_id"), {"open_work_orders_count": 0, "compliance_gap_count": 0})}
         for a in assets
@@ -554,6 +562,7 @@ async def cross_site_patterns(
         "patterns": patterns,
         "total": len(patterns),
         "sites": sorted({a["site_id"] for a in asset_rows if a.get("site_id")}),
+        "site_names": {k: v for k, v in tenant.SITE_NAMES.items() if any(a.get("site_id") == k for a in asset_rows)},
         "window_days": WINDOW_DAYS,
         "min_events": MIN_EVENTS,
         "work_orders_considered": len(event_rows),
@@ -662,8 +671,10 @@ async def get_asset(
     driver: Neo4jDep,
     supabase: SupabaseDep,
 ) -> dict:
-    """Returns the canonical asset node with live operational enrichment."""
+    """Returns the canonical asset node with live operational enrichment. A confirmed alias
+    (P-101 for EQ-101) resolves to its canonical asset; the response's asset_id says which."""
     graph = GraphService(driver)
+    asset_id = await resolve_canonical_asset_id(asset_id, graph, supabase) or asset_id
     asset = await scoped_asset(graph, asset_id, current_user)
 
     wo_future = asyncio.to_thread(
@@ -671,15 +682,10 @@ async def get_asset(
         .select("event_id", count="exact")
         .eq("asset_id", asset_id)
         .eq("event_type", "work_order_created")
+        .is_("payload->>close_notes", "null")
         .execute()
     )
-    gap_future = asyncio.to_thread(
-        lambda: supabase.table("knowledge_conflicts")
-        .select("conflict_id", count="exact")
-        .eq("asset_id", asset_id)
-        .eq("status", "open")
-        .execute()
-    )
+    gap_future = compliance_gap_counts(driver, [asset_id])
     inspection_future = graph.get_last_inspection_date(asset_id)
     # Identity attribution lives in Supabase, not on the graph node: the write path sets
     # `identity_confirmed` on the Neo4j node but records *who* confirmed it and *when* in
@@ -714,7 +720,7 @@ async def get_asset(
         # A failed lookup is null ("unknown"), never 0: rendered as "0 compliance gaps" it would be
         # good news that may not be true. The frontend shows null as "—".
         "open_work_orders_count": None if isinstance(wo_result, BaseException) else (wo_result.count or 0),
-        "compliance_gap_count": None if isinstance(gap_result, BaseException) else (gap_result.count or 0),
+        "compliance_gap_count": None if isinstance(gap_result, BaseException) else gap_result.get(asset_id, 0),
         "last_inspection_date": None if isinstance(last_inspection, BaseException) else last_inspection,
         # Graph node wins on the boolean (it is the canonical MDM record); Supabase supplies the
         # attribution the node does not carry.
@@ -732,14 +738,17 @@ async def get_asset_aliases(
     supabase: SupabaseDep,
 ) -> list:
     """
-    Returns all known naming variants for a canonical asset ID from the alias map.
-    Used by the extraction pipeline to resolve tag references in documents.
+    The confirmed naming variants for a canonical asset ID, for the asset detail page.
+    Unconfirmed candidates are in GET /assets/aliases/pending.
     """
     await scoped_asset(GraphService(driver), asset_id, current_user)
     result = await asyncio.to_thread(
         lambda: supabase.table("asset_alias_map")
         .select("*")
         .eq("canonical_asset_id", asset_id)
+        # Confirmed only: unconfirmed candidates (FSL-2240A on EQ-101) were listed as the asset's
+        # tags; they belong in the identity-confirmation queue (/assets/aliases/pending).
+        .eq("confirmed", True)
         .execute()
     )
     return result.data or []
@@ -842,13 +851,23 @@ async def get_asset_ot_coverage(
 
 def _edge_view(edge_id: str, source: str, target: str, label: str, edge: dict | None = None) -> dict:
     """A graph edge for the UI. `structural` edges (position in the hierarchy, an event on the asset) are
-    not knowledge facts: they carry no authority or validity window, only that two things are related."""
-    e = edge or {}
+    not knowledge facts: they carry no authority, verification or validity window, so those are null rather
+    than a made-up "verified" at 100%. A knowledge edge missing a field reads as the weakest claim."""
+    if edge is None:
+        return {
+            "id": edge_id, "source": source, "target": target, "label": label, "structural": True,
+            "authority_level": None, "verification_status": None, "valid_from": None, "valid_to": None,
+            "document_id": None, "confidence": None,
+        }
+    confidence = edge.get("confidence")
     return {
-        "id": edge_id, "source": source, "target": target, "label": label, "structural": edge is None,
-        "authority_level": int(e.get("authority_level", 5)), "verification_status": str(e.get("verification_status", "verified")),
-        "valid_from": str(e.get("valid_from", "2020-01-01T00:00:00")), "valid_to": str(e.get("valid_to", "9999-12-31T23:59:59")),
-        "document_id": str(e.get("document_id", "")), "confidence": float(e.get("confidence", 1.0)),
+        "id": edge_id, "source": source, "target": target, "label": label, "structural": False,
+        "authority_level": int(edge.get("authority_level") or 5),
+        "verification_status": str(edge.get("verification_status") or "unverified"),
+        "valid_from": str(edge["valid_from"]) if edge.get("valid_from") else None,
+        "valid_to": str(edge.get("valid_to") or "9999-12-31T23:59:59"),
+        "document_id": edge.get("document_id") or None,
+        "confidence": float(confidence) if confidence is not None else None,
     }
 
 
@@ -875,7 +894,9 @@ async def get_asset_graph(
             as_of_dt = datetime.fromisoformat(as_of)
         except ValueError:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid as_of format: '{as_of}'. Use ISO8601.")
-    hood = await graph.get_asset_neighbourhood(canonical, hide_demo=tenant.hides_demo(current_user), as_of=as_of_dt)
+    hood = await graph.get_asset_neighbourhood(
+        canonical, hide_demo=tenant.hides_demo(current_user), site_id=site_scope(current_user, None), as_of=as_of_dt,
+    )
     if not hood:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' not found")
 
@@ -892,7 +913,9 @@ async def get_asset_graph(
         nodes.setdefault(node_id, {"id": node_id, "kind": kind, "label": label, "properties": props})
 
     def asset_label(a: dict) -> str:
-        return a.get("tag_number") or a.get("name") or a["asset_id"]
+        # The canonical id, as the asset page and the registry show it: the tag dropped the showcase
+        # DEMO- prefix, so the graph said E-1101 on a page titled DEMO-E-1101.
+        return a["asset_id"]
 
     edges: list[dict] = []
     centre = hood["asset"]

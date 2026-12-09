@@ -9,89 +9,127 @@ import { relativeTime, slaCountdown, triggerLabel } from "@/lib/utils";
  *  (interfaces have no implicit index signature; this Pick-mapped alias does). */
 export type QuarantineRow = Pick<QuarantineItem, keyof QuarantineItem>;
 
-const STATUS_META: Record<QuarantineStatus, { tone: "caution" | "verified" | "danger" | "neutral"; label: string }> = {
+export const STATUS_META: Record<QuarantineStatus, { tone: "caution" | "verified" | "danger" | "neutral"; label: string }> = {
   pending: { tone: "caution", label: "Pending" },
   promoted: { tone: "verified", label: "Promoted" },
   disputed: { tone: "danger", label: "Disputed" },
   archived: { tone: "neutral", label: "Archived" },
 };
 
+/** Rows the extraction pipeline files (`input_type` deviation_flag, but no person raised them). */
+export const PIPELINE_SUBMITTER = "extraction_pipeline";
+export const isExtraction = (i: Pick<QuarantineItem, "submitted_by">) => i.submitted_by === PIPELINE_SUBMITTER;
+
+/** A deviation a person raised: it is resolved with Resolve deviation, never promoted or disputed. */
+export const isRaisedDeviation = (i: Pick<QuarantineItem, "submitted_by" | "input_type">) =>
+  i.input_type === "deviation_flag" && !isExtraction(i);
+
+/** The type filter key: extraction rows are their own type, not deviations. */
+export const typeKey = (i: Pick<QuarantineItem, "submitted_by" | "input_type">) =>
+  isExtraction(i) ? "extraction" : i.input_type;
+
+const EXTRACTION_KINDS: Array<[prefix: string, label: string]> = [
+  ["Unresolved asset tag:", "Unresolved Tag"],
+  ["Low-confidence entity:", "Low-Confidence Entity"],
+  ["PID element:", "P&ID Element"],
+];
+
+/** What the row is, in plant terms: the extraction kind for pipeline rows, the input type otherwise. */
+export function kindLabel(i: Pick<QuarantineItem, "submitted_by" | "input_type" | "content">): string {
+  if (!isExtraction(i)) return triggerLabel(i.input_type);
+  return EXTRACTION_KINDS.find(([prefix]) => i.content.startsWith(prefix))?.[1] ?? "Extraction";
+}
+
+export function submitterLabel(i: Pick<QuarantineItem, "submitted_by" | "submitted_by_name">): string {
+  return isExtraction(i) ? "Document extraction" : i.submitted_by_name ?? i.submitted_by;
+}
+
 export function SlaChip({ item, nowMs }: { item: QuarantineRow; nowMs: number }) {
-  if (!item.sla_due_at || item.review_status !== "pending") return <span className="text-muted">—</span>;
-  if (item.is_overdue) return <span className="tabular text-label font-semibold text-danger">SLA overdue</span>;
+  if (!item.sla_due_at || item.review_status !== "pending") return <span className="text-muted">None</span>;
+  if (item.is_overdue) return <span className="tabular whitespace-nowrap text-label font-semibold text-danger">SLA overdue</span>;
   const { label, tone } = slaCountdown(item.sla_due_at, nowMs);
-  return <span className={`tabular text-label font-semibold ${tone}`}>{label}</span>;
+  return <span className={`tabular whitespace-nowrap text-label font-semibold ${tone}`}>{label}</span>;
 }
 
 export function formatContent(raw: string): string {
-  if (!raw) return "—";
-  try {
-    if (raw.startsWith("{") || raw.startsWith("[")) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-         if (parsed[0].answer) return parsed[0].answer;
-         if (parsed[0].question_index !== undefined) return `Q${parsed[0].question_index}: ${parsed[0].answer || ""}`;
+  if (!raw) return "";
+  if (raw.startsWith("[")) {
+    try {
+      // Elicitation and offboarding answers: a list of {question_index, question?, answer}.
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const answers = parsed.map((a) => (a && typeof a === "object" ? String((a as { answer?: unknown }).answer ?? "") : "")).filter(Boolean);
+        if (answers.length) return answers.join(" ");
       }
-      if (parsed.answer) return parsed.answer;
-      if (parsed.quarantine_id) return `Quarantine ID: ${parsed.quarantine_id}`;
-      // fallback
-      return JSON.stringify(parsed).replace(/["{}]/g, " ").trim();
+    } catch {
+      // Not JSON after all: show it as written.
     }
-  } catch {
-    // Ignore parse errors, just return raw
   }
   return raw;
 }
 
-export function buildColumns(nowMs: number): TableColumn<QuarantineRow>[] {
+export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void): TableColumn<QuarantineRow>[] {
   return [
     {
       key: "content",
       label: "Content",
+      className: "w-[29%]",
       render: (r) => {
         const display = formatContent(r.content);
         return (
-          <span className="block max-w-[320px] truncate text-ink" title={display}>
+          // A real control, so the row opens from the keyboard; the row itself only takes a click.
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onOpen(r); }}
+            className="block w-full truncate text-left text-ink hover:underline"
+            title={display}
+          >
             {display}
-          </span>
+          </button>
         );
       },
     },
     {
       key: "asset_id",
       label: "Asset",
+      className: "w-[12%]",
       render: (r) =>
         r.asset_id ? (
           <Link
-            href={`/assets/${r.asset_id}`}
+            href={`/assets/${encodeURIComponent(r.asset_id)}`}
             onClick={(e) => e.stopPropagation()}
-            className="tabular text-accent hover:underline"
+            className="tabular whitespace-nowrap text-accent hover:underline"
           >
             {r.asset_id}
           </Link>
         ) : (
-          <span className="text-muted">—</span>
+          <span className="text-muted">None</span>
         ),
     },
     {
       key: "input_type",
       label: "Type",
-      render: (r) => <span className="text-muted">{triggerLabel(r.input_type)}</span>,
+      className: "w-[15%]",
+      sortValue: (r) => kindLabel(r),
+      render: (r) => <span className="text-muted">{kindLabel(r)}</span>,
     },
     {
       key: "submitted_by",
       label: "Submitted by",
-      render: (r) => <span className="text-muted">{r.submitted_by_name ?? r.submitted_by}</span>,
+      className: "w-[16%]",
+      render: (r) => <span className="block truncate text-muted">{submitterLabel(r)}</span>,
     },
     {
       key: "age",
       label: "Age",
+      className: "w-[8%]",
       sortValue: (r) => Date.parse(r.submitted_at),
-      render: (r) => <span className="tabular text-muted">{relativeTime(r.submitted_at)}</span>,
+      render: (r) => <span className="tabular whitespace-nowrap text-muted">{relativeTime(r.submitted_at)}</span>,
     },
     {
       key: "sla",
       label: "SLA",
+      className: "w-[10%]",
       sortValue: (r) =>
         r.sla_due_at && r.review_status === "pending" ? Date.parse(r.sla_due_at) : Number.MAX_SAFE_INTEGER,
       render: (r) => <SlaChip item={r} nowMs={nowMs} />,
@@ -99,11 +137,12 @@ export function buildColumns(nowMs: number): TableColumn<QuarantineRow>[] {
     {
       key: "review_status",
       label: "Status",
+      className: "w-[10%]",
       sortable: true,
       render: (r) => {
         const meta = STATUS_META[r.review_status] ?? STATUS_META.pending;
         return (
-          <StatusBadge tone={meta.tone} pulse={r.review_status === "pending" && r.is_overdue}>
+          <StatusBadge tone={meta.tone} dot={r.review_status === "pending" && r.is_overdue} pulse>
             {meta.label}
           </StatusBadge>
         );

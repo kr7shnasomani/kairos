@@ -38,6 +38,8 @@ export const TOOLTIP = {
     boxShadow: "0 8px 24px rgb(0 0 0 / 0.35)",
   },
   labelStyle: { color: "var(--muted)", fontWeight: 600 },
+  // Recharts' default " : " puts a space before the colon.
+  separator: ": ",
   cursor: { stroke: "var(--line)" },
 } as const;
 

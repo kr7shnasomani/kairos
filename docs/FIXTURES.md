@@ -1,25 +1,6 @@
-> **MOSTLY HISTORICAL — but one fixture below is still live.**
->
-> **`fixtures/pid_topology_mock.json` is NOT dead and must not be deleted.**
-> `workflows/document_pipeline.py:211` falls back to it when the NIM vision model cannot parse a
-> P&ID, and sets `topology_source: "demo_fixture"` — which the UI is required to disclose. That is
-> the mock-by-design path, and removing the file breaks P&ID fallback. `fixtures/test.wav` is
-> manual test audio for the voice-note flow (referenced from the old implementation plans, now in git history), not used by code.
->
-> Everything below about the **frontend** fixture system is historical:
->
-> `lib/{fixtures,assets,governance,documents,events,compliance}.ts` and the `DemoChip` component
-> were deleted on 2026-08-15, and `DataSource` narrowed to a single member (`"live"`) so a fallback
-> cannot return without a type error. Fetchers now throw; the UI shows live data, a skeleton, or
-> error+retry.
->
-> Three of these paths were **not** dead when removed — `getEvents`, `governance/moc` and
-> `governance/model-gate` rendered fabricated data on *successful* requests. Kept here as a record
-> of what the system used to do and why it was removed.
+# Fixtures
 
-# Kairos — Fixtures Reference
-
-> **For AI coding agents:** This doc covers two very different kinds of fixture.
+> This document covers two very different kinds of fixture.
 >
 > **⚠️ The frontend is now LIVE-ONLY.** The web app never displays fabricated data. Every page shows
 > **real backend data**, a **loading skeleton** while fetching, or an **error + retry** if the backend is
@@ -38,6 +19,25 @@
 > **Backend fixtures below are mock-by-design** — they stand in for external plant systems Kairos does not
 > own (EAM golden record, OT historian, P&ID vision model) and are the intended MVP state, not a gap. This
 > doc maps each to the endpoint it backs, its data contract, and when it fires.
+
+> **MOSTLY HISTORICAL — but one fixture below is still live.**
+>
+> **`fixtures/pid_topology_mock.json` is NOT dead and must not be deleted.**
+> `workflows/document_pipeline.py:211` falls back to it when the NIM vision model cannot parse a
+> P&ID, and sets `topology_source: "demo_fixture"` — which the UI is required to disclose. That is
+> the mock-by-design path, and removing the file breaks P&ID fallback. `fixtures/test.wav` is
+> manual test audio for the voice-note flow (referenced from the old implementation plans, now in git history), not used by code.
+>
+> Everything below about the **frontend** fixture system is historical:
+>
+> `lib/{fixtures,assets,governance,documents,events,compliance}.ts` and the `DemoChip` component
+> were deleted on 2026-08-15, and `DataSource` narrowed to a single member (`"live"`) so a fallback
+> cannot return without a type error. Fetchers now throw; the UI shows live data, a skeleton, or
+> error+retry.
+>
+> Three of these paths were **not** dead when removed — `getEvents`, `governance/moc` and
+> `governance/model-gate` rendered fabricated data on *successful* requests. Kept here as a record
+> of what the system used to do and why it was removed.
 
 ---
 

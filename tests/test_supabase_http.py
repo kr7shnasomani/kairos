@@ -56,3 +56,13 @@ def test_every_postgrest_session_goes_through_the_retry_transport():
     assert isinstance(pg.session._transport, RetryStaleConnection)
     assert str(pg.session.base_url).startswith("https://example.supabase.co/rest/v1")
     assert pg.session.headers["apikey"] == "k"
+
+
+def test_sessions_use_http1_so_worker_threads_never_share_an_h2_stream_table():
+    """Every read runs in `asyncio.to_thread` on one shared client. Over HTTP/2 those threads share
+    h2's stream table, which is not thread-safe: a race raised `KeyError: <stream id>` as a 500."""
+    import api  # noqa: F401
+
+    pg = SyncPostgrestClient("https://example.supabase.co/rest/v1", headers={"apikey": "k"})
+    pool = pg.session._transport._inner._pool
+    assert pool._http2 is False and pool._http1 is True

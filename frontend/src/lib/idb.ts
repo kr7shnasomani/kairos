@@ -112,10 +112,12 @@ async function flushOnce(): Promise<FlushResult> {
     const me = tokenUserId(getToken());
 
     for (const item of items) {
-      // Queued by someone else (or by a build that recorded no user): replaying it would file it
-      // under the current user, so it is dropped, never sent.
+      // Queued by another user: replaying it would file it under the current user, so it is not
+      // sent, and it is kept for its owner to replay when they sign back in on this device.
+      // Deleting it here lost a field worker's unsent acks the moment a colleague signed in.
+      // Only an entry with no recorded user (an old build) is dropped: nobody can ever own it.
       if ((item.user ?? null) !== me) {
-        await remove(item.id!);
+        if (!item.user) await remove(item.id!);
         continue;
       }
       try {

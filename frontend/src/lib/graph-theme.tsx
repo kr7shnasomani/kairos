@@ -7,7 +7,7 @@
 // tokens once per provider (not once per node) and re-resolves on theme/contrast
 // toggle via a single shared MutationObserver.
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
-import { MarkerType } from "@xyflow/react";
+import { Background, MarkerType } from "@xyflow/react";
 
 const TOKEN_NAMES = ["--accent", "--danger", "--caution", "--verified", "--info", "--muted", "--line"] as const;
 export type CanvasTokenName = (typeof TOKEN_NAMES)[number];
@@ -61,4 +61,12 @@ export function useCanvasTokens(): CanvasTokens {
 
 export function arrowMarker(color: string, size = 14) {
   return { type: MarkerType.ArrowClosed, width: size, height: size, color } as const;
+}
+
+/** The dot grid for all three canvases. --line dots vanished on a white canvas, so it read as an
+ *  empty card rather than a surface to drag; --muted at 35% stays visible in every theme and keeps
+ *  one ratio between them. */
+export function CanvasGrid({ gap = 24 }: { gap?: number }) {
+  const tokens = useCanvasTokens();
+  return <Background gap={gap} size={1.5} color={tokens["--muted"]} style={{ opacity: 0.35 }} />;
 }

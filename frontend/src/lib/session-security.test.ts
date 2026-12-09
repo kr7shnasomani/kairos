@@ -166,7 +166,7 @@ describe("offline write queue", () => {
     expect(rows[0].user).toBe("user-a");
   });
 
-  it("drops another user's writes instead of replaying them as the current user", async () => {
+  it("keeps another user's writes for them instead of replaying them as the current user", async () => {
     rows = [
       { id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-a" },
       { id: 2, url: "http://x/b", method: "POST", body: "{}", user: "user-b" },
@@ -180,7 +180,8 @@ describe("offline write queue", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe("http://x/b");
     expect(out).toEqual({ replayed: 1, failed: 0, rejected: 0 });
-    expect(rows).toEqual([]);
+    // user-a's write waits for user-a; only the ownerless legacy entry is dropped.
+    expect(rows.map((r) => r.id)).toEqual([1]);
   });
 
   it("keeps the queue untouched when nobody is signed in", async () => {

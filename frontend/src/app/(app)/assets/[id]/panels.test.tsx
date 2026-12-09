@@ -6,6 +6,8 @@ import { HierarchyPanel } from "./hierarchy-panel";
 const mocks = vi.hoisted(() => ({ getAssetHierarchy: vi.fn(), searchAsset: vi.fn() }));
 
 vi.mock("@/lib/api", () => mocks);
+// The document links render only for a role allowed to open /documents.
+vi.mock("@/lib/auth", () => ({ getMe: vi.fn().mockResolvedValue({ user_id: "u", role: "engineer", site_id: "SITE_001" }) }));
 
 window.matchMedia = ((query: string) => ({
   matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {},
@@ -34,11 +36,20 @@ describe("HierarchyPanel", () => {
     expect(screen.getByText("Children (1)")).toBeInTheDocument();
   });
 
+  it("says a network failure in words, with a retry", async () => {
+    mocks.getAssetHierarchy.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<HierarchyPanel assetId="P-101" />);
+
+    expect(await screen.findByText(/The server could not be reached/)).toBeInTheDocument();
+    expect(screen.queryByText(/Failed to fetch/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
   it("says when an asset is top-level with no children", async () => {
     mocks.getAssetHierarchy.mockResolvedValue({ source: "live", data: { asset: { asset_id: "P-101" }, ancestors: [], children: [] } });
     render(<HierarchyPanel assetId="P-101" />);
 
-    expect(await screen.findByText("Top-level asset — no parent recorded.")).toBeInTheDocument();
+    expect(await screen.findByText("Top-level asset, no parent recorded.")).toBeInTheDocument();
     expect(screen.getByText("No child assets.")).toBeInTheDocument();
   });
 });
@@ -50,9 +61,10 @@ describe("AssetSearch", () => {
   });
 
   it("searches within the asset and links results to their documents", async () => {
-    mocks.searchAsset.mockResolvedValue([
-      { document_id: "DOC-9", document_type: "sop", title: "Seal replacement SOP", snippet: "Replace the seal when…", authority_level: 2 },
-    ]);
+    mocks.searchAsset.mockResolvedValue({
+      results: [{ document_id: "DOC-9", document_type: "sop", title: "Seal replacement SOP", snippet: "Replace the seal when…", authority_level: 2 }],
+      pending_moc: [],
+    });
     render(<AssetSearch assetId="P-101" />);
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search P-101" }), { target: { value: "seal" } });
@@ -63,7 +75,7 @@ describe("AssetSearch", () => {
   });
 
   it("reports no matches", async () => {
-    mocks.searchAsset.mockResolvedValue([]);
+    mocks.searchAsset.mockResolvedValue({ results: [], pending_moc: [] });
     render(<AssetSearch assetId="P-101" />);
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search P-101" }), { target: { value: "nothing" } });

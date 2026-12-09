@@ -1,4 +1,4 @@
-# Kairos — Golden Demo Dataset
+# Datasets
 
 The `dataset/` directory is a purpose-built, internally-consistent corpus that serves two roles:
 
@@ -100,8 +100,7 @@ identical before and after.
 
 ## Using it as a benchmark
 
-Because `00_KAIROS_CANON.md` fixes every fact, it is the answer key for the Problem Statement's evaluation
-focus — entity-extraction accuracy, copilot answer quality, blast-radius correctness, and compliance-gap
+Because `00_KAIROS_CANON.md` fixes every fact, it is the answer key for the evaluation: entity-extraction accuracy, copilot answer quality, blast-radius correctness, and compliance-gap
 detection. Query the loaded stack and score responses against the canon. The automated harness that does
 exactly this lives in [`benchmark/`](../benchmark) — methodology in [`BENCHMARKS.md`](./BENCHMARKS.md),
 latest run in [`benchmark/RESULTS.md`](../benchmark/RESULTS.md).

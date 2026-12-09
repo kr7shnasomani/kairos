@@ -23,15 +23,19 @@ class Asset(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
+# A tag is used in URLs and graph keys: a "/" or "#" in one broke every link to the asset.
+ASSET_TAG_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+
+
 class AssetCreate(BaseModel):
-    asset_id: str | None = Field(None, description="Canonical ID from EAM — auto-generated if not provided")
-    tag_number: str
+    asset_id: str | None = Field(None, pattern=ASSET_TAG_PATTERN, description="Canonical ID from EAM, auto-generated if not provided")
+    tag_number: str = Field(..., pattern=ASSET_TAG_PATTERN)
     name: str
     equipment_class: str
     criticality: str = Field(..., pattern="^(safety_critical|critical|non_critical)$")
     site_id: str
     facility_id: str
-    parent_asset_id: str | None = None
+    parent_asset_id: str | None = Field(None, pattern=ASSET_TAG_PATTERN)
     eam_source: str = "manual"
     confirmed_by_user_id: str = Field(..., min_length=1, description="Human authority confirming this identity — required, no AI-inferred identities")
 
@@ -46,14 +50,14 @@ class AssetImportRow(BaseModel):
     golden record; the golden record itself is a deterministic import.
     """
 
-    asset_id: str | None = Field(None, description="Canonical ID from EAM — auto-generated if absent")
-    tag_number: str = Field(..., min_length=1)
+    asset_id: str | None = Field(None, pattern=ASSET_TAG_PATTERN, description="Canonical ID from EAM, auto-generated if absent")
+    tag_number: str = Field(..., pattern=ASSET_TAG_PATTERN)
     name: str = Field(..., min_length=1)
     equipment_class: str = Field(..., min_length=1)
     criticality: str = Field(..., pattern="^(safety_critical|critical|non_critical)$")
     site_id: str = Field(..., min_length=1)
     facility_id: str = Field(..., min_length=1)
-    parent_asset_id: str | None = None
+    parent_asset_id: str | None = Field(None, pattern=ASSET_TAG_PATTERN)
     eam_source: str = Field(default="manual", description="SAP_PM, Maximo, Infor_EAM, manual")
 
 

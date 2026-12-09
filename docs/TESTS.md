@@ -1,4 +1,4 @@
-# Kairos — Integration Test Suite
+# Tests
 
 ## How to run
 
@@ -27,7 +27,7 @@ Supabase it always writes to the shared cloud stores. It refuses to run without
 `KAIROS_E2E_ALLOW_CLOUD_WRITES=1`, and it supersedes only a document it uploaded itself: on 2026-09-14 it
 superseded the golden `sop_he_gen_11.pdf` (`status.md` P34).
 
-### Tier 1 — service-free (1,050 tests, no stack, no secrets, no network)
+### Tier 1 — service-free (1,150 tests, no stack, no secrets, no network)
 
 These need nothing running. This is what CI's `unit` job executes on every push. The container run is **786 passed and 3 skipped** (2026-10-01): the Docker test image mounts only `./backend`, `./tests` and `./db`, so the checks in `test_sec_infra.py` that read `infra/`, `docker-compose*.yml` and `.github/` skip there (they run on a full checkout, and in CI, which has the whole repo).
 
@@ -43,14 +43,14 @@ ner_fallback,asset_tag_filter,linked_document_scope,nim_retry,rca_timeline,audit
 document_extraction_view,image_utils,ocr_review_release,supabase_http,redate_demo,sec_auth,sec_authz,sec_documents,sec_infra,sec_llm,cr_fixes,tenant_isolation,showcase_dataset}.py
 ```
 
-All **55** files, **1,050 tests** (counted 2026-10-24; matches the 55 `tests/test_*.py` entries in `.github/workflows/tests.yml`). Recent additions:
+All **55** files, **1,150 tests** (counted 2026-12-09; matches the 55 `tests/test_*.py` entries in `.github/workflows/tests.yml`). Recent additions:
 
 **Security pass, 2026-10-01: the five `test_sec_*.py` files.** Each is named for the review group it covers; all run against in-memory fakes, with nothing written to any store. Finding ids (H1, M4, ...) are the 2026-09-30 security review's, listed one per line in `status.md` § Accepted risks and deploy checklist.
 
 | File | Covers |
 |---|---|
 | `test_sec_auth.py` | Role and `site_id` come from `app_metadata` only and a self-edited `user_metadata` grants nothing (H1); the roles migration is dry-run by default and never overwrites (`scripts/migrate_roles_to_app_metadata.py`); constant-time internal key compare (L4); `APP_ENV` is normalised and only `development` is development (L5); the boot guard needs `MOC_WEBHOOK_SECRET` (H7); login, refresh and DB errors do not echo upstream text (L6); `POST /auth/logout` revokes and drops the cache (L1, server-side half); `/health/detailed` is gated while `/health/`, `/docs` and `/openapi.json` stay public (L7); the seeder refuses blank passwords and no seeded password is committed; display names ignore `user_metadata` |
-| `test_sec_authz.py` | `ingest_event` mapping, OPA grants and `_sensitive_actions` (H2); site scope on event reports, plant state, asset reads and create, events reads, audit pack (H3 route gate, M8); inspection `document_id` must be an `inspection_report` and the evidence confidence is capped (H3); acknowledgements use the token actor, are idempotent and 404/403 correctly, deviation-flag, tag-out and elicitation actors come from the token (M6); annotation corpus roles, dedup and rate limit (M7); off-boarding programmes limited to staff and the subject (M9); voice-upload size and path sanitising (M11, M12); inbox `.in_()` filter (M2); final acks and feedback visibility (L11); MoC webhook HMAC with timestamp, skew, raw body, fail-closed and replay (H7); OPA path and rate-limit exemption cannot be forged through `Host` |
+| `test_sec_authz.py` | `ingest_event` mapping, OPA grants and `_sensitive_actions` (H2); site scope on event reports, plant state, asset reads and create, events reads, audit pack (H3 route gate, M8); inspection `document_id` must be an `inspection_report` and the evidence confidence is capped (H3); acknowledgements use the token actor, are idempotent and 404/403 correctly, deviation-flag, tag-out and elicitation actors come from the token (M6); annotation corpus roles, dedup and rate limit (M7); off-boarding programmes limited to staff and the subject (M9); voice-upload size and path sanitising (M11, M12); inbox `.in_()` filter (M2); final acks and feedback visibility (L11); MoC webhook HMAC with timestamp, skew, raw body, fail-closed and replay (H7); OPA path and rate-limit exemption cannot be forged through `Host`; red team 2026-11-30: governance GETs write nothing even with overdue rows, the SLA report hides the P&ID manifest row and reports `escalated`, `/events/?occurred_after=`, asset-scoped search runs `scoped_asset`, asset detail resolves aliases and lists confirmed ones only, document list paging bounds, the redacted export is a guarded POST on the demo list, a fixture topology cannot be verified, login and asset-tag input bounds, detailed health covers Supabase and OPA; red team 2026-12-06: event priority is derived per type, the feed filters on derived priority and payload text and reads the caller's acknowledgements, the summary counts each facet under the other filters, the event detail carries priority, the readable brief, the caller's acknowledgement and names, and offers no acknowledgement the API would refuse; field pages 2026-12-06: elicitation answers need an open interview on a visible site (404, 409 once answered) and a replayed `submission_id` returns the first result, the voice route refuses non-audio (415) and a tag that does not resolve on the caller's site (404) and `GET /elicitation/{wo}/voice` names the asset, a brief assembled while a person's deviation flag is open is held, and resolving a flag releases briefs only when no other flag holds them; off-boarding 2026-12-06: a session takes answers once and only when its questions are ready (409), answers must match the questions and stay bounded (422), the list counts completed sessions in one query, a programme needs a future retirement date and every session lands before it; audit trail and health 2026-12-06: audit paging is bounded (422) and a page past the end is empty with the true total, the summary counts every entry by type, the export masks identifiers with one pseudonym per value and records itself, the export maps to `read_audit`, and a Temporal outage is a 503 with `temporal: "error"` instead of a 500 |
 | `test_sec_documents.py` | Document type allow-list, safe filenames, `authority_capped` with the audit record, unknown asset, `occurred_at` bounds (H5, M12); normalised content type and forced-download signed URLs (L10); storage errors leak no text (L6); supersede gate: self, inactive replacement, role, MoC created once, approved applies, rejected blocks, operational documents immediate (H6); PDF page, DPI, pixel and spreadsheet ceilings and non-retryable `BadFile` (M11); confirmed-aliases-only pipeline (M13); per-document topology node ids (L12); broader PII patterns and late names (L9) |
 | `test_sec_infra.py` | RLS on every schema table and migration 017 covering the 14 late ones (M1); Caddy body cap and headers (M11); dev connector port bound to loopback and callers sending `X-Connector-Secret` (M14); third-party Actions pinned to commit SHAs (L15). Skips for the files the container does not mount |
 | `test_sec_llm.py` | Forged client `context` and `query_category` cannot clear the gate, the server retrieves its own evidence, bad `as_of` is 422, request bounds (H4, M11); the stream writes the audit row and `pending_moc` (M3); escaped document text and system-message rules, lowest `CONFIDENCE` wins, last `SOURCES_USED` wins, phantom citations and missing confidence refuse, RCA prompt escaping and citation filtering, NER default confidence below 0.7 (M4); formerly ungated wordings are classified, every named asset must be anchored, aliases resolve (M5); RCA pack site boundary (M8); the RCA pack drops test artifacts before synthesis; the pending-MoC notice follows the cited sources, then the retrieved sources for the named assets, and never looks up a typed asset id on its own (`llm.disclosed_sources`); NER honours the configured base URL (L8) |
@@ -72,9 +72,10 @@ absent from the cascade entirely, Token Factory takes tier 1 when keyed, and a t
 CI's service-free job lists test files by name.
 `test_rca_timeline.py` — the RCA timeline shows an event recorded in both Supabase and Neo4j once, orders
 mixed UTC offsets by instant, and reads a naive timestamp as UTC.
-`test_supabase_http.py` — Supabase REST reads survive a dropped pooled HTTP/2 connection: a GET/HEAD that hits a
-dead connection is retried once, a second failure still raises, a write is never replayed, and every PostgREST
-session in the process goes through the retry transport.
+`test_supabase_http.py` — Supabase REST reads survive a dropped pooled connection: a GET/HEAD that hits a
+dead connection is retried once, a second failure still raises, a write is never replayed, every PostgREST
+session in the process goes through the retry transport, and that transport speaks HTTP/1.1 (threads sharing one
+HTTP/2 connection raced on its stream table).
 `test_tenant_isolation.py` — showcase data stays out of real accounts (`services/tenant.py`): the shape of every
 PostgREST, Cypher and search filter (a nullable column keeps its NULL rows, wildcards are `*`), a registry of the
 list and aggregate reads that must be scoped, the demo write fence and its route registry (every allowed route is
@@ -90,6 +91,9 @@ with the anchor, every state the governance pages show exists, the permit waitin
 failures and cross-system clock drift, live events valid for the real API, the loader's `--apply` gate and its
 real-mode count check, the redate shift (whole days, full rows, loader ids only) and the reset (state only, never the
 vault, never an unfiltered delete).
+The graph route nulls every field of a structural edge and calls a bare related edge unverified, and every hop
+of the neighbourhood (parent, children, documents, mentions, related assets, events) answers for the chosen date and
+the caller's site.
 `test_redate_demo.py` — the demo re-date shift (`scripts/redate_demo.py`): only events the loader created from
 the dataset move (a live or QA event newer than the story neither anchors nor moves), the newest lands on
 "yesterday", spacing and time of day are kept, payload and Neo4j timestamps keep their source offset, and a
@@ -138,7 +142,7 @@ existence check so the response cannot leak which asset ids exist in a site the 
 The seven conformance files (`briefs_countersign` … `model_gate_classes`) are part of this tier —
 an earlier version of this command listed only the first nine and undercounted it.
 
-**This list, `AGENTS.md`'s, and CI's `unit` job must stay identical.** They drifted once already:
+**This list, `CLAUDE.md`'s, and CI's `unit` job must stay identical.** They drifted once already:
 CI ran only the first nine files while the docs claimed the whole tier was gated, so eleven
 service-free suites — every conformance test among them — never ran on a push. Fixed 2026-08-17.
 
@@ -193,7 +197,7 @@ docker exec kairos-backend-api python scripts/seed_users.py
 
 | Job | Needs | Behaviour |
 |---|---|---|
-| `unit` | nothing | Runs the 1,050 service-free tests on every push and fork PR, plus the benchmark grader selftest. Must stay green. |
+| `unit` | nothing | Runs the 1,150 service-free tests on every push and fork PR, plus the benchmark grader selftest. Must stay green. |
 | `integration` | `--profile local-stores` + a **throwaway** `CI_SUPABASE_*` project | Runs the full suite. **Skips with exit 0** when `CI_SUPABASE_URL` is unset, so a missing optional credential is never a red build. |
 
 Neo4j, Qdrant, Elasticsearch and Redis run as local containers in CI, so Aura and Qdrant Cloud
@@ -217,7 +221,7 @@ gh secret set GROQ_API_KEY
 > Token Factory → NIM → OpenRouter → Gemini cascade, and elicitation calls the LLM. Gemini's free tier is a few hundred requests/day and
 > is shared with the benchmark harnesses, so a busy day of pushes exhausts it; once it 429s,
 > synthesis silently returns no answer and *measured answer quality collapses* (observed:
-> 24/25 → 13/25). Tier-1 gives 1,050 service-free tests with **zero** provider calls, which is the
+> 24/25 → 13/25). Tier-1 gives 1,150 service-free tests with **zero** provider calls, which is the
 > signal CI should be providing. Enable tier 2 only for a deliberate pre-release run, against
 > a throwaway Supabase project.
 
@@ -283,7 +287,7 @@ tests/                        ← project root (NOT inside backend/)
   test_form_extraction.py     ← form fields reach quarantine ONLY; never a KNOWLEDGE_EDGE
   test_cross_functional.py    ← the function mapping is complete; an unmapped type inflates the result
   test_offboarding_session_id.py ← UUID path params 404 rather than 500 (`maybe_single`, not `single`)
-  test_corpus_filter.py       ← test-artifact predicate: every real corpus name and golden asset id pinned against over-matching; the guard sits inside the asset-list and compliance Cypher
+  test_corpus_filter.py       ← test-artifact predicate: every real corpus name and golden asset id pinned against over-matching; the guard sits inside the asset-list and compliance Cypher; coverage counts each current edge once, documents as the asset page does, and reads only current outgoing edges
 pytest.ini                    ← project root
 ```
 

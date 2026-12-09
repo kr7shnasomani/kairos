@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 const ctx = vi.hoisted(() => ({ role: "reliability", refresh: vi.fn() }));
 
 vi.mock("@/lib/api", () => mocks);
-vi.mock("@/components/use-role", () => ({ useIsDemo: () => false, visibleTo: (roles: string[], role: string) => role === "demo" || roles.includes(role), useRole: () => ctx.role, PROMOTE_ROLES: ["reliability", "admin"] }));
+vi.mock("@/components/use-role", () => ({ useIsDemo: () => false, visibleTo: (roles: string[], role: string) => role === "demo" || roles.includes(role), useRole: () => ctx.role, PROMOTE_ROLES: ["reliability", "admin"], RESOLVE_ROLES: ["engineer", "reliability", "admin"] }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: ctx.refresh }) }));
 
 window.matchMedia = ((query: string) => ({
@@ -74,7 +74,7 @@ describe("RedactedExport", () => {
 
     expect(await screen.findByText("Handed over by [PERSON_1].")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("1 identifiers masked");
-    expect(screen.getByText("person, 1")).toBeInTheDocument();
+    expect(screen.getByText("Person, 1")).toBeInTheDocument();
     expect(screen.queryByText(/phone/)).not.toBeInTheDocument();
   });
 
@@ -84,6 +84,14 @@ describe("RedactedExport", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Export redacted text" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 404");
+  });
+
+  // The export is a POST under `ingest_document`; the read-only auditor would only get a 403.
+  it("is not offered to the compliance auditor", () => {
+    ctx.role = "compliance";
+    const { container } = render(<RedactedExport documentId="DOC-1" />);
+    expect(container).toBeEmptyDOMElement();
+    ctx.role = "reliability";
   });
 });
 

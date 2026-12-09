@@ -278,7 +278,7 @@ def _verify_demo_topology() -> None:
         from neo4j import AsyncGraphDatabase
 
         from api.services.graph import GraphService
-        from api.services.topology import TopologyVerificationService
+        from api.services.topology import TopologyVerificationService, is_fixture
 
         async def _run() -> None:
             sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
@@ -292,9 +292,14 @@ def _verify_demo_topology() -> None:
             try:
                 svc = TopologyVerificationService(sb, graph=GraphService(driver, settings.NEO4J_DATABASE))
                 manifests = (
-                    sb.table("quarantine_items").select("content").like("content", "PID_TOPOLOGY_MANIFEST:%").execute()
+                    sb.table("quarantine_items").select("content, session_context")
+                    .like("content", "PID_TOPOLOGY_MANIFEST:*").execute()
                 )
                 for row in manifests.data or []:
+                    # A fixture stands in for a failed extraction; confirming it would mark another
+                    # drawing's topology as this one's verified engineering data.
+                    if is_fixture(row.get("session_context")):
+                        continue
                     document_id = row["content"].split("PID_TOPOLOGY_MANIFEST:", 1)[1]
                     statuses = await svc.element_statuses(document_id)
                     decisions = [{"element_id": eid, "decision": "confirmed"} for eid in statuses]

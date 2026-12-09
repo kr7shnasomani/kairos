@@ -39,7 +39,7 @@ describe("RegisterAssetPage", () => {
       asset_id: "P-205",
       tag_number: "P-205",
       name: "Centrifugal Feed Pump",
-      equipment_class: "Rotating – Centrifugal Pump",
+      equipment_class: "rotating_centrifugal_pump",
       criticality: "safety_critical",
       site_id: "SITE-A",
       facility_id: "RPC",

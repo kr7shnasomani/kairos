@@ -150,16 +150,18 @@ class CircuitBreakerService:
         )
 
     async def get_all_states(self) -> list[dict[str, Any]]:
-        """Returns current CB state per distinct asset_class that has override records."""
+        """Current breaker state per asset class with an override inside the `_WEEKS` window.
+
+        Only the window is read (a whole-table scan hit PostgREST's 1000-row cap), and the
+        per-class checks run together rather than one after another.
+        """
+        window_start = (datetime.now(UTC) - timedelta(days=_WEEKS * 7)).isoformat()
         result = await asyncio.to_thread(
             lambda: self.supabase.table("extraction_overrides")
             .select("asset_class")
+            .gte("created_at", window_start)
             .execute()
         )
-        classes = list({r["asset_class"] for r in (result.data or [])})
-        states = []
-        for ac in sorted(classes):
-            state = await self.check(ac)
-            state["asset_class"] = ac
-            states.append(state)
-        return states
+        classes = sorted({r["asset_class"] for r in (result.data or []) if r.get("asset_class")})
+        checked = await asyncio.gather(*(self.check(ac) for ac in classes))
+        return [{**state, "asset_class": ac} for ac, state in zip(classes, checked, strict=True)]

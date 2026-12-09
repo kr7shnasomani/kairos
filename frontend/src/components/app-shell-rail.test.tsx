@@ -23,6 +23,12 @@ describe("nav rail", () => {
     }
   });
 
+  it("gives the compliance auditor Documents, and still no Governance", () => {
+    render(<SidebarContent role="compliance" user={null} />);
+    expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("href", "/documents");
+    expect(screen.queryByRole("link", { name: "Governance" })).not.toBeInTheDocument();
+  });
+
   it("owns the global actions when given them: search, ingest, account", () => {
     const actions = { onSearch: vi.fn(), onCreate: vi.fn(), onOpenUser: vi.fn(), accountName: "avery@kairos.local", accountInitials: "AV" };
     render(<SidebarContent role="engineer" user={null} actions={actions} />);

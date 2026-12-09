@@ -43,7 +43,7 @@ in section 5 is theirs; do not edit frontend files from this plan without checki
 
 ## 0. Activation, and where each item now stands
 
-Decisions taken 21 Sep 2026, licence part superseded 24 Oct 2026: **this repo is now Apache 2.0**
+Decisions taken 21 Sep 2026, licence part superseded 24 Oct 2026 and again 1 Dec 2026: **this repo is proprietary again (all rights reserved); it was Apache 2.0 from 24 Oct to 1 Dec 2026**
 (`LICENSE`), so no mirror repo is needed. The demo video exists and needs refinement only. README and deployment are
 end-of-cycle work. The build items are the focus.
 
@@ -323,7 +323,7 @@ Project debt found while doing this work is recorded in
 
 | Decision | Date |
 |---|---|
-| ~~This repo stays proprietary; the open-licensed mirror carries MPL 2.0 or Apache 2.0~~ Superseded: this repo is Apache 2.0 | 21 Sep 2026, superseded 24 Oct 2026 |
+| ~~This repo stays proprietary; the open-licensed mirror carries MPL 2.0 or Apache 2.0~~ Superseded: Apache 2.0 from 24 Oct 2026, proprietary again from 1 Dec 2026 | 21 Sep 2026, superseded 24 Oct and 1 Dec 2026 |
 | Demo video exists, needs a recut to under 3 minutes plus Token Factory and Nemotron narration | 21 Sep 2026 |
 | README and deployment are end-of-cycle work | 21 Sep 2026 |
 | Build order runs light to heavy; the heavy items (T1, UI) come last | 22 Sep 2026 |

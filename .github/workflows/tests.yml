@@ -76,7 +76,7 @@ jobs:
       # timestamp alignment, model-gate classes, NER parsing, superseded filter, brief
       # signing, attribution evidence). None touch a datastore or a model provider.
       #
-      # This list must stay identical to the service-free tier documented in AGENTS.md and
+      # This list must stay identical to the service-free tier documented in CLAUDE.md and
       # docs/TESTS.md. It previously held only the first nine files, so eleven service-free
       # suites — every conformance test among them — were documented as CI-gated but never
       # actually ran on a push.
@@ -87,7 +87,7 @@ jobs:
           docker compose run --rm --no-deps \
             -e KAIROS_SKIP_TEST_CLEANUP=1 \
             -v "$PWD/infra:/app/infra:ro" -v "$PWD/.github:/app/.github:ro" \
-            -v "$PWD/db:/app/db:ro" -v "$PWD/AGENTS.md:/app/AGENTS.md:ro" \
+            -v "$PWD/db:/app/db:ro" -v "$PWD/CLAUDE.md:/app/CLAUDE.md:ro" \
             kairos-backend-api pytest -q --timeout=120 \
               tests/test_pii.py \
               tests/test_query_category.py \

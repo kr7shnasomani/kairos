@@ -27,13 +27,13 @@ from api.dependencies import (
 )
 from api.models.document import PromoteQuarantineRequest, RequestQuarantineInfoRequest
 from api.services import tenant
-from api.services.corpus import document_rows
+from api.services.corpus import TEST_QUARANTINE_CONTENT, document_rows, real_assets
+from api.services.event_bus import governor_exempt
 from api.services.graph import GraphService
 from api.services.identity import display_names
 from api.services.llm import LLMService
 from api.services.metrics import conflicts_open
 from api.services.moc_draft import draft_moc_change
-from api.services.sla_service import SLAService
 from api.services.vector_store import VectorStoreService
 
 log = structlog.get_logger(__name__)
@@ -57,6 +57,7 @@ async def list_conflicts(
         "(DOCUMENTED_BY and friends). Off by default — these are co-documentation, not "
         "contradictions, and they were 93 of 94 stored rows.",
     ),
+    overdue: bool = Query(False, description="Only undecided conflicts past their SLA deadline"),
     limit: int = Query(50, le=200),
     offset: int = Query(0),
 ) -> dict:
@@ -72,8 +73,6 @@ async def list_conflicts(
     dropping rows afterwards would report a total the page could never show and silently break
     pagination.
     """
-    await SLAService.check_and_escalate(supabase)
-
     now = datetime.now(UTC)
     query = supabase.table("knowledge_conflicts").select(
         "conflict_id, track, asset_id, parameter, source_a, source_b, authority_a, authority_b, severity, status, sla_deadline, escalated_at, created_at",
@@ -81,7 +80,12 @@ async def list_conflicts(
     )
     if not include_non_asserting:
         query = query.not_.in_("parameter", sorted(GraphService.NON_ASSERTING_RELATIONSHIPS))
+    # Test assets are hidden in the query, like every other list (`corpus.TEST_ASSET_PREFIXES`). The page
+    # used to drop them in the browser from an older, shorter prefix list, after the page was cut.
+    query = real_assets(query, "asset_id")
     query = tenant.scope(query, current_user, "asset_id", nullable=True)
+    if overdue:
+        query = query.lt("sla_deadline", now.isoformat()).neq("status", "resolved")
     if track:
         query = query.eq("track", track)
     if asset_id:
@@ -122,8 +126,17 @@ async def get_conflict(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Conflict '{conflict_id}' not found")
 
     conflict = result.data[0]
+    # Readable names for the decision panel: who resolved it, and the source files rather than bare ids.
+    if conflict.get("resolved_by"):
+        names = await display_names(supabase, [conflict["resolved_by"]])
+        conflict["resolved_by_name"] = names.get(conflict["resolved_by"])
+    sources = [s for s in (conflict.get("source_a"), conflict.get("source_b")) if isinstance(s, dict)]
+    files = {r["document_id"]: r.get("file_name") for r in await document_rows(supabase, [s.get("document_id") for s in sources])}
+    for s in sources:
+        if not s.get("file_name") and files.get(s.get("document_id")):
+            s["file_name"] = files[s["document_id"]]
     # Compute blast-radius from the older document (source_a)
-    source_a_doc_id = conflict.get("source_a", {}).get("document_id")
+    source_a_doc_id = (conflict.get("source_a") or {}).get("document_id")
     blast = {}
     if source_a_doc_id:
         blast = await GraphService(driver).get_blast_radius(source_a_doc_id)
@@ -184,6 +197,21 @@ async def resolve_conflict(
 # Quarantine Layer
 # =============================================================================
 
+# The document pipeline files its own review rows (unresolved tags, low-confidence entities, P&ID
+# elements) as `deviation_flag` with tenant.PIPELINE_SUBMITTER. Only a flag a person raised freezes briefs.
+
+
+def _refuse_raised_deviation(item: dict) -> None:
+    """A deviation flag a person raised froze the asset's briefs, and only
+    `POST /events/deviation-flag/{id}/resolve` releases them. Promoting or disputing it here closed the
+    flag and left the briefs frozen for good, because that route then refuses a non-pending flag."""
+    if item.get("input_type") == "deviation_flag" and item.get("submitted_by") != tenant.PIPELINE_SUBMITTER:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Resolve a deviation flag with Resolve deviation, which also releases the asset's briefs.",
+        )
+
+
 @router.get("/quarantine", summary="List items in the quarantine layer")
 async def list_quarantine(
     current_user: CurrentUserDep,
@@ -199,8 +227,6 @@ async def list_quarantine(
     All quarantine results are clearly labeled as non-canonical.
     Items with input_type='elicitation_response' include full session_context (questions + answers).
     """
-    await SLAService.check_and_escalate(supabase)
-
     now = datetime.now(UTC)
     query = supabase.table("quarantine_items").select(
         "item_id, asset_id, content, input_type, submitted_by, submitted_at, reviewer_id, review_status, work_order_id, session_context, sla_due_at, escalated_at",
@@ -209,7 +235,9 @@ async def list_quarantine(
     # The P&ID manifest row is pipeline bookkeeping (it indexes a drawing's elements for the topology
     # page) — not a field input anyone can promote or dispute, yet it sat in the review queue reading
     # "PID_TOPOLOGY_MANIFEST:DOC-…". Excluded in the query so `total` still matches the list.
-    query = query.not_.like("content", "PID_TOPOLOGY_MANIFEST:%")
+    query = query.not_.like("content", "PID_TOPOLOGY_MANIFEST:*")
+    # Items the e2e harness wrote are hidden, not deleted, and counted below (`corpus`).
+    query = query.not_.like("content", TEST_QUARANTINE_CONTENT)
     query = tenant.scope(query, current_user, "asset_id", nullable=True)
     if asset_id:
         query = query.eq("asset_id", asset_id)
@@ -224,6 +252,12 @@ async def list_quarantine(
 
     result = await asyncio.to_thread(
         lambda: query.order("submitted_at", desc=True).range(offset, offset + limit - 1).execute()
+    )
+    excluded = await asyncio.to_thread(
+        lambda: tenant.scope(
+            supabase.table("quarantine_items").select("item_id", count="exact").like("content", TEST_QUARANTINE_CONTENT),
+            current_user, "asset_id", nullable=True,
+        ).limit(1).execute()
     )
     items = []
     rows = result.data or []
@@ -244,6 +278,7 @@ async def list_quarantine(
         "limit": limit,
         "offset": offset,
         "note": "All items are unverified field inputs — not reviewed by engineering authority.",
+        "excluded_test_items": excluded.count or 0,
     }
 
 
@@ -276,6 +311,7 @@ async def promote_quarantine_item(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Item already has review_status='{item['review_status']}'.",
         )
+    _refuse_raised_deviation(item)
 
     asset_id = item.get("asset_id")
     if not asset_id:
@@ -392,7 +428,7 @@ async def dispute_quarantine_item(
     await tenant.guard_row(supabase, current_user, "quarantine_items", item_id)
     result = await asyncio.to_thread(
         lambda: supabase.table("quarantine_items")
-        .select("item_id, review_status, asset_id, session_context")
+        .select("item_id, review_status, asset_id, session_context, input_type, submitted_by")
         .eq("item_id", item_id)
         .execute()
     )
@@ -404,6 +440,7 @@ async def dispute_quarantine_item(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Item is already '{item['review_status']}', cannot dispute.",
         )
+    _refuse_raised_deviation(item)
 
     now_iso = datetime.now(UTC).isoformat()
     await asyncio.to_thread(
@@ -412,6 +449,16 @@ async def dispute_quarantine_item(
             "reviewer_id": current_user.get("user_id", "unknown"),
             "reviewed_at": now_iso,
         }).eq("item_id", item_id).execute()
+    )
+    # The reason was accepted and echoed back but never stored, so "kept for the record" kept no why.
+    await asyncio.to_thread(
+        lambda: supabase.table("audit_log").insert({
+            "action": "quarantine_disputed",
+            "entity_type": "quarantine_item",
+            "entity_id": item_id,
+            "performed_by": current_user.get("user_id", "unknown"),
+            "details": {"reason": (reason or {}).get("reason"), "asset_id": item.get("asset_id")},
+        }).execute()
     )
 
     # Circuit breaker: record quarantine rejection override
@@ -493,36 +540,47 @@ async def get_sla_report(
     supabase: SupabaseDep,
 ) -> dict:
     """
-    Runs lazy SLA escalation then returns counts of overdue conflicts and quarantine items.
+    Counts overdue conflicts and quarantine items. A pure read: escalation itself runs on a
+    15-minute schedule (`workers.sla_escalation`), never on a GET.
     """
-    escalation_result = await SLAService.check_and_escalate(supabase)
-
     now = datetime.now(UTC).isoformat()
 
+    # The same filters as the conflict and quarantine lists, so this report, the hub's Overdue tile and
+    # each list's overdue view count the same rows: no provenance edges, no test assets, no e2e items.
     overdue_conflicts = await asyncio.to_thread(
         lambda: tenant.scope(
-            supabase.table("knowledge_conflicts")
-            .select("conflict_id, track, asset_id, sla_deadline, escalated_at, status", count="exact")
-            .lt("sla_deadline", now)
-            .neq("status", "resolved"),
+            real_assets(
+                supabase.table("knowledge_conflicts")
+                .select("conflict_id, track, asset_id, parameter, sla_deadline, escalated_at, status", count="exact")
+                .order("sla_deadline")  # most overdue first, so a capped list keeps the oldest items
+                .lt("sla_deadline", now)
+                .neq("status", "resolved")
+                .not_.in_("parameter", sorted(GraphService.NON_ASSERTING_RELATIONSHIPS)),
+                "asset_id",
+            ),
             current_user, "asset_id", nullable=True,
         ).execute()
     )
     overdue_quarantine = await asyncio.to_thread(
         lambda: tenant.scope(
             supabase.table("quarantine_items")
-            .select("item_id, asset_id, input_type, content, sla_due_at, escalated_at", count="exact")
+            .select("item_id, asset_id, input_type, content, submitted_by, sla_due_at, escalated_at", count="exact")
+            .order("sla_due_at")
             .lt("sla_due_at", now)
-            .eq("review_status", "pending"),
+            .eq("review_status", "pending")
+            # The P&ID manifest bookkeeping row, hidden from the quarantine list the same way.
+            .not_.like("content", "PID_TOPOLOGY_MANIFEST:*")
+            .not_.like("content", TEST_QUARANTINE_CONTENT),
             current_user, "asset_id", nullable=True,
         ).execute()
     )
 
     return {
-        "checked_at": escalation_result["checked_at"],
-        "escalated_this_run": {
-            "conflicts": escalation_result["conflicts_escalated"],
-            "quarantine_items": escalation_result["quarantine_escalated"],
+        "checked_at": now,
+        # How many of the overdue items have been escalated so far (by the scheduled task).
+        "escalated": {
+            "conflicts": sum(1 for c in overdue_conflicts.data or [] if c.get("escalated_at")),
+            "quarantine_items": sum(1 for q in overdue_quarantine.data or [] if q.get("escalated_at")),
         },
         "overdue_conflicts": overdue_conflicts.data or [],
         "overdue_conflicts_total": overdue_conflicts.count or 0,
@@ -541,9 +599,9 @@ async def get_circuit_breaker_status(
     supabase: SupabaseDep,
 ) -> dict:
     """
-    Returns the current Z-score and halted status for every asset class
-    that has recorded extraction overrides in the last 30 days.
-    A halted asset class blocks new graph writes until override rate normalises.
+    Returns the current Z-score and halted status for every asset class with reviewer corrections
+    in the last 28 days. A halted class keeps new documents out of the graph (they still enter the
+    vault) until its correction rate falls back; the halt lifts on its own.
     """
     from api.services.circuit_breaker import CircuitBreakerService
     cb = CircuitBreakerService(supabase)
@@ -562,11 +620,12 @@ async def get_circuit_breaker_status(
 async def list_moc(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
+    driver: Neo4jDep,
     moc_status: str | None = Query(None, alias="status", description="draft, pending_approval, approved, rejected"),
 ) -> dict:
     """Returns Management of Change items, optionally filtered by status."""
     query = supabase.table("moc_items").select(
-        "moc_id, conflict_id, asset_id, description, status, approved_by, approved_at, created_at, blast_radius",
+        "moc_id, conflict_id, asset_id, description, status, approved_by, approved_at, created_at, conflicting_sources",
         count="exact",
     )
     query = tenant.scope(query, current_user, "asset_id", nullable=True)
@@ -575,13 +634,60 @@ async def list_moc(
     result = await asyncio.to_thread(
         lambda: query.order("created_at", desc=True).limit(100).execute()
     )
-    # The list's "Blast radius" column read `blast_radius_count`, which this endpoint never returned, so
-    # every MoC showed 0 affected records. The drafted blast radius is stored on the row.
+    rows = result.data or []
+    conflict_ids = sorted({str(r["conflict_id"]) for r in rows if r.get("conflict_id")})
+    conflicts = {}
+    if conflict_ids:
+        found = await asyncio.to_thread(
+            lambda: supabase.table("knowledge_conflicts").select("conflict_id, parameter, source_a, source_b")
+            .in_("conflict_id", conflict_ids).execute()
+        )
+        conflicts = {str(c["conflict_id"]): c for c in found.data or []}
+    # The count is the same traversal the detail page and its panel show, so the three never disagree.
+    # It used to be the stored draft list here, the larger of that and a traversal of the other source
+    # on the detail header, and a third figure in the panel.
+    graph = GraphService(driver)
+    docs = [_moc_blast_document(r, conflicts.get(str(r.get("conflict_id")))) for r in rows]
+    counts = await asyncio.gather(*(_blast_count(graph, d) for d in docs))
     items = []
-    for row in result.data or []:
-        blast = row.pop("blast_radius", None) or []
-        items.append({**row, "blast_radius_count": len(blast) if isinstance(blast, list) else 0})
+    for row, count in zip(rows, counts, strict=True):
+        conflict = conflicts.get(str(row.get("conflict_id"))) or {}
+        row.pop("conflicting_sources", None)
+        items.append({
+            **row,
+            "parameter": conflict.get("parameter") or None,
+            "source_a": conflict.get("source_a") or None,
+            "source_b": conflict.get("source_b") or None,
+            "blast_radius_count": count,
+        })
     return {"items": items, "total": result.count or 0}
+
+
+def _moc_blast_document(moc: dict, conflict: dict | None) -> str | None:
+    """The document an approval retires: the conflict's source A (`_resolve_moc_conflict` closes its
+    edge), or the old document of a supersession MoC. Its blast radius is what the sign-off affects."""
+    doc = ((conflict or {}).get("source_a") or {}).get("document_id")
+    if doc:
+        return doc
+    swap = _supersession(moc)
+    return swap["old"] if swap else None
+
+
+def _supersession(moc: dict) -> dict | None:
+    """`{"old", "new"}` for a MoC that `POST /documents/{id}/supersede` opened, else None."""
+    sources = moc.get("conflicting_sources") or []
+    first = sources[0] if isinstance(sources, list) and sources else None
+    return first if isinstance(first, dict) and first.get("old") and first.get("new") else None
+
+
+async def _blast_count(graph: GraphService, document_id: str | None) -> int:
+    if not document_id:
+        return 0
+    try:
+        return (await graph.get_blast_radius(document_id)).get("affected_count", 0)
+    except Exception:  # noqa: BLE001 — a count is enrichment; the MoC row still lists
+        log.warning("moc.blast_radius_failed", document_id=document_id)
+        return 0
 
 
 async def _resolve_moc_conflict(
@@ -764,12 +870,13 @@ async def get_moc_item(
     parameter: str = ""
     source_a: dict = {}
     source_b: dict = {}
-    blast_count = 0
+    authority_a = authority_b = None
+    conflict: dict | None = None
     conflict_id = moc.get("conflict_id")
     if conflict_id:
         conflict_result = await asyncio.to_thread(
             lambda: supabase.table("knowledge_conflicts")
-            .select("parameter, source_a, source_b")
+            .select("parameter, source_a, source_b, authority_a, authority_b")
             .eq("conflict_id", str(conflict_id)).execute()
         )
         if conflict_result.data:
@@ -777,32 +884,40 @@ async def get_moc_item(
             parameter = conflict.get("parameter") or ""
             source_a = conflict.get("source_a") or {}
             source_b = conflict.get("source_b") or {}
-            blast_doc = source_b.get("document_id") or source_a.get("document_id")
-            if blast_doc:
-                try:
-                    blast = await GraphService(driver).get_blast_radius(blast_doc)
-                    blast_count = blast.get("affected_count", 0)
-                except Exception:  # noqa: BLE001 — blast radius is best-effort enrichment
-                    log.warning("moc.blast_radius_failed", moc_id=moc_id, document_id=blast_doc)
+            authority_a, authority_b = conflict.get("authority_a"), conflict.get("authority_b")
 
-    # The drafted blast radius stored on the MoC is a floor: the graph traversal can see fewer affected
-    # records than the draft listed (e.g. before downstream documents are linked).
-    stored_blast = moc.get("blast_radius") or []
-    blast_count = max(blast_count, len(stored_blast) if isinstance(stored_blast, list) else 0)
+    # A supersession MoC (the authority 1 to 3 gate) has no conflict: it swaps two documents, and the
+    # engineer signing it off saw two empty source cards.
+    swap = _supersession(moc)
+    if swap and not (source_a or source_b):
+        source_a, source_b = {"document_id": swap["old"]}, {"document_id": swap["new"]}
 
-    # Name the conflicting documents — the sign-off panel showed bare ids an engineer cannot read.
+    blast_document_id = _moc_blast_document(moc, conflict)
+    blast_count = await _blast_count(GraphService(driver), blast_document_id)
+
+    # Name the documents: the sign-off panel showed bare ids an engineer cannot read.
     ids = [s.get("document_id") for s in (source_a, source_b) if s.get("document_id")]
-    names = {r["document_id"]: r.get("file_name") for r in await document_rows(supabase, ids)} if ids else {}
+    rows = {r["document_id"]: r for r in await document_rows(supabase, ids, "document_id, file_name, authority_level")} if ids else {}
     for s in (source_a, source_b):
-        if s.get("document_id") and not s.get("file_name") and names.get(s["document_id"]):
-            s["file_name"] = names[s["document_id"]]
+        row = rows.get(s.get("document_id")) or {}
+        if row.get("file_name") and not s.get("file_name"):
+            s["file_name"] = row["file_name"]
+        if swap and s.get("authority_level") is None and row.get("authority_level") is not None:
+            s["authority_level"] = row["authority_level"]
+    if swap:
+        authority_a, authority_b = source_a.get("authority_level"), source_b.get("authority_level")
 
     return {
         "moc_id": moc["moc_id"],
         "asset_id": moc.get("asset_id"),
+        "conflict_id": str(conflict_id) if conflict_id else None,
+        "kind": "supersession" if swap else "conflict" if conflict else "change",
         "parameter": parameter,
         "source_a": source_a,
         "source_b": source_b,
+        "authority_a": authority_a,
+        "authority_b": authority_b,
+        "blast_document_id": blast_document_id,
         "blast_radius_count": blast_count,
         "status": moc.get("status"),
         "created_at": moc.get("created_at"),
@@ -977,17 +1092,24 @@ async def run_model_gate_endpoint(
 async def model_gate_history(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
+    settings: SettingsDep,
 ) -> dict:
-    """Return last 20 model gate runs from audit_log."""
+    """The last 20 model gate runs from audit_log, the count of every run, and whether a failed run is enforced."""
     result = await asyncio.to_thread(
         lambda: supabase.table("audit_log")
-        .select("id, entity_id, details, timestamp")
+        .select("id, entity_id, details, timestamp", count="exact")
         .eq("action", "model_gate_result")
         .order("timestamp", desc=True)
         .limit(20)
         .execute()
     )
-    return {"items": result.data or [], "total": len(result.data or [])}
+    return {
+        "items": result.data or [],
+        "total": result.count if result.count is not None else len(result.data or []),
+        # Off by default: a failed run is reported, and only when this is on does it halt the
+        # regressed asset classes through the circuit breaker.
+        "enforced": bool(settings.MODEL_GATE_ENFORCE),
+    }
 
 
 @router.get("/push-volume-gate", summary="EEMUA 191 pilot monitoring gate (reporting only)")
@@ -1012,17 +1134,22 @@ async def push_volume_gate(
     # Showcase briefs are hidden two ways: by their asset, and by recipient, because a brief the real
     # assembler writes for a showcase shift handover carries no asset.
     briefs_q = tenant.scope(
-        supabase.table("briefs").select("recipient_user_id, delivered_at").gte("delivered_at", since),
+        supabase.table("briefs")
+        .select("recipient_user_id, delivered_at, priority, requires_countersignature")
+        .gte("delivered_at", since),
         current_user, "asset_id", nullable=True,
     )
     briefs_q = await tenant.scope_actor(briefs_q, current_user, supabase, "recipient_user_id")
     result = await asyncio.to_thread(briefs_q.execute)
     rows = [r for r in (result.data or []) if r.get("delivered_at")]
+    # Critical and permit briefs never count against the governor (`governor_exempt`, shared with the
+    # inbox). Counting them reported a breach for an hour the governor itself kept within 6.
+    governed = [r for r in rows if not governor_exempt(r)]
 
     # Peak hourly rate per operator — the ceiling is a per-hour limit, so an average over the
     # window would hide exactly the bursts EEMUA 191 is written about.
     per_user_hour: dict[tuple[str, str], int] = {}
-    for row in rows:
+    for row in governed:
         hour_bucket = str(row["delivered_at"])[:13]  # YYYY-MM-DDTHH
         key = (row.get("recipient_user_id") or "unknown", hour_bucket)
         per_user_hour[key] = per_user_hour.get(key, 0) + 1
@@ -1035,13 +1162,20 @@ async def push_volume_gate(
         if count > ceiling
     ]
 
+    shown = breaches[:20]
+    names = await display_names(supabase, [b["recipient_user_id"] for b in shown])
+    for b in shown:
+        b["recipient_name"] = names.get(b["recipient_user_id"])
+
     return {
         "window_days": days,
         "ceiling_per_operator_per_hour": ceiling,
         "peak_per_operator_per_hour": peak,
         "breach_count": len(breaches),
-        "breaches": breaches[:20],
+        "breaches": shown,
+        # `delivered_at` is stamped when a brief is assembled, before the governor pages it out.
         "briefs_delivered": len(rows),
+        "exempt_briefs": len(rows) - len(governed),
         "within_eemua_norms": len(breaches) == 0,
         "current_phase": settings.KAIROS_PHASE,
         # Named so no caller mistakes this for an enforcement point.
@@ -1069,17 +1203,23 @@ async def timestamp_drift_report(
     """
     from api.services.timestamp_alignment import TimestampAlignmentService
 
+    # Newest first, so the same events are checked on every load (an unordered read picked a
+    # different set each time once there were more than `limit * 4` correlated rows).
     result = await asyncio.to_thread(
         lambda: tenant.scope_site(
             supabase.table("operational_events").select("compound_event_id").not_.is_("compound_event_id", "null"),
             current_user,
-        ).limit(limit * 4).execute()
+        ).order("occurred_at", desc=True).limit(limit * 4).execute()
     )
-    compound_ids = list({r["compound_event_id"] for r in (result.data or []) if r.get("compound_event_id")})[:limit]
+    compound_ids = list(dict.fromkeys(r["compound_event_id"] for r in (result.data or []) if r.get("compound_event_id")))[:limit]
 
+    # A GET never writes: `report_compound_event` is the analysis alone. Conflicts are opened only at
+    # ingest (`event_bus`), when enforcement is on, so a page view cannot add review load.
     svc = TimestampAlignmentService(supabase, settings)
-    checked = list(await asyncio.gather(*(svc.check_compound_event(cid) for cid in compound_ids)))
+    checked = list(await asyncio.gather(*(svc.report_compound_event(cid) for cid in compound_ids)))
     drifting = [c for c in checked if c.get("drift_detected")]
+    for c in drifting:
+        c["action"] = "flagged_at_ingest" if settings.TIMESTAMP_DRIFT_ENFORCE else "reported_only"
 
     return {
         "compound_events_checked": len(checked),

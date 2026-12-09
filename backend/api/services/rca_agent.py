@@ -30,6 +30,8 @@ import structlog
 from api.services import tenant
 from api.services.corpus import document_rows, partition_test_artifacts
 from api.services.llm import _prompt, _untrusted
+from api.services.timeline import merge_timeline, rca_window_end
+from api.services.topology import fixture_document_ids, fixture_exclusions
 
 log = structlog.get_logger(__name__)
 
@@ -214,7 +216,7 @@ class RcaAgent:
         rows = await asyncio.to_thread(
             lambda: self.supabase.table("operational_events")
             .select("event_id, event_type, occurred_at, payload")
-            .eq("asset_id", self.asset_id).gte("occurred_at", since).lte("occurred_at", incident_date.isoformat())
+            .eq("asset_id", self.asset_id).gte("occurred_at", since).lt("occurred_at", rca_window_end(incident_date).isoformat())
             .in_("event_type", _FAILURE_EVENTS).order("occurred_at").limit(100).execute()
         )
         known = {e.get("event_id") for e in inv.timeline}
@@ -223,7 +225,8 @@ class RcaAgent:
              "description": (r.get("payload") or {}).get("description", ""), "source": "operational_events", "document_id": None}
             for r in rows.data or [] if r["event_id"] not in known
         ]
-        inv.timeline = sorted(inv.timeline + added, key=lambda e: str(e.get("occurred_at") or ""))
+        # One UTC clock: a string sort put `+05:30` rows out of order (see `merge_timeline`).
+        inv.timeline = merge_timeline(inv.timeline, added)
         return f"{len(added)} earlier event(s) over {years} year(s)"
 
     async def _tool_sister_assets(self, inv: Investigation, failure_code: str, incident_date: datetime) -> str:
@@ -266,7 +269,7 @@ class RcaAgent:
             authority[doc] = min(authority.get(doc, 5), edge.get("authority_level") or 5)
         await self._add_documents(inv, [
             {"document_id": d, "text": f"Knowledge graph facts for {self.asset_id}: " + "; ".join(lines[:12]),
-             "authority_level": authority[d], "confidence": 0.5}
+             "authority_level": authority[d], "confidence": None}
             for d, lines in by_doc.items()
         ])
         return f"{len(facts)} graph fact(s) from {len(by_doc)} document(s)"
@@ -294,7 +297,8 @@ class RcaAgent:
         )
         added = await self._add_documents(inv, [
             {"document_id": h["payload"].get("document_id", ""), "text": h["payload"].get("text") or h["payload"].get("content", ""),
-             "authority_level": h["payload"].get("authority_level", 5), "confidence": h.get("score", 0.5)}
+             "authority_level": h["payload"].get("authority_level", 5), "confidence": h.get("score", 0.5),
+             "is_quarantine": bool(h["payload"].get("is_quarantine"))}
             for h in hits
         ])
         return f"{added} new document(s) for \"{query}\""
@@ -308,13 +312,14 @@ class RcaAgent:
         return f"{len(rows)} unverified field note(s)"
 
     async def _add_documents(self, inv: Investigation, items: list[dict]) -> int:
-        """Append documents not already gathered, dropping test artifacts, and fill in their titles."""
+        """Append documents not already gathered, dropping test artifacts and fixture P&ID topology
+        (sample data, never verified knowledge: `topology.fixture_document_ids`), and fill in titles."""
         known = {e.get("document_id") for e in inv.evidence}
         fresh = [i for i in items if i.get("document_id") and i["document_id"] not in known]
         if not fresh:
             return 0
-        rows = await document_rows(self.supabase, [i["document_id"] for i in fresh])
-        artifacts = partition_test_artifacts(rows)
+        rows = await document_rows(self.supabase, [i["document_id"] for i in fresh], "document_id, file_name, document_type")
+        artifacts = partition_test_artifacts(rows) | fixture_exclusions(await fixture_document_ids(self.supabase), rows)
         names = {r["document_id"]: r.get("file_name") for r in rows}
         fresh = [{**i, "title": names.get(i["document_id"]) or i["document_id"]} for i in fresh if i["document_id"] not in artifacts]
         inv.evidence.extend(fresh)

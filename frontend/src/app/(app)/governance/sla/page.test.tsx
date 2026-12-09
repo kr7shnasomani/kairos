@@ -15,7 +15,7 @@ function makeReport(over: Partial<SlaReport> = {}): SlaReport {
   const now = Date.now();
   return {
     checked_at: new Date(now).toISOString(),
-    escalated_this_run: { conflicts: 1, quarantine_items: 0 },
+    escalated: { conflicts: 1, quarantine_items: 0 },
     overdue_conflicts: [
       { conflict_id: "c1", track: "engineering", asset_id: "P-101", sla_deadline: new Date(now - 30 * HOUR).toISOString(), escalated_at: new Date(now - 2 * HOUR).toISOString(), status: "open" },
       { conflict_id: "c2", track: "administrative", asset_id: null, sla_deadline: new Date(now - 5 * HOUR).toISOString(), escalated_at: null, status: "open" },
@@ -48,7 +48,7 @@ describe("SlaPage", () => {
     mocks.getSlaReport.mockResolvedValue({ data: makeReport(), source: "live" });
     render(<SlaPage />);
 
-    await waitFor(() => expect(screen.getByRole("heading", { name: "SLA Escalations" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "SLA Report" })).toBeInTheDocument());
     expect(screen.getByTestId("sla-workspace")).toHaveClass("max-w-[1400px]");
     expect(screen.getByTestId("sla-summary")).toHaveClass("grid-cols-2", "lg:grid-cols-4");
     expect(screen.getByTestId("sla-charts")).toHaveClass("lg:grid-cols-2");
@@ -63,8 +63,9 @@ describe("SlaPage", () => {
     expect(screen.getByRole("link", { name: "q1" })).toHaveAttribute("href", "/governance/quarantine");
 
     // Row click deep-links.
+    // A conflict row opens that conflict, not the list.
     fireEvent.click(screen.getByText("c1").closest("tr") as HTMLElement);
-    expect(mocks.push).toHaveBeenCalledWith("/governance/conflicts");
+    expect(mocks.push).toHaveBeenCalledWith("/governance/conflicts/c1");
 
     // Filter tabs narrow the table.
     fireEvent.click(screen.getByRole("button", { name: /Quarantine\s?1/ }));
@@ -87,10 +88,10 @@ describe("SlaPage", () => {
     });
     render(<SlaPage />);
 
-    await waitFor(() => expect(screen.getByText(/Showing 1–25 of 10000/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument());
     expect(screen.getAllByRole("row")).toHaveLength(26); // header + 25
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    expect(screen.getByText(/Showing 26–50 of 10000/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 26–50 of 10,000/)).toBeInTheDocument();
   });
 
   it("buckets days-overdue without NaN", () => {
@@ -101,22 +102,24 @@ describe("SlaPage", () => {
     expect(q1?.days_overdue).toBeCloseTo(8, 1);
   });
 
-  it("surfaces error + retry on charts and table when the load fails", async () => {
+  it("on a failed load shows one error with one Retry, and no counts", async () => {
     mocks.getSlaReport.mockRejectedValue(new Error("backend unreachable"));
     render(<SlaPage />);
 
-    await waitFor(() => expect(screen.getByText(/Couldn't load the SLA report — backend unreachable/)).toBeInTheDocument());
-    expect(screen.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(2);
+    await waitFor(() => expect(screen.getByTestId("sla-error")).toHaveTextContent("backend unreachable"));
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(screen.queryByTestId("sla-summary")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /All/ })).not.toBeInTheDocument();
   });
 
   it("zero overdue → verified KPIs, empty charts, on-time table state", async () => {
     mocks.getSlaReport.mockResolvedValue({
-      data: makeReport({ overdue_conflicts: [], overdue_conflicts_total: 0, overdue_quarantine_items: [], overdue_quarantine_total: 0, escalated_this_run: { conflicts: 0, quarantine_items: 0 } }),
+      data: makeReport({ overdue_conflicts: [], overdue_conflicts_total: 0, overdue_quarantine_items: [], overdue_quarantine_total: 0, escalated: { conflicts: 0, quarantine_items: 0 } }),
       source: "live",
     });
     render(<SlaPage />);
 
-    await waitFor(() => expect(screen.getByText("All SLAs on time ✓")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("No review is past its deadline.")).toBeInTheDocument());
     expect(screen.getAllByText("No overdue items.").length).toBe(3);
   });
 });

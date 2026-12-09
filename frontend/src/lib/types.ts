@@ -1,3 +1,4 @@
+import type { PendingMoc } from "./copilot";
 // API types — derived from docs/API.md. The contract for both live and fixture data.
 
 // Mirrors the roles in infra/policies/kairos.rego. `compliance` is a read-only auditor
@@ -33,6 +34,8 @@ export interface Brief {
   brief_id: string;
   /** Returned by `GET /briefs/` but previously undeclared here. */
   asset_id?: string | null;
+  /** The job the brief is about, when it came from a work order. */
+  work_order_id?: string | null;
   recipient_user_id: string;
   priority: BriefPriority;
   trigger_event_type: string;
@@ -55,6 +58,10 @@ export interface Brief {
   countersigned_at?: string | null;
   acknowledged_by_name?: string | null;
   countersigned_by_name?: string | null;
+  /** Set by GET /briefs/{id}: whether the caller may give the first signature. */
+  can_ack?: boolean;
+  /** Ids of unverified (quarantined) items the brief draws on, whether or not one is a cited source. */
+  quarantine_flags?: string[];
 }
 
 export interface GovernorState {
@@ -122,7 +129,11 @@ export interface RcaSupportingDoc {
   document_id: string;
   title: string;
   authority_level: AuthorityLevel;
-  confidence: number;
+  /** Retrieval similarity to the failure query. `null` for documents found through the knowledge
+   *  graph, which have no score (it used to be a hard-coded 0.5 labelled "Confidence"). */
+  match: number | null;
+  /** Unverified quarantine material, included only when the engineer ticked the box. */
+  is_quarantine?: boolean;
 }
 
 export interface RcaPack {
@@ -140,6 +151,8 @@ export interface RcaPack {
   synthesis_available: boolean;
   investigation?: RcaStep[];
   dropped_hypotheses?: RcaHypothesis[];
+  /** Open conflicts on this asset awaiting MoC sign-off: a hypothesis may rest on a disputed value. */
+  pending_moc?: PendingMoc[];
 }
 
 // --- Compliance (GET /compliance/gaps, /dashboard) ---
@@ -179,6 +192,8 @@ export interface ComplianceGapsResponse {
   offset: number;
   framework: string | null;
   last_scan: string;
+  /** Test assets hidden from the result (`corpus.TEST_ASSET_PREFIXES`). */
+  excluded_test_assets?: number;
 }
 
 // --- Assets (GET /assets, /assets/{id}) ---
@@ -247,6 +262,9 @@ export interface Conflict {
   sla_due_at: string | null;
   is_overdue: boolean;
   created_at: string;
+  /** Detail only: who closed it and when. */
+  resolved_at?: string | null;
+  resolved_by_name?: string | null;
 }
 
 export interface ConflictsResponse {
@@ -301,7 +319,7 @@ export interface VaultDocument {
   file_name: string;
   /** Layer 3: "ocr" = text read off an image (scans, field forms), "native" = parsed from
    *  digital structure. Derived server-side so the rule has one definition. */
-  extraction_path?: "ocr" | "native";
+  extraction_path?: "ocr" | "native" | "pdf";
   /** Image-path documents are where handwriting lives. A flag, deliberately not a confidence
    *  penalty — lowering the score would push these under the 0.7 quarantine threshold. */
   handwriting_suspect?: boolean;
@@ -359,7 +377,11 @@ export interface AssetKnowledgeResponse {
 
 // --- Compliance dashboard (GET /compliance/dashboard) ---
 export interface ComplianceDashboard {
+  /** `gap` findings only: no document of the required type at all. */
   total_gaps: { critical: number; major: number; minor: number };
+  /** Findings where evidence exists but no human has verified it. */
+  total_unverified_evidence?: { critical: number; major: number; minor: number };
+  excluded_test_assets?: number;
   by_framework: Record<string, Record<string, number>>;
   by_asset_class: Record<string, Record<string, number>>;
   last_updated?: string;
@@ -372,6 +394,7 @@ export interface OverdueConflict {
   conflict_id: string;
   track: ConflictTrack;
   asset_id: string | null;
+  parameter?: string | null;
   sla_deadline: string;
   escalated_at: string | null;
   status: string;
@@ -382,13 +405,16 @@ export interface OverdueQuarantineItem {
   asset_id: string | null;
   input_type: string;
   content?: string;
+  /** `extraction_pipeline` for rows the document pipeline filed: they read as their extraction kind. */
+  submitted_by?: string | null;
   sla_due_at: string;
   escalated_at: string | null;
 }
 
 export interface SlaReport {
   checked_at: string;
-  escalated_this_run: { conflicts: number; quarantine_items: number };
+  /** Overdue items already escalated by the 15-minute scheduled task. */
+  escalated: { conflicts: number; quarantine_items: number };
   overdue_conflicts: OverdueConflict[];
   overdue_conflicts_total: number;
   overdue_quarantine_items: OverdueQuarantineItem[];
@@ -413,6 +439,13 @@ export interface MocItem {
   parameter?: string;
   source_a?: ConflictSource;
   source_b?: ConflictSource;
+  /** Detail only: the authority of each side, from the conflict or the superseded documents. */
+  authority_a?: number | null;
+  authority_b?: number | null;
+  /** `supersession` (old document, new document), `conflict` (two sources disagree) or `change`. */
+  kind?: "supersession" | "conflict" | "change";
+  /** The document whose dependants the change reaches; the blast count is measured from it. */
+  blast_document_id?: string | null;
   blast_radius_count?: number;
   draft_content?: string | null;
   /** Drafted document changes (`POST /governance/moc/{id}/draft`), or null before the first draft. */
@@ -501,6 +534,10 @@ export interface ModelGateResult {
 
 export interface ModelGateHistory {
   history: ModelGateResult[];
+  /** Every recorded run; `history` holds the latest 20. */
+  total: number;
+  /** MODEL_GATE_ENFORCE. Off by default: a failed run is reported, not enforced. */
+  enforced: boolean;
 }
 
 export interface ModelGateRunResponse {
@@ -538,7 +575,7 @@ export interface ElicitationSession {
   work_order_id: string;
   asset_id?: string | null;
   questions: ElicitationQuestion[];
-  status: "pending" | "in_progress" | "completed";
+  status: "pending" | "questions_ready" | "in_progress" | "completed";
   created_at: string;
 }
 
@@ -585,9 +622,19 @@ export interface OperationalEvent {
   payload: Record<string, unknown>;
   brief_id?: string | null;
   correlated_event_ids?: string[];
+  /** Detail only: each correlated event's type and time, oldest first. */
+  correlated_events?: { event_id: string; event_type: string; occurred_at: string }[];
+  /** Whether the signed-in user has acknowledged it (one acknowledgement per user). */
   acknowledged: boolean;
   acknowledged_by?: string | null;
   acknowledged_at?: string | null;
+  /** Detail only: whether the API would accept this user's acknowledgement. */
+  can_ack?: boolean;
+  /** Detail only: the showcase site's name, null for a site without one. */
+  site_name?: string | null;
+  /** Detail only: names for the person ids the payload carries. */
+  people?: Record<string, string>;
+  received_at?: string | null;
 }
 
 export interface EventsResponse {
@@ -597,11 +644,21 @@ export interface EventsResponse {
   offset: number;
 }
 
+/** GET /events/summary: tab counts (each under the other active filters) and the daily chart (the viewer's days ending today). */
+export interface EventSummary {
+  total: number;
+  by_priority: Partial<Record<EventPriority, number>>;
+  by_type: Record<string, number>;
+  daily: ({ day: string } & Partial<Record<EventPriority, number>>)[];
+}
+
 // --- Plant state (GET /events/plant-state/{site_id}) ---
 export type PlantOperatingState = "normal" | "turnaround" | "shutdown" | "emergency";
 
 export interface PlantState {
   site_id: string;
+  /** The showcase sites' display names; null for a site with none. */
+  site_name?: string | null;
   state: PlantOperatingState;
   /** Null when the site is on its configured default — nobody set it. */
   set_by?: string | null;
@@ -722,7 +779,13 @@ export interface AuditPackClause {
   severity: string;
   evidence: AuditPackEvidence[];
   verified_evidence_count: number;
+  /** Assets the clause applies to, those with any evidence of the required type, and those with verified evidence. */
+  applicable_assets?: number;
+  assets_with_evidence?: number;
+  assets_verified?: number;
   clearance_blocked: boolean;
+  /** Why the clause still needs human review; null when every applicable asset has verified evidence. */
+  blocked_reason?: string | null;
 }
 
 export interface AuditPack {
@@ -733,6 +796,7 @@ export interface AuditPack {
   human_review_required: string[];
   note?: string;
   status?: string;
+  excluded_test_assets?: number;
 }
 
 // --- OT instrumentation coverage (GET /assets/{asset_id}/ot-coverage) ---
@@ -763,23 +827,42 @@ export interface GraphNodeData {
   properties: Record<string, unknown>;
 }
 
-export interface GraphEdgeData {
+interface GraphEdgeBase {
   id: string;
   source: string;
   target: string;
   label: string;
-  authority_level: number;
-  verification_status: "verified" | "unverified" | "disputed" | "superseded";
-  valid_from: string;
-  valid_to: string; // "9999-…" sentinel = currently open
-  document_id: string;
-  confidence: number;
-  /** A position in the plant (the unit above, an event on the asset), not a knowledge fact: no authority or validity window. */
-  structural?: boolean;
 }
 
+/** A knowledge fact: an authority level, a verification state and a validity window. */
+export interface GraphFactEdge extends GraphEdgeBase {
+  structural: false;
+  authority_level: number;
+  verification_status: "verified" | "unverified" | "disputed" | "superseded";
+  valid_from: string | null;
+  valid_to: string; // "9999-…" sentinel = currently open
+  document_id: string | null;
+  confidence: number | null;
+}
+
+/** A position in the plant (the unit above, an event on the asset), not a knowledge fact: the server
+ *  sends no authority, verification or validity for it rather than inventing them. */
+export interface GraphStructuralEdge extends GraphEdgeBase {
+  structural: true;
+  authority_level: null;
+  verification_status: null;
+  valid_from: null;
+  valid_to: null;
+  document_id: null;
+  confidence: null;
+}
+
+export type GraphEdgeData = GraphFactEdge | GraphStructuralEdge;
+
 export interface KnowledgeGraphData {
+  /** The canonical asset; differs from `requested_id` when a tag alias was typed. */
   asset_id: string;
+  requested_id: string;
   as_of: string;
   nodes: GraphNodeData[];
   edges: GraphEdgeData[];
@@ -788,8 +871,6 @@ export interface KnowledgeGraphData {
   excluded_test_documents: number;
 }
 
-/** One row of the knowledge-coverage matrix (`GET /assets/coverage`). Counts are DISTINCT by
- *  `edge_id` server-side, so a re-ingested asset does not look better covered than it is. */
 /** One site's share of a cross-site pattern (GET /assets/cross-site-patterns). Counts only. */
 export interface CrossSitePatternSite {
   site_id: string;
@@ -811,11 +892,16 @@ export interface CrossSitePattern {
 export interface CrossSitePatterns {
   patterns: CrossSitePattern[];
   sites: string[];
+  /** Display names for sites that have one; others are shown by id. */
+  site_names?: Record<string, string>;
   window_days: number;
   min_events: number;
   truncated: boolean;
 }
 
+/** One row of the knowledge-coverage matrix (`GET /assets/coverage`). Counted on the asset's current
+ *  edges, once per `edge_id` and without test documents, the same edges the asset page reads: `facts`
+ *  are claims, `documents` distinct linked documents. */
 export interface AssetCoverage {
   asset_id: string;
   name: string;

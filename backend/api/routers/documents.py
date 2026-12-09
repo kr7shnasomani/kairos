@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import shortuuid
 import structlog
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 
 from api.config import settings
@@ -39,8 +39,9 @@ from api.services.identity import display_name
 from api.services.metrics import ingestion_duration
 from api.services.ner import NERService
 from api.services.pii import PIIService
-from api.services.topology import TopologyVerificationService
+from api.services.topology import TopologyVerificationService, as_fixture, is_fixture
 from api.services.vector_store import VectorStoreService
+from api.supabase_http import is_range_past_end
 from workflows.document_pipeline import DocumentIngestionWorkflow
 
 log = structlog.get_logger(__name__)
@@ -396,8 +397,9 @@ async def list_documents(
     asset_id: str | None = None,
     document_type: str | None = None,
     doc_status: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    # Bounded: limit=-1 and offsets past the end answered 500, and limit had no ceiling at all.
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
 ) -> dict:
     """Lists documents in the vault with optional filtering by asset, type, or status.
 
@@ -442,6 +444,11 @@ async def list_documents(
         query = query.in_("document_id", linked_ids)
         base_filters_query = base_filters_query.in_("document_id", linked_ids)
 
+    # shortcut: one extra read of (document_id, file_name) for every matching document, so the
+    # test-artifact rule (`corpus.is_test_artifact`, a case-insensitive prefix match with literal
+    # underscores) runs exactly as written; a PostgREST `ilike` would read `_` as a wildcard and
+    # could hide real evidence. Fine at ~500 documents; move the rule into a generated column or
+    # an indexed boolean once the vault reaches tens of thousands.
     candidates = await asyncio.to_thread(lambda: base_filters_query.execute())
     excluded_ids = [r["document_id"] for r in (candidates.data or []) if is_test_artifact(r.get("file_name"))]
     excluded_test_documents = len(excluded_ids)
@@ -453,11 +460,19 @@ async def list_documents(
     for start in range(0, len(excluded_ids), _CHUNK):
         query = query.not_.in_("document_id", excluded_ids[start : start + _CHUNK])
 
-    result = await asyncio.to_thread(
-        lambda: query.order("ingested_at", desc=True).range(offset, offset + limit - 1).execute()
-    )
-    items = result.data or []
-    total = result.count or 0
+    try:
+        result = await asyncio.to_thread(
+            lambda: query.order("ingested_at", desc=True).range(offset, offset + limit - 1).execute()
+        )
+        items = result.data or []
+        total = result.count or 0
+    except Exception as exc:
+        if offset == 0 or not is_range_past_end(exc):
+            raise
+        # A range past the last row is PostgREST's 416, not an error: an empty page with the real
+        # total, so ?page=9999 shows an empty table and a pager instead of crashing the screen.
+        head = await asyncio.to_thread(lambda: query.range(0, 0).execute())
+        items, total = [], head.count or 0
 
     # Attach asset_links per document (one batch query, no N+1) so consumers such as
     # the projects portfolio can classify documents by the equipment class of their
@@ -589,7 +604,7 @@ async def get_extraction_results(
         graph_edges_created=job.get("graph_edges") or 0,
         vector_chunks_indexed=0,
         review_items=review_items,
-        extraction_path="ocr" if mime.startswith("image/") else "native",
+        extraction_path="ocr" if mime.startswith("image/") else "pdf" if mime == "application/pdf" else "native",
         # Only images can carry handwriting. A digital PDF has a text layer; a scanned one is an
         # image and is caught by the branch above.
         handwriting_suspect=mime.startswith("image/") and went_through_ocr,
@@ -811,11 +826,17 @@ async def reject_held_document(
     return {"status": "rejected", "document_id": document_id}
 
 
+# Types a browser renders without running anything: opening these in a tab is safe, so "Open"
+# can show them instead of downloading. Everything else (HTML, SVG, unknown) is always a download.
+_INLINE_SAFE_MIME = frozenset({"application/pdf", "image/png", "image/jpeg", "image/tiff", "image/webp"})
+
+
 @router.get("/{document_id}/artifact-url", summary="Get a short-lived signed URL to open the vault artifact")
 async def get_artifact_url(
     document_id: str,
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
+    inline: bool = Query(False, description="Open in the browser when the type is safe to render"),
 ) -> dict:
     """
     Private vault buckets can't be opened by a plain browser navigation — the stored
@@ -826,7 +847,7 @@ async def get_artifact_url(
     """
     doc_result = await asyncio.to_thread(
         lambda: supabase.table("documents")
-        .select("vault_url, file_name")
+        .select("vault_url, file_name, mime_type")
         .eq("document_id", document_id)
         .limit(1)
         .execute()
@@ -854,7 +875,9 @@ async def get_artifact_url(
         signed_url = f"{settings.SUPABASE_URL}{signed_url}"
     # `download=` makes the storage server answer with `Content-Disposition: attachment`, so an
     # artifact is never rendered in the storage origin whatever content type it was uploaded with.
-    if "download=" not in signed_url:
+    # An "Open" of a PDF or image renders inline; it used to force a download as well.
+    render_inline = inline and doc_result.data[0].get("mime_type") in _INLINE_SAFE_MIME
+    if "download=" not in signed_url and not render_inline:
         signed_url += ("&" if "?" in signed_url else "?") + "download=" + quote(
             safe_filename(doc_result.data[0].get("file_name")), safe=""
         )
@@ -890,6 +913,8 @@ async def get_document_topology(
     svc = TopologyVerificationService(supabase)
     statuses = await svc.element_statuses(document_id)
     summary = svc.summarize(statuses)
+    if is_fixture(ctx):
+        summary, statuses = as_fixture(summary, statuses)
     return {
         "document_id": document_id,
         "manifest_item_id": str(result.data[0]["item_id"]),
@@ -922,6 +947,18 @@ async def verify_document_topology(
     loops) must be fully confirmed before `canonical_ready` turns true.
     """
     await tenant.guard_row(supabase, current_user, "documents", document_id)
+    manifest = await asyncio.to_thread(
+        lambda: supabase.table("quarantine_items")
+        .select("session_context")
+        .eq("content", f"PID_TOPOLOGY_MANIFEST:{document_id}")
+        .limit(1)
+        .execute()
+    )
+    if manifest.data and is_fixture(manifest.data[0].get("session_context")):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This topology is a stand-in fixture, not extracted from the drawing, so it cannot be verified.",
+        )
     svc = TopologyVerificationService(supabase, GraphService(driver))
     result = await svc.verify_elements(
         document_id=document_id,
@@ -1001,7 +1038,7 @@ async def get_document(
     )
 
 
-@router.get("/{document_id}/redacted", summary="Export a document's text with PII redacted (DPDP)")
+@router.post("/{document_id}/redacted", summary="Export a document's text with PII redacted (DPDP)")
 async def get_redacted_document(
     document_id: str,
     current_user: CurrentUserDep,
@@ -1010,6 +1047,9 @@ async def get_redacted_document(
     driver: Neo4jDep,
 ) -> dict:
     """
+    A POST, not a GET: every export writes an audit row and can fall back to a NER model call,
+    so a prefetch, crawler or read-only sweep must never trigger one.
+
     Returns the document's extracted text with personal identifiers masked — the
     DPDP Act 2023 export boundary for cross-site knowledge sharing.
 
@@ -1019,6 +1059,7 @@ async def get_redacted_document(
     that never reached the graph. Structured identifiers (email, phone, Aadhaar, PAN,
     employee/shift IDs) are matched by pattern. The vault copy is never modified.
     """
+    await tenant.guard_row(supabase, current_user, "documents", document_id)  # demo: showcase documents only
     # The document may be real or showcase; the id is unique across both, so look in both.
     result = await es.search(
         index=f"{settings.ELASTICSEARCH_INDEX_DOCUMENTS},{tenant.demo_store(settings.ELASTICSEARCH_INDEX_DOCUMENTS)}",

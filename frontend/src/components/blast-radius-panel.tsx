@@ -1,9 +1,10 @@
 "use client";
 
+import { label } from "@/lib/labels";
+
 import { memo, useEffect, useState } from "react";
 import {
   ReactFlow,
-  Background,
   Handle,
   Position,
   useNodesState,
@@ -18,10 +19,12 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { getBlastRadius } from "@/lib/api";
+import { routeAllowed, useRole } from "@/components/use-role";
 import type { BlastRadiusReport } from "@/lib/types";
-import { StatusBadge, EmptyState } from "@/components/ui";
+import { Button, StatusBadge, EmptyState } from "@/components/ui";
 import Link from "next/link";
-import { useCanvasTokens, arrowMarker, type CanvasTokens } from "@/lib/graph-theme";
+import { CanvasGrid, useCanvasTokens, arrowMarker, type CanvasTokens } from "@/lib/graph-theme";
+import { SpinnerPanel } from "@/components/skeleton";
 
 // ── Mini diagram ─────────────────────────────────────────────────────────────
 // Colors are resolved Paper design tokens (lib/graph-theme.tsx), not hardcoded hex.
@@ -47,7 +50,7 @@ const BlastNode = memo(function BlastNode({ data }: NodeProps) {
       <Handle type="target" position={Position.Left}  isConnectable={false} style={h} />
       <p className="text-[9px] font-bold uppercase tracking-[0.1em]" style={{ color }}>{d.itemType}</p>
       <p className="mt-0.5 truncate text-micro font-semibold leading-snug text-ink">{d.label}</p>
-      {d.flagged && <p className="mt-0.5 text-label font-bold text-danger">FLAGGED</p>}
+      {d.flagged && <p className="mt-0.5 text-label font-bold text-caution">Unverified</p>}
       <Handle type="source" position={Position.Right} isConnectable={false} style={h} />
     </div>
   );
@@ -100,20 +103,25 @@ function buildBlastDiagram(report: BlastRadiusReport, tokens: CanvasTokens): { n
   const rfNodes: Node[] = [
     center,
     ...shown.map((item, i) => {
-      const angle = (i / (shown.length || 1)) * 2 * Math.PI - Math.PI / 2;
-      const r = 200;
+      // A fan-out: the document on the left, what relies on it in up to two columns on the right.
+      // A ring overlapped its nodes past about eight items, and a wide ring made fitView shrink
+      // every label to about 5 px.
+      const rows = shown.length > 6 ? Math.ceil(shown.length / 2) : shown.length;
+      const col = Math.floor(i / rows);
+      const row = i % rows;
       return {
         id: item.item_id,
         type: "blast",
-        position: { x: Math.cos(angle) * r, y: Math.sin(angle) * r },
-        data: { label: item.description.slice(0, 28), itemType: item.item_type, isCenter: false, flagged: item.flagged_for_review },
+        // The second column sits half a row lower, so its edges run between the first column's boxes.
+        position: { x: 260 + col * 210, y: (row - (rows - 1) / 2) * 84 + col * 42 },
+        data: { label: item.description.slice(0, 28), itemType: typeLabel(item.item_type), isCenter: false, flagged: item.flagged_for_review },
         draggable: false,
       };
     }),
   ];
 
   const rfEdges: Edge[] = shown.map((item) => {
-    const color = item.flagged_for_review ? tokens["--danger"] : tokens["--line"];
+    const color = item.flagged_for_review ? tokens["--caution"] : tokens["--line"];
     return {
       id: `e-${item.item_id}`,
       type: "floating",
@@ -127,15 +135,26 @@ function buildBlastDiagram(report: BlastRadiusReport, tokens: CanvasTokens): { n
   return { nodes: rfNodes, edges: rfEdges };
 }
 
+/** MENTIONS_PERSON reads as "Mentions person", not a raw relationship constant. */
+function typeLabel(t: string): string {
+  return label(t.toLowerCase());
+}
+
 // ── Panel ─────────────────────────────────────────────────────────────────────
 
 export function BlastRadiusPanel(props: { documentId: string }) {
+  // The report is a governance read (`read_governance`); the compliance auditor can open documents
+  // but not governance, so for it the panel was a permanent "could not load". Not offered instead.
+  const role = useRole();
+  if (role === null || !routeAllowed("/governance", role)) return null;
   return <BlastRadiusPanelInner {...props} />;
 }
 
 function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
   const tokens = useCanvasTokens();
-  const [report, setReport] = useState<BlastRadiusReport | null>(null);
+  // undefined while loading, null when the request failed: the panel used to vanish in both cases.
+  const [report, setReport] = useState<BlastRadiusReport | null | undefined>(undefined);
+  const [attempt, setAttempt] = useState(0);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
@@ -149,7 +168,7 @@ function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
       .then(({ data }) => { if (alive) setReport(data); })
       .catch(() => { if (alive) setReport(null); });
     return () => { alive = false; };
-  }, [documentId]);
+  }, [documentId, attempt]);
 
   // Edge/node colors are baked-in token strings, so rebuild whenever the report
   // or the resolved theme tokens change.
@@ -161,24 +180,45 @@ function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
     }
   }, [report, tokens, setNodes, setEdges]);
 
-  if (!report) return null;
+  const heading = (
+    <h2 className="flex w-full items-center text-xs font-bold uppercase tracking-[0.1em] text-muted">
+      Blast Radius
+      {report && report.affected_count > 0 && (
+        <span className="tabular ml-2 inline-flex items-center border border-line bg-surface-2 px-1.5 py-0.5 text-micro font-semibold text-ink">
+          {report.affected_count}
+        </span>
+      )}
+    </h2>
+  );
+  if (report === undefined) {
+    return (
+      <section className="mt-6">
+        {heading}
+        {/* Shaped like the loaded canvas, so the page does not jump when it arrives. */}
+        <SpinnerPanel className="mt-3 h-[440px]" label="Loading blast radius" />
+      </section>
+    );
+  }
+  if (report === null) {
+    return (
+      <section className="mt-6">
+        {heading}
+        <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-4 py-3 text-caption">
+          <span className="text-muted">Couldn&apos;t load what relies on this document.</span>
+          <Button onClick={() => { setReport(undefined); setAttempt((n) => n + 1); }}>Retry</Button>
+        </div>
+      </section>
+    );
+  }
 
   return (
-    <section className="mt-8">
-      <div className="flex w-full items-center text-xs font-bold uppercase tracking-[0.1em] text-muted">
-        <span>
-          Blast Radius
-          {report.affected_count > 0 && (
-            <span className="ml-2 inline-flex items-center bg-danger px-1.5 py-0.5 text-micro font-semibold text-on-danger">
-              {report.affected_count}
-            </span>
-          )}
-        </span>
-      </div>
+    <section className="mt-6">
+      {heading}
 
       <p className="mt-1.5 text-caption text-pretty text-muted">
         Everything that relies on this source document. If the document is superseded or disputed,
-        each item here is flagged for review, so outdated knowledge cannot spread unnoticed.
+        each item here is sent for review, so outdated knowledge cannot spread unnoticed. Items whose
+        link no person has verified yet are marked Unverified.
       </p>
 
       <div className="mt-3 space-y-4">
@@ -190,8 +230,9 @@ function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
           ) : (
             <>
               {/* Mini React Flow diagram */}
-              <div className="overflow-hidden rounded-xl border border-line" style={{ height: 300 }}>
+              <div className="overflow-hidden rounded-xl border border-line" style={{ height: 440 }}>
                 <ReactFlow
+                  key={nodes.length}
                   nodes={nodes}
                   edges={edges}
                   nodeTypes={blastNodeTypes}
@@ -199,7 +240,7 @@ function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
                   onNodesChange={onNodesChange}
                   onEdgesChange={onEdgesChange}
                   fitView
-                  fitViewOptions={{ padding: 0.3 }}
+                  fitViewOptions={{ padding: 0.2, minZoom: 0.75, maxZoom: 1 }}
                   nodesDraggable={false}
                   nodesConnectable={false}
                   elementsSelectable={false}
@@ -208,7 +249,7 @@ function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
                   panOnScroll={false}
                   panOnDrag={false}
                 >
-                  <Background gap={20} size={1} color={tokens["--line"]} />
+                  <CanvasGrid gap={20} />
                 </ReactFlow>
               </div>
 
@@ -218,16 +259,16 @@ function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
                   <div key={item.item_id} className="flex items-start gap-3 bg-surface px-4 py-3">
                     <div className="min-w-0 flex-1">
                       <p className="text-caption text-ink leading-snug">{item.description}</p>
-                      <p className="mt-0.5 text-label text-muted capitalize">{item.item_type}</p>
+                      <p className="mt-0.5 text-label text-muted">{typeLabel(item.item_type)}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       {item.asset_id && (
-                        <Link href={`/assets/${item.asset_id}`} className="text-label text-accent hover:underline">
+                        <Link href={`/assets/${encodeURIComponent(item.asset_id)}`} className="text-label text-link hover:underline">
                           {item.asset_id}
                         </Link>
                       )}
                       {item.flagged_for_review && (
-                        <StatusBadge tone="danger">Flagged</StatusBadge>
+                        <StatusBadge tone="caution">Unverified</StatusBadge>
                       )}
                     </div>
                   </div>

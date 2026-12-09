@@ -10,6 +10,7 @@ site boundary without the PII redaction pass free text would need (ARCHITECTURE.
 from collections import defaultdict
 from typing import Any
 
+from api.services.tenant import is_demo_site
 from api.utils.failure_families import failure_family
 
 WINDOW_DAYS = 180
@@ -25,8 +26,20 @@ def find_patterns(work_orders: list[dict], assets: list[dict]) -> list[dict[str,
     `asset_id`, `equipment_class` and `site_id`. A work order whose asset is unknown, or whose code is
     blank, belongs to no pattern. A pattern is reported only when the class exists on two or more
     sites and at least one of them has reached `MIN_EVENTS`.
+
+    The showcase plant and the real fleet are compared apart: a showcase site is no sister of a real
+    one, so a pattern never pairs them.
     """
-    by_id = {a["asset_id"]: a for a in assets if a.get("equipment_class") and a.get("site_id")}
+    patterns = [
+        *_patterns_within(work_orders, [a for a in assets if is_demo_site(a.get("site_id"))]),
+        *_patterns_within(work_orders, [a for a in assets if not is_demo_site(a.get("site_id"))]),
+    ]
+    patterns.sort(key=lambda p: (p["kind"] != "shared", -p["total_events"], p["equipment_class"], p["failure_family"]))
+    return patterns
+
+
+def _patterns_within(work_orders: list[dict], assets: list[dict]) -> list[dict[str, Any]]:
+    by_id ={a["asset_id"]: a for a in assets if a.get("equipment_class") and a.get("site_id")}
     fleet: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))  # class -> site -> assets
     for a in by_id.values():
         fleet[a["equipment_class"]][a["site_id"]] += 1
@@ -69,5 +82,4 @@ def find_patterns(work_orders: list[dict], assets: list[dict]) -> list[dict[str,
             "total_events": sum(r["events"] for r in rows),
             "sites": rows,
         })
-    patterns.sort(key=lambda p: (p["kind"] != "shared", -p["total_events"], p["equipment_class"], p["failure_family"]))
     return patterns

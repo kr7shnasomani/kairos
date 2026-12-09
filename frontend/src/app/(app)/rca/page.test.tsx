@@ -1,12 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rcaFor } from "@/lib/rca";
 import type { RcaPack } from "@/lib/types";
 import RcaPage from "./page";
 
-const mocks = vi.hoisted(() => ({ getRcaPack: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getRcaPack: vi.fn(), params: new URLSearchParams() }));
 
-vi.mock("@/lib/api", () => ({ getRcaPack: mocks.getRcaPack }));
+vi.mock("@/lib/api", async (orig) => ({ errorStatus: (await orig<typeof import("@/lib/api")>()).errorStatus, getRcaPack: mocks.getRcaPack }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => mocks.params }));
+vi.mock("@/components/view-file-link", () => ({
+  ViewFileLink: ({ documentId, accessibleName }: { documentId: string; accessibleName?: string }) => <button aria-label={accessibleName}>{`open ${documentId}`}</button>,
+}));
 
 // jsdom has no ResizeObserver; recharts' ResponsiveContainer needs one.
 vi.stubGlobal("ResizeObserver", class {
@@ -56,15 +60,16 @@ describe("RcaPage", () => {
       ...base,
       confidence: undefined,
       hypotheses: [{ hypothesis: "Seal wear", evidence_weight: undefined, sources: [] }],
-      supporting_documents: [{ ...base.supporting_documents[0], confidence: undefined }],
+      supporting_documents: [{ ...base.supporting_documents[0], match: undefined }],
     } as unknown as RcaPack;
     mocks.getRcaPack.mockResolvedValue(pack);
 
     render(<RcaPage />);
     await assemble();
 
-    expect(await screen.findByText("Confidence —")).toBeInTheDocument();
-    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
+    expect(await screen.findByText("not reported")).toBeInTheDocument();
+    expect(screen.getByText("Confidence")).toBeInTheDocument();
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
   });
 
@@ -103,25 +108,44 @@ describe("RcaPage", () => {
     expect(screen.queryByRole("heading", { name: "Investigation" })).not.toBeInTheDocument();
   });
 
-  it("replaces everything below the header with a RefusalCard on refusal", async () => {
+  it("withholds hypotheses on refusal but keeps the facts: timeline and documents", async () => {
     mocks.getRcaPack.mockResolvedValue(rcaFor("P-101", "PSV-RELIEF"));
 
     render(<RcaPage />);
     await assemble();
 
-    expect(await screen.findByText(/does not synthesize hypotheses/i)).toBeInTheDocument();
+    expect(await screen.findByText(/no hypotheses are shown/i)).toBeInTheDocument();
     expect(screen.queryByTestId("rca-result-grid")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Ranked hypotheses" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Timeline" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Supporting documents" })).toBeInTheDocument();
+    // The model's own availability and confidence are not shown beside a refusal.
+    expect(screen.getByText("Hypotheses withheld")).toBeInTheDocument();
+    expect(screen.queryByText("Synthesis available")).not.toBeInTheDocument();
   });
 
-  it("shows the synthesis-unavailable notice and empty-hypotheses state", async () => {
+  // Timeline only: the facts take the full width instead of sitting beside an empty box that
+  // repeated the banner a third time.
+  it("shows the timeline-only notice once, with no empty hypotheses card", async () => {
     const pack = { ...rcaFor("P-101", "SEAL-FAIL"), synthesis_available: false, hypotheses: [] };
     mocks.getRcaPack.mockResolvedValue(pack);
 
     render(<RcaPage />);
     await assemble();
 
-    expect(await screen.findByText("Synthesis unavailable")).toBeInTheDocument();
-    expect(screen.getByText("No hypotheses generated")).toBeInTheDocument();
+    expect(await screen.findByText(/The model did not return an analysis/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Ranked hypotheses" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("rca-result-grid")).not.toHaveClass("lg:grid-cols-[3fr_2fr]");
+  });
+
+  it("puts the hypotheses first on a phone and says plainly when there are none", async () => {
+    mocks.getRcaPack.mockResolvedValue({ ...rcaFor("P-101", "SEAL-FAIL"), hypotheses: [] });
+    render(<RcaPage />);
+    await assemble();
+
+    const panel = (await screen.findByRole("heading", { name: "Ranked hypotheses" })).closest("div.order-first");
+    expect(panel).toHaveClass("lg:order-none");
+    expect(screen.getByText("No hypotheses were generated from this evidence.")).toBeInTheDocument();
   });
 
   it("shows an error card with retry when assembly fails", async () => {
@@ -134,21 +158,99 @@ describe("RcaPage", () => {
     expect(await screen.findByTestId("rca-result-grid")).toBeInTheDocument();
   });
 
-  it("ignores an older pack that resolves after a newer request", async () => {
-    let resolveOld: (p: RcaPack) => void = () => {};
-    mocks.getRcaPack
-      .mockImplementationOnce(() => new Promise<RcaPack>((r) => { resolveOld = r; }))
-      .mockResolvedValueOnce(rcaFor("HE-301", "TUBE-FOUL"));
+  // Each run is a paid multi-call investigation: repeated clicks used to fire repeated runs.
+  it("runs one pack at a time: submit and examples are disabled while it assembles", async () => {
+    let resolve: (p: RcaPack) => void = () => {};
+    mocks.getRcaPack.mockImplementationOnce(() => new Promise<RcaPack>((r) => { resolve = r; }));
 
     render(<RcaPage />);
     fireEvent.click(screen.getByRole("button", { name: /mechanical seal failure/ }));
+    expect(screen.getByRole("button", { name: "Assemble RCA pack" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /tube fouling/ })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: /tube fouling/ }));
-    expect(await screen.findByTestId("rca-result-grid")).toBeInTheDocument();
-    expect(screen.getByText("HE-301")).toBeInTheDocument();
+    fireEvent.submit(screen.getByTestId("rca-builder"));
+    expect(mocks.getRcaPack).toHaveBeenCalledTimes(1);
 
-    await act(async () => resolveOld(rcaFor("EQ-101", "SEAL-FAIL")));
+    await act(async () => resolve(rcaFor("EQ-101", "SEAL-FAIL")));
+    expect(screen.getByRole("button", { name: "Assemble RCA pack" })).toBeEnabled();
+  });
 
-    expect(screen.getByText("HE-301")).toBeInTheDocument();
-    expect(screen.queryByText("SEAL-FAIL")).not.toBeInTheDocument();
+  it("says what failed, and offers Retry only when retrying can help", async () => {
+    mocks.getRcaPack.mockRejectedValueOnce(new Error("Asset not found (HTTP 404)"));
+    render(<RcaPage />);
+    await assemble();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Asset not found (HTTP 404)");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    cleanup();
+
+    mocks.getRcaPack.mockRejectedValueOnce(Object.assign(new Error("signal timed out"), { name: "TimeoutError" }));
+    render(<RcaPage />);
+    await assemble();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/No pack within 90 seconds/);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("prefills the form from a deep link", () => {
+    mocks.params = new URLSearchParams("asset_id=HE-301&failure_code=TUBE-FOUL");
+    render(<RcaPage />);
+    expect(screen.getByRole("textbox", { name: "Asset" })).toHaveValue("HE-301");
+    expect(screen.getByRole("textbox", { name: "Failure code" })).toHaveValue("TUBE-FOUL");
+    mocks.params = new URLSearchParams();
+  });
+
+  it("does not run with an empty asset or failure code", () => {
+    render(<RcaPage />);
+    expect(screen.getByRole("textbox", { name: "Asset" })).toBeRequired();
+    expect(screen.getByRole("textbox", { name: "Failure code" })).toBeRequired();
+  });
+
+  it("badges each cited source's authority, ranks documents by authority, and opens them by signed URL", async () => {
+    const base = rcaFor("P-101", "SEAL-FAIL");
+    mocks.getRcaPack.mockResolvedValue({
+      ...base,
+      supporting_documents: [
+        { document_id: "DOC-L5", title: "Field note", authority_level: 5, match: 0.9, is_quarantine: true },
+        { document_id: "DOC-L1", title: "OISD-117", authority_level: 1, match: null },
+      ],
+      hypotheses: [{ hypothesis: "Relief set low", evidence_weight: 0.8, sources: ["DOC-L1"] }],
+    } satisfies RcaPack);
+    render(<RcaPage />);
+    await assemble();
+
+    const panel = (await screen.findByRole("heading", { name: "Ranked hypotheses" })).closest("div.overflow-hidden") as HTMLElement;
+    // The cited source carries its AuthorityBadge inside the hypotheses panel itself.
+    expect(within(panel).getByText("DOC-L1")).toBeInTheDocument();
+    expect(within(panel).getByText(/^L1 /)).toBeInTheDocument();
+    const opens = screen.getAllByRole("button", { name: /^Open / });
+    expect(opens.map((b) => b.getAttribute("aria-label"))).toEqual(["Open OISD-117", "Open Field note"]);
+    expect(screen.getByText("Unverified")).toBeInTheDocument();
+    expect(screen.getByText("1 hypothesis", { exact: false })).toBeInTheDocument();
+  });
+
+  it("does not crash on an event with no type or time, and shows times in UTC", async () => {
+    const base = rcaFor("P-101", "SEAL-FAIL");
+    mocks.getRcaPack.mockResolvedValue({
+      ...base,
+      timeline: [
+        { event_type: null as unknown as string, occurred_at: "", description: "untyped", source: "neo4j" },
+        { event_type: "alarm", occurred_at: "2021-06-18T06:12:00Z", description: "old", source: "neo4j" },
+      ],
+    } satisfies RcaPack);
+    render(<RcaPage />);
+    await assemble();
+
+    expect(await screen.findByText("Time unknown")).toBeInTheDocument();
+    expect(screen.getByText("Event")).toBeInTheDocument();
+    expect(screen.getByText("18 Jun 2021, 06:12 UTC")).toBeInTheDocument();
+  });
+
+  it("discloses a pending MoC on the asset", async () => {
+    mocks.getRcaPack.mockResolvedValue({
+      ...rcaFor("P-101", "SEAL-FAIL"),
+      pending_moc: [{ conflict_id: "C-1", asset_id: "P-101", parameter: "relief_setpoint", severity: "major", moc_id: "MOC-7", moc_status: "pending_approval" }],
+    } satisfies RcaPack);
+    render(<RcaPage />);
+    await assemble();
+    expect(await screen.findByTestId("pending-moc-banner")).toHaveTextContent("MOC-7");
   });
 });

@@ -12,7 +12,7 @@ function Slab({ children, className = "" }: { children: React.ReactNode; classNa
 export function BriefsMock() {
   return (
     <div>
-      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">Governor · this hour</p>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">Governor, this hour</p>
       <div className="mt-3 flex gap-1.5">
         {[true, true, true, true, false, false].map((used, i) => (
           <span key={i} className={`h-8 flex-1 ${used ? "bg-white" : "border border-white/45 bg-white/10"}`} />
@@ -27,7 +27,7 @@ export function BriefsMock() {
         <Slab>
           <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-(--lp-accent-text)">Dispatched 07:41</p>
           <p className="mt-1 font-semibold">P-1101A isolation changed</p>
-          <p className="mt-1 text-[11px] text-(--lp-muted)">Rank 1 · to the duty operator</p>
+          <p className="mt-1 text-[11px] text-(--lp-muted)">Rank 1, to the duty operator</p>
         </Slab>
         <Slab className="border-l-4 border-(--lp-accent)">
           <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-(--lp-accent-text)">Permit to work</p>
@@ -55,9 +55,9 @@ export function CopilotMock() {
       <div className="mt-3 max-w-[92%] border-l-2 border-(--lp-accent) bg-white p-3">
         <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-(--lp-accent-text)">Checked answer</p>
         <div className="mt-2 space-y-1.5" aria-hidden="true">
-          <span className="block h-1.5 bg-(--lp-band)" />
-          <span className="block h-1.5 w-5/6 bg-(--lp-band)" />
-          <span className="block h-1.5 w-2/3 bg-(--lp-band)" />
+          <span className="block h-1.5 bg-(--lp-line)" />
+          <span className="block h-1.5 w-5/6 bg-(--lp-line)" />
+          <span className="block h-1.5 w-2/3 bg-(--lp-line)" />
         </div>
         <div className="mt-3 flex flex-wrap gap-1.5 text-[10px]">
           <span className="bg-(--lp-accent-strong) px-2 py-1 font-medium text-white">3 sources</span>
@@ -65,7 +65,7 @@ export function CopilotMock() {
         </div>
         <div className="mt-3">
           <div className="flex justify-between text-[10px] text-(--lp-muted)"><span>Confidence</span><span className="font-semibold text-(--lp-ink)">0.91</span></div>
-          <div className="mt-1 h-1.5 bg-(--lp-band)"><span className="block h-full w-[91%] bg-(--lp-accent)" /></div>
+          <div className="mt-1 h-1.5 bg-(--lp-line)"><span className="block h-full w-[91%] bg-(--lp-accent)" /></div>
         </div>
       </div>
 
@@ -103,9 +103,9 @@ export function AssetsMock() {
       <div className="mt-6 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
         <Slab className="text-center font-semibold">V-247</Slab>
         <div className="text-center">
-          <p className="text-[9px] uppercase tracking-[0.06em] text-white/80">isolated by</p>
+          <p className="text-[9px] uppercase tracking-[0.06em] text-white/80">Isolated by</p>
           <div aria-hidden="true" className="my-1 h-px bg-(--lp-accent)" />
-          <p className="text-[9px] text-white/70">verified</p>
+          <p className="text-[9px] text-white/70">Verified</p>
         </div>
         <Slab className="text-center font-semibold">XV-203</Slab>
       </div>
@@ -113,7 +113,7 @@ export function AssetsMock() {
       <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2 opacity-55">
         <Slab className="text-center line-through">FSL-2240A</Slab>
         <div className="text-center">
-          <p className="text-[9px] uppercase tracking-[0.06em] text-white/80">superseded</p>
+          <p className="text-[9px] uppercase tracking-[0.06em] text-white/80">Superseded</p>
           <div aria-hidden="true" className="my-1 h-px border-t border-dashed border-white/70" />
           <p className="text-[9px] text-white/70">valid_to closed</p>
         </div>
@@ -136,7 +136,7 @@ export function GovernanceMock() {
   ] as const;
   return (
     <div>
-      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">Extraction · confidence gate at 0.70</p>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">Extraction, confidence gate at 0.70</p>
       <div className="mt-3 space-y-1.5">
         {rows.map(([name, score, promoted]) => (
           <div key={name} className="grid grid-cols-[1fr_auto_auto] items-center gap-2 bg-white px-3 py-2">
@@ -172,7 +172,7 @@ export function FieldMock() {
   const queue = [
     ["Seal weep on P-1101A", "Sent"],
     ["Gasket weep, WO-4471", "Queued"],
-    ["Photo · gauge reading", "Queued"],
+    ["Photo, gauge reading", "Queued"],
   ] as const;
   return (
     <div className="grid gap-5 sm:grid-cols-[auto_1fr] sm:items-start">
@@ -190,7 +190,7 @@ export function FieldMock() {
       </div>
 
       <div>
-        <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">Write queue · on device</p>
+        <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">Write queue, on device</p>
         <div className="mt-3 space-y-1.5">
           {queue.map(([text, state]) => (
             <div key={text} className="flex items-center justify-between gap-2 bg-white px-3 py-2">
@@ -214,16 +214,16 @@ export function IngestionMock() {
   // The PS names six input classes. All six are handled, so all six are shown:
   // spreadsheets and email archives are the two people assume you skipped.
   const inputs = [
-    ["Native PDF", "Parsed direct · no API cost"],
+    ["Native PDF", "Parsed direct, no API cost"],
     ["Scanned form", "OCR, multi-script"],
     ["P&ID drawing", "Computer vision"],
-    ["Spreadsheet", "xlsx · xls · ods"],
-    ["Email archive", "eml · mbox + attachments"],
+    ["Spreadsheet", "xlsx, xls, ods"],
+    ["Email archive", "eml, mbox + attachments"],
     ["Voice note", "Speech to text"],
   ] as const;
   return (
     <div>
-      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">One pipeline · six kinds of source</p>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">One pipeline, six kinds of source</p>
       <div className="mt-3 grid gap-1.5 sm:grid-cols-2">
         {inputs.map(([name, how]) => (
           <Slab key={name}>
@@ -235,12 +235,12 @@ export function IngestionMock() {
 
       <div className="mt-4 flex items-center gap-2 text-[10px] uppercase tracking-[0.06em] text-white/80">
         <span aria-hidden="true" className="h-px flex-1 bg-(--lp-accent)" />
-        <span>extract · link · index</span>
+        <span>Extract, link, index</span>
         <span aria-hidden="true" className="h-px flex-1 bg-(--lp-accent)" />
       </div>
 
       <div className="mt-4 grid grid-cols-3 gap-1.5 text-center">
-        {[["Neo4j", "graph"], ["Qdrant", "meaning"], ["Elastic", "exact"]].map(([store, role]) => (
+        {[["Neo4j", "Graph"], ["Qdrant", "Meaning"], ["Elastic", "Exact"]].map(([store, role]) => (
           <div key={store} className="border border-white/40 px-2 py-2.5">
             <p className="text-[12px] font-semibold text-white">{store}</p>
             <p className="mt-0.5 text-[10px] text-white/70">{role}</p>
@@ -258,7 +258,7 @@ export function IngestionMock() {
 /** RCA: hypotheses ranked by evidence weight, with the timeline behind them. */
 export function RcaMock() {
   const hypotheses = [
-    ["Thermal cycling fatigue", 82, "3 prior failures · telemetry"],
+    ["Thermal cycling fatigue", 82, "3 prior failures, telemetry"],
     ["Superseded seal variant", 61, "OEM bulletin FP-SB-2025-04"],
     ["Bearing housing clearance", 28, "1 unverified field note"],
   ] as const;
@@ -272,7 +272,7 @@ export function RcaMock() {
               <span className="truncate text-[12px] font-semibold text-(--lp-ink)">{name}</span>
               <span className="text-[12px] font-semibold text-(--lp-accent-text)">{weight}</span>
             </div>
-            <div className="mt-1.5 h-1.5 bg-(--lp-band)">
+            <div className="mt-1.5 h-1.5 bg-(--lp-line)">
               <span className="block h-full bg-(--lp-accent)" style={{ width: `${weight}%` }} />
             </div>
             <p className="mt-1.5 text-[10px] text-(--lp-muted)">{basis}</p>
@@ -294,13 +294,13 @@ export function RcaMock() {
  */
 export function ComplianceMock() {
   const clauses = [
-    ["OISD-117 · 4.1.1", "EQ-101", "Covered"],
-    ["ISO 45001 · 9.1.1", "EQ-102", "Gap"],
-    ["OISD-117 · 4.1.2", "EQ-101", "Unverified"],
+    ["OISD-117, 4.1.1", "EQ-101", "Covered"],
+    ["ISO 45001, 9.1.1", "EQ-102", "Gap"],
+    ["OISD-117, 4.1.2", "EQ-101", "Unverified"],
   ] as const;
   return (
     <div>
-      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">Clause × asset · continuously mapped</p>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-white/75">Every clause checked against every asset</p>
       <div className="mt-3 space-y-1.5">
         {clauses.map(([clause, asset, state]) => (
           <div key={clause} className="grid grid-cols-[1fr_auto_auto] items-center gap-2 bg-white px-3 py-2">

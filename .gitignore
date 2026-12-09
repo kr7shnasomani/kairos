@@ -145,3 +145,7 @@ logs/
 backend/.benchmark_runs/
 
 .vercel
+
+# Empty mount point Docker creates when tests mount the root CLAUDE.md at /app/CLAUDE.md
+# (backend/ is bind-mounted at /app). Keep it: without it the first such run fails.
+/backend/CLAUDE.md

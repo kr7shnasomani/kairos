@@ -518,8 +518,9 @@ def test_voice_note_content_type_is_allow_listed():
     from api.routers.elicitation import _audio_type
 
     assert _audio_type("audio/webm;codecs=opus") == "audio/webm"
-    assert _audio_type("text/html") == "application/octet-stream"
-    assert _audio_type(None) == "application/octet-stream"
+    # Anything else is refused (415) before upload, rather than stored under a generic type.
+    assert _audio_type("text/html") is None
+    assert _audio_type(None) is None
 
 
 def test_event_free_text_is_bounded():

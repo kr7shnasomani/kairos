@@ -199,6 +199,7 @@ def test_empty_inbox():
     assert page == {
         "delivered": [],
         "frozen_page": [],
+        "acknowledged_page": [],
         "suppressed_count": 0,
         "suppressed_held": [],
         "total_pending": 0,
@@ -279,3 +280,44 @@ def test_nothing_held_when_the_governor_is_clear():
     assert page["suppressed_held"] == []
     assert page["suppressed_count"] == 0
     assert [b["brief_id"] for b in page["delivered"]] == ["b1"]
+
+
+# ---------------------------------------------------------------------------
+# Red-team findings 2026-11-30: acknowledged briefs, permits, the push window
+# ---------------------------------------------------------------------------
+
+def test_acknowledged_briefs_spend_no_budget_and_are_not_pending():
+    """Signed briefs used to take the governor's six slots, holding the operator's unread ones."""
+    signed = [{**_b(f"a{i}"), "acknowledged_at": "2026-11-29T10:00:00Z"} for i in range(6)]
+    unread = [_b("u1"), _b("u2")]
+    page = page_inbox(signed + unread, governor_budget=2, plant_suppressed=False, limit=10)
+    assert _ids(page["delivered"]) == ["u1", "u2"]
+    assert page["suppressed_count"] == 0
+    assert page["total_pending"] == 2
+    assert len(page["acknowledged_page"]) == 6
+
+
+def test_acknowledged_briefs_only_fill_leftover_room():
+    signed = [{**_b(f"a{i}"), "acknowledged_at": "2026-11-29T10:00:00Z"} for i in range(5)]
+    page = page_inbox(signed + [_b("u1"), _b("u2")], governor_budget=100, plant_suppressed=False, limit=3)
+    assert _ids(page["delivered"]) == ["u1", "u2"]
+    assert len(page["acknowledged_page"]) == 1
+
+
+def test_permit_brief_is_never_held_even_at_high_priority():
+    ptw = {**_b("ptw", priority="high"), "requires_countersignature": True}
+    page = page_inbox([ptw, _b("n1")], governor_budget=0, plant_suppressed=True, limit=10)
+    assert "ptw" in _ids(page["delivered"])
+    assert _ids(page["suppressed_held"]) == ["n1"]
+
+
+def test_push_window_matches_what_the_caller_charges():
+    from datetime import UTC, datetime, timedelta
+
+    from api.routers.briefs import _outside_push_window
+
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    assert _outside_push_window({"delivered_at": (now - timedelta(hours=2)).isoformat()}, now)
+    assert not _outside_push_window({"delivered_at": (now - timedelta(minutes=10)).isoformat()}, now)
+    assert not _outside_push_window({"delivered_at": None}, now)
+    assert not _outside_push_window({"delivered_at": "not a date"}, now)

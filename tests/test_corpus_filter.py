@@ -197,3 +197,48 @@ async def test_excluded_count_uses_the_negated_guard_and_the_site_scope():
     assert await excluded_test_asset_count(_Session(), "SITE_001") == 3
     assert "NOT " + REAL_ASSET_CYPHER in seen["cypher"]
     assert seen["params"] == {"site_id": "SITE_001", "hide_demo": True}
+
+
+async def test_coverage_counts_each_current_edge_once_and_documents_as_the_asset_page_does(monkeypatch):
+    """The matrix counted raw relationships (DEMO-P-1101A: 35 for 9 edges), test documents included,
+    and read its Documents column from a Supabase table the asset page never uses (PG-18: 0 vs 3)."""
+    from api.services import coverage as cov
+
+    def edge(eid, doc, rel="DOCUMENTED_BY", auth=3, ver="unverified"):
+        return {"edge_id": eid, "rel": rel, "auth": auth, "ver": ver, "document_id": doc, "target_doc": doc if rel == "DOCUMENTED_BY" else None}
+
+    rows = [{
+        "asset_id": "PG-18", "name": "Gauge", "equipment_class": "gauge", "criticality": "low",
+        "edges": [
+            edge("e1", "DOC-A", auth=4), edge("e1", "DOC-A", auth=4), edge("e1", "DOC-A", auth=4),  # one edge, re-ingested twice
+            edge("e2", "DOC-B", auth=2, ver="verified"),
+            edge("e3", "DOC-B", rel="HAS_PROCEDURE", auth=2),  # a claim, not a document link
+            edge("e4", "DOC-T"),  # sourced from a test artifact
+        ],
+    }]
+
+    class Svc(cov.CoverageService):
+        async def _graph_edges(self, hide_demo=True):
+            return rows
+
+        def _count(self, table, column, eq=None):
+            return {"PG-18": 1}
+
+    async def doc_rows(supabase, ids):
+        return [{"document_id": "DOC-A", "file_name": "manual.pdf"}, {"document_id": "DOC-T", "file_name": "ann_test_x.pdf"}]
+
+    monkeypatch.setattr(cov, "document_rows", doc_rows)
+    [row] = await Svc(None, "neo4j", None).asset_coverage()
+    assert row["facts"] == 1  # HAS_PROCEDURE only
+    assert row["documents"] == 2  # DOC-A and DOC-B, each once; DOC-T is a test document
+    assert row["authoritative_facts"] == 2 and row["verified_facts"] == 1
+    assert row["pending_quarantine"] == 1
+
+
+def test_coverage_reads_only_current_outgoing_edges():
+    import inspect
+
+    from api.services.coverage import CoverageService
+
+    src = inspect.getsource(CoverageService._graph_edges)
+    assert "(a)-[k:KNOWLEDGE_EDGE]->(t)" in src and "k.valid_to" in src

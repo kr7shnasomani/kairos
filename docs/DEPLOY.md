@@ -328,13 +328,13 @@ tooling folders. It goes over SSH, so no GitHub token is needed.
 **First time only** (copies your `.env` too, which section 9 then switches to production):
 
 ```bash
-rsync -az --delete --exclude '.git' --exclude 'frontend' --exclude 'node_modules' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '.claude' --exclude '.agents' --exclude 'docker-compose.override.yml' -e "ssh -i ~/.ssh/kairos-aws.pem" /Users/apple/Documents/Projects/kairos/ ubuntu@kairos-deterium.duckdns.org:~/kairos/
+rsync -az --delete --exclude '.git' --exclude 'frontend' --exclude 'node_modules' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '.claude' --exclude 'docker-compose.override.yml' -e "ssh -i ~/.ssh/kairos-aws.pem" /Users/apple/Developer/Projects/kairos/ ubuntu@kairos-deterium.duckdns.org:~/kairos/
 ```
 
 **Every update after that** (never touches the server's `.env` or its backups):
 
 ```bash
-rsync -az --delete --exclude '.git' --exclude 'frontend' --exclude 'node_modules' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '.claude' --exclude '.agents' --exclude 'docker-compose.override.yml' --exclude '.env' --exclude '.env.bak.*' -e "ssh -i ~/.ssh/kairos-aws.pem" /Users/apple/Documents/Projects/kairos/ ubuntu@kairos-deterium.duckdns.org:~/kairos/
+rsync -az --delete --exclude '.git' --exclude 'frontend' --exclude 'node_modules' --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '.claude' --exclude 'docker-compose.override.yml' --exclude '.env' --exclude '.env.bak.*' -e "ssh -i ~/.ssh/kairos-aws.pem" /Users/apple/Developer/Projects/kairos/ ubuntu@kairos-deterium.duckdns.org:~/kairos/
 ```
 
 **About `.env`:**
@@ -592,7 +592,7 @@ The same working tree should be what runs everywhere. Four commands keep it that
 | Command | What it does |
 |---|---|
 | `make sync-check` | Read-only. Reports drift between this tree, GitHub, the EC2 backend, the Vercel frontend and your local containers. `tools/sync_check.sh --deep` also logs in as the demo user on the live API. Exit status 1 if anything differs. |
-| `make deploy-backend` | Backs up the server tree and tags the running images, rsyncs (never touches the server's `.env`), runs `make prod`, restarts OPA and Caddy, verifies `/health`. `tools/deploy_backend.sh --files` copies files only (docs, tools, compose) with no rebuild or restart. |
+| `make deploy-backend` | Backs up the server tree (no `.env` files) and tags the running images, rsyncs (never touches the server's `.env`), runs `make prod`, restarts OPA and Caddy, verifies `/health`, then keeps only the newest 3 dated backups and rollback images and drops build cache unused for a week. Rollback steps are in the script header. `tools/deploy_backend.sh --files` copies files only (docs, tools, compose) with no rebuild or restart. |
 | `make deploy-frontend` | `vercel deploy --prod` from the repo root with a remote build, no GitHub push, then records the deployed source hash in `.vercel/deployed-frontend.sha`. |
 | `make local-refresh` | Rebuilds the local images from the working tree, recreates the containers and restarts OPA. |
 

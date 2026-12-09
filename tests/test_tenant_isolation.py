@@ -211,7 +211,8 @@ MUST_SCOPE = [
     ("routers/governance.py", "list_moc"),
     ("routers/governance.py", "push_volume_gate"),
     ("routers/governance.py", "timestamp_drift_report"),
-    ("routers/events.py", "list_events"),
+    # The feed, its summary and every filter go through this one builder.
+    ("routers/events.py", "_events_query"),
     ("routers/elicitation.py", "trigger_elicitation"),
     ("routers/elicitation.py", "create_offboarding_programme"),
     ("routers/elicitation.py", "list_offboarding_programmes"),
@@ -413,10 +414,12 @@ def test_every_route_the_demo_role_may_write_is_a_real_route():
 
 def test_the_routes_a_demo_write_cannot_reach_are_exactly_the_ones_that_should_stay_closed():
     """A new write route is closed to the demo role until someone lists it. This pins today's set:
-    login (no token yet), the signed MoC webhook, and the model gate (admin only, spends quota)."""
+    login (no token yet), the signed MoC webhook, the model gate (admin only, spends quota), and
+    starting an off-boarding programme (no screen offers it, and each one queues model calls)."""
     closed = {(m, p) for m, p, _ in _routes()} - tenant.DEMO_WRITE_ALLOWED
     assert closed == {
         ("POST", "/auth/login"),
+        ("POST", "/elicitation/offboarding"),
         ("POST", "/governance/moc/webhook"),
         ("POST", "/governance/model-gate/run"),
     }
@@ -556,13 +559,17 @@ async def test_a_demo_voice_note_must_resolve_to_a_showcase_asset():
         def table(self, name):
             return Q(name, self.data)
 
-    await tenant.guard_work_order(DB({"operational_events": [{"asset_id": "DEMO-EQ-1"}]}), DEMO, "WO-1")
-    await tenant.guard_work_order(DB({"assets": [{"asset_id": "DEMO-EQ-2"}]}), DEMO, "DEMO-EQ-2")
-    await tenant.guard_work_order(DB({"operational_events": [{"asset_id": "EQ-101"}]}), REAL, "WO-9")
+    async def guard_work_order(db, user, work_order_id):
+        # What the voice route does: resolve the tag, then fence a demo note to a showcase asset.
+        tenant.guard_asset(user, await tenant.work_order_asset(db, work_order_id))
+
+    await guard_work_order(DB({"operational_events": [{"asset_id": "DEMO-EQ-1"}]}), DEMO, "WO-1")
+    await guard_work_order(DB({"assets": [{"asset_id": "DEMO-EQ-2"}]}), DEMO, "DEMO-EQ-2")
+    await guard_work_order(DB({"operational_events": [{"asset_id": "EQ-101"}]}), REAL, "WO-9")
     with pytest.raises(HTTPException):
-        await tenant.guard_work_order(DB({"operational_events": [{"asset_id": "EQ-101"}]}), DEMO, "WO-9")
+        await guard_work_order(DB({"operational_events": [{"asset_id": "EQ-101"}]}), DEMO, "WO-9")
     with pytest.raises(HTTPException):
-        await tenant.guard_work_order(DB({}), DEMO, "nothing-resolves")
+        await guard_work_order(DB({}), DEMO, "nothing-resolves")
 
 
 # --- the demo budget ---------------------------------------------------------------------------
@@ -714,13 +721,14 @@ async def test_demo_uploads_fail_closed_and_promote_fails_open_when_redis_is_dow
 
 
 def test_every_upload_and_promote_route_carries_its_demo_cap():
-    from api.dependencies import demo_promote_cap, demo_upload_cap
+    from api.dependencies import demo_answer_cap, demo_promote_cap, demo_upload_cap
 
     def carrying(dep):
         return {(m, p) for m, p, r in _routes() if dep in [d.call for d in r.dependant.dependencies]}
 
     assert carrying(demo_upload_cap) == {("POST", "/documents/ingest"), ("POST", "/elicitation/{work_order_id}/voice")}
     assert carrying(demo_promote_cap) == {("POST", "/governance/quarantine/{item_id}/promote")}
+    assert carrying(demo_answer_cap) == {("POST", "/elicitation/offboarding/{session_id}/responses")}
 
 
 # --- by-id reads: a real account asking for a showcase record by its id ----------------------------

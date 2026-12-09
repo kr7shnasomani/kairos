@@ -109,7 +109,7 @@ function PaletteDialog({ onClose, items }: { onClose: () => void; items: Palette
                   onMouseMove={() => setActive(i)}
                   className={cn(
                     "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-body transition-colors",
-                    i === active ? "bg-accent-soft text-accent" : "text-ink",
+                    i === active ? "bg-accent-soft text-accent-on-soft" : "text-ink",
                   )}
                 >
                   <span className="truncate">{item.label}</span>

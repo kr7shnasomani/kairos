@@ -64,11 +64,14 @@ function orbitWire(deg: number): string {
 const heroSources: { tag: string; label: string; deg: number; cited?: boolean }[] = [
   { tag: "DWG", label: "P&IDs and drawings", deg: 120 },
   { tag: "OEM", label: "Vendor manuals", deg: 150, cited: true },
-  { tag: "OT", label: "OT tag history", deg: 180 },
+  // The historian is not connected yet (FAQ, verify_layers marks L5 OT as mock), so it is
+  // shown as planned rather than as a live source.
+  { tag: "OT", label: "OT tag history, planned", deg: 180 },
   { tag: "NDT", label: "Inspection reports", deg: 210 },
   { tag: "AUDIO", label: "Field voice notes", deg: 240, cited: true },
-  { tag: "REG", label: "Regulations", deg: 60, cited: true },
-  { tag: "CMMS", label: "Work orders", deg: 30 },
+  // Cited marks exactly the card's three sources below: OEM, the work order and the voice note.
+  { tag: "REG", label: "Regulations", deg: 60 },
+  { tag: "CMMS", label: "Work orders", deg: 30, cited: true },
   { tag: "SOP", label: "Standard procedures", deg: 0 },
   { tag: "LOG", label: "Shift handovers", deg: -30 },
   { tag: "PTW", label: "Permits to work", deg: -60 },
@@ -108,8 +111,9 @@ export function HeroVisual() {
   return (
     <div>
       {/* Reads as an instrument panel legend: what goes in, what comes out. */}
-      <div className="flex items-center justify-between gap-3 text-[9px] font-semibold uppercase tracking-[0.1em] text-white/60 lg:text-[10px] lg:tracking-[0.14em]">
-        <span className="whitespace-nowrap">Ten source systems</span>
+      {/* Full white: at 60% it measured about 1.5:1 over the orange hotspot behind it. */}
+      <div className="flex items-center justify-between gap-3 text-[9px] font-semibold uppercase tracking-[0.1em] text-white lg:text-[10px] lg:tracking-[0.14em]">
+        <span className="whitespace-nowrap">Ten kinds of source</span>
         <span className="flex items-center gap-2 whitespace-nowrap">
           <span aria-hidden="true" className="size-1.5 bg-(--lp-accent)" />
           One governed answer
@@ -257,7 +261,7 @@ export function HeroVisual() {
             <div className="mt-4 flex flex-wrap gap-1.5 text-[11px]">
               <span className="bg-(--lp-accent-strong) px-2 py-1 font-medium text-white">3 sources</span>
               <span className="border border-(--lp-line) px-2 py-1 text-(--lp-muted)">Authority: OEM</span>
-              <span className="border border-(--lp-line) px-2 py-1 text-(--lp-muted)">Verified</span>
+              <span className="border border-(--lp-line) px-2 py-1 text-(--lp-muted)">1 unverified</span>
             </div>
 
             <div className="mt-4">

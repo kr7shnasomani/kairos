@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import type { QuarantineItem } from "@/lib/types";
 import { getQuarantine } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
@@ -10,10 +11,33 @@ import { useRole, PROMOTE_ROLES, visibleTo } from "@/components/use-role";
 import { QueuePills } from "@/components/stat-pills";
 import { ItemPanel } from "./_components/item-panel";
 import { ActionModals, type ActionMode } from "./_components/actions";
-import { buildColumns, type QuarantineRow } from "./_components/columns";
+import { buildColumns, typeKey, type QuarantineRow } from "./_components/columns";
+import { plainError } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
+const TYPE_TABS: Array<[key: string, name: string]> = [
+  ["field_observation", "Field obs."],
+  ["voice_note", "Voice"],
+  ["elicitation_response", "Elicitation"],
+  ["offboarding_response", "Offboarding"],
+  ["deviation_flag", "Deviation"],
+  ["extraction", "Extraction"],
+];
+
+const inStatus = (it: QuarantineItem, status: string) =>
+  status === "all" || (status === "pending" ? it.review_status === "pending" : it.review_status !== "pending");
+
 export default function QuarantinePage() {
+  // `useSearchParams` needs a Suspense boundary.
+  return (
+    <Suspense>
+      <QuarantineWorkspace />
+    </Suspense>
+  );
+}
+
+function QuarantineWorkspace() {
+  const params = useSearchParams();
   const role = useRole();
   const canPromote = visibleTo(PROMOTE_ROLES, role);
   // Mirrors require_role on POST /events/deviation-flag/{id}/resolve. Confirming promotes the item, so it
@@ -29,8 +53,16 @@ export default function QuarantinePage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [typeFilter, setTypeFilter] = useState("all");
+  // `?type=offboarding_response` (a completed handover session links here) opens on that tab.
+  const [typeFilter, setTypeFilter] = useState(() => {
+    const wanted = params.get("type");
+    return TYPE_TABS.some(([key]) => key === wanted) ? wanted! : "all";
+  });
   const [statusFilter, setStatusFilter] = useState("pending");
+
+  const hasData = state.status === "live";
+  // Counts only from a live list; a failed or loading list shows the tab names alone.
+  const live = (n: number) => (hasData ? n : undefined);
 
   const [nowMs, setNowMs] = useState(0);
   useEffect(() => {
@@ -40,35 +72,33 @@ export default function QuarantinePage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const hasData = state.status === "live";
   const items = useMemo<QuarantineItem[]>(() => (hasData ? state.data.items ?? [] : []), [state, hasData]);
 
   const counts = useMemo(() => {
     const pending = items.filter((i) => i.review_status === "pending");
+    // Type counts follow the status tab, so each one matches the rows its tab would show.
     const byType: Record<string, number> = {};
-    for (const it of pending) byType[it.input_type] = (byType[it.input_type] ?? 0) + 1;
+    for (const it of items) if (inStatus(it, statusFilter)) byType[typeKey(it)] = (byType[typeKey(it)] ?? 0) + 1;
     return {
+      all: items.length,
       pending: pending.length,
+      resolved: items.length - pending.length,
       overdue: pending.filter((i) => i.is_overdue).length,
       disputed: items.filter((i) => i.review_status === "disputed").length,
       promoted: items.filter((i) => i.review_status === "promoted").length,
+      inStatus: items.filter((i) => inStatus(i, statusFilter)).length,
       byType,
     };
-  }, [items]);
+  }, [items, statusFilter]);
 
   // Filter + default order: overdue first, then oldest.
   const rows = useMemo<QuarantineRow[]>(() => {
     return items
-      .filter((it) => {
-        if (typeFilter !== "all" && it.input_type !== typeFilter) return false;
-        if (statusFilter === "pending" && it.review_status !== "pending") return false;
-        if (statusFilter === "resolved" && it.review_status === "pending") return false;
-        return true;
-      })
+      .filter((it) => (typeFilter === "all" || typeKey(it) === typeFilter) && inStatus(it, statusFilter))
       .sort((a, b) => Number(b.is_overdue) - Number(a.is_overdue) || Date.parse(a.submitted_at) - Date.parse(b.submitted_at));
   }, [items, typeFilter, statusFilter]);
 
-  const columns = useMemo(() => buildColumns(nowMs), [nowMs]);
+  const columns = useMemo(() => buildColumns(nowMs, (r) => setPanelId(r.item_id)), [nowMs]);
   const panelItem = panelId ? items.find((i) => i.item_id === panelId) ?? null : null;
 
   async function run(mutate: () => Promise<unknown>, success: string, failure: string) {
@@ -80,8 +110,9 @@ export default function QuarantinePage() {
       await mutate();
       setNotice(success);
       setReload((r) => r + 1);
-    } catch {
-      setError(failure);
+    } catch (e) {
+      // The server's own reason (a 409 on a raised deviation, a role refusal) beats a generic line.
+      setError(e instanceof Error ? `${failure} ${plainError(e)}` : failure);
     } finally {
       setModal(null);
       setPanelId(null);
@@ -98,12 +129,12 @@ export default function QuarantinePage() {
 
       <PageHeader
         className="mt-4"
-        title="Review Queue"
+        title="Quarantine"
         lede="Unverified field inputs awaiting human review. Promotion to the canonical graph is a one-way gate: nothing is auto-promoted, ever."
       />
 
       <section data-testid="quarantine-summary" className="mt-5">
-        <QueuePills
+        {(loading || hasData) && <QueuePills
           loading={loading}
           pills={[
             { key: "pending", label: "Pending", value: counts.pending },
@@ -111,30 +142,28 @@ export default function QuarantinePage() {
             { key: "disputed", label: "Disputed", value: counts.disputed },
             { key: "promoted", label: "Promoted", value: counts.promoted },
           ]}
-        />
+        />}
       </section>
 
       <section data-testid="quarantine-filters" className="mt-4 flex flex-wrap items-center gap-3">
         <FilterTabs
           tabs={[
-            { key: "all", label: "All" },
-            { key: "pending", label: "Pending", count: counts.pending },
-            { key: "resolved", label: "Resolved" },
+            { key: "all", label: "All", count: live(counts.all) },
+            { key: "pending", label: "Pending", count: live(counts.pending) },
+            { key: "resolved", label: "Resolved", count: live(counts.resolved) },
           ]}
           active={statusFilter}
           onChange={setStatusFilter}
+          label="Review status"
         />
         <FilterTabs
           tabs={[
-            { key: "all", label: "All types" },
-            { key: "field_observation", label: "Field obs.", count: counts.byType["field_observation"] },
-            { key: "voice_note", label: "Voice", count: counts.byType["voice_note"] },
-            { key: "elicitation_response", label: "Elicitation", count: counts.byType["elicitation_response"] },
-            { key: "offboarding_response", label: "Offboarding", count: counts.byType["offboarding_response"] },
-            { key: "deviation_flag", label: "Deviation", count: counts.byType["deviation_flag"] },
+            { key: "all", label: "All types", count: live(counts.inStatus) },
+            ...TYPE_TABS.map(([key, name]) => ({ key, label: name, count: live(counts.byType[key] ?? 0) })),
           ]}
           active={typeFilter}
           onChange={setTypeFilter}
+          label="Input type"
         />
         {!canPromote && <span className="text-label text-muted">Read-only {role}</span>}
       </section>
@@ -157,7 +186,7 @@ export default function QuarantinePage() {
             <Button variant="primary" onClick={state.retry}>Retry</Button>
           </div>
         ) : !loading && items.length === 0 ? (
-          <EmptyState message="Quarantine is clear ✓" />
+          <EmptyState message="Quarantine is clear." />
         ) : (
           <DataTable<QuarantineRow>
             key={`${statusFilter}:${typeFilter}`}
@@ -167,11 +196,9 @@ export default function QuarantinePage() {
             pageSize={25}
             loading={loading}
             onRowClick={(r) => setPanelId(r.item_id)}
+            minWidth={960}
             emptyState={<EmptyState message="No items match the current filters." />}
           />
-        )}
-        {hasData && items.length > 0 && (
-          <p className="tabular mt-2 text-label text-muted">Queue total {state.data.total}</p>
         )}
       </section>
 

@@ -1,8 +1,10 @@
-// Lists offboarding programmes — structured knowledge-transfer sessions for departing experts.
+// Lists off-boarding programmes: structured knowledge-transfer sessions for departing experts.
 import Link from "next/link";
 import { getOffboardingList } from "@/lib/api";
 import { PageHeader, StatusBadge } from "@/components/ui";
-import { label, plural } from "@/lib/labels";
+import { label } from "@/lib/labels";
+import { retirementTiming } from "./_lib/format";
+import { breakAfterAt } from "./_lib/break-after-at";
 
 function progressBar(done: number, total: number) {
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
@@ -12,7 +14,7 @@ function progressBar(done: number, total: number) {
         <span className="tabular">{done} of {total} {total === 1 ? "session" : "sessions"}</span>
         <span className="tabular font-semibold text-ink">{pct}%</span>
       </div>
-      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-line">
+      <div className="h-1.5 flex-1 overflow-hidden bg-line">
         <div
           className="h-full bg-accent transition-[width] duration-300 ease-out"
           style={{ width: `${pct}%` }}
@@ -45,29 +47,14 @@ function programmeIdentifier({ personnel_email, personnel_id }: { personnel_emai
   return personnel_email?.trim() || personnel_id?.trim() || "No identifier available";
 }
 
-function retirementTiming(value: string | null | undefined) {
-  if (!value) return null;
-  const date = new Date(`${value}T00:00:00Z`);
-  if (Number.isNaN(date.getTime())) return null;
-
-  const today = new Date();
-  const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
-  const days = Math.round((date.getTime() - todayUtc) / 86_400_000);
-  return {
-    absolute: date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }),
-    relative: days < 0 ? `Retired ${plural(Math.abs(days), "day")} ago` : days === 0 ? "Retires today" : `Retires in ${plural(days, "day")}`,
-    urgent: days >= 0 && days <= 30,
-  };
-}
-
 function RetirementDate({ value }: { value: string | null | undefined }) {
   const timing = retirementTiming(value);
   if (!timing) return <p className="mt-0.5 text-label text-muted">Retirement date unavailable</p>;
   return (
-    <div className="mt-0.5 flex flex-wrap gap-x-2 text-label">
-      <time dateTime={value ?? undefined} title={value ?? undefined} className="text-muted">Retires {timing.absolute}</time>
-      <span className={timing.urgent ? "text-caution" : "text-muted"}>{timing.relative}</span>
-    </div>
+    <p className="mt-0.5 text-label text-muted">
+      <time dateTime={value ?? undefined}>{timing.label}</time>,{" "}
+      <span className={timing.urgent ? "text-caution" : undefined}>{timing.relative}</span>
+    </p>
   );
 }
 
@@ -86,26 +73,25 @@ export default async function OffboardingPage() {
       />
 
       <div data-testid="offboarding-summary" className="mt-6 grid overflow-hidden rounded-xl border border-line bg-surface shadow-sm sm:grid-cols-2 lg:grid-cols-[minmax(0,1.25fr)_repeat(3,minmax(130px,0.55fr))]">
-        <div className="bg-surface-2 px-5 py-5 sm:col-span-2 lg:col-span-1">
+        <div className="px-5 py-5 sm:col-span-2 lg:col-span-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-label font-semibold uppercase tracking-[0.1em] text-muted">Handover coverage</p>
           </div>
-          <p className="tabular mt-1 text-title font-semibold text-ink">{activeProgrammes} active programmes</p>
-          <p className="mt-1 text-label text-muted">Knowledge capture ahead of retirement</p>
+          <p className="mt-1 text-title font-semibold text-ink">
+            <span className="tabular">{activeProgrammes}</span> {activeProgrammes === 1 ? "programme" : "programmes"} still capturing
+          </p>
+          <p className="mt-1 text-label text-muted">Not every session answered yet</p>
         </div>
         <SummaryMetric value={completedProgrammes} label="complete" className="sm:border-r lg:border-l" />
         <SummaryMetric value={totalSessions} label="total sessions" />
-        <div className="border-t border-line px-5 py-4 sm:col-span-2 lg:col-span-1 lg:border-l lg:border-t-0">
-          <p className="tabular text-title font-semibold text-ink">{completedSessions} of {totalSessions} sessions</p>
-          <p className="mt-1 text-label font-medium uppercase tracking-[0.08em] text-muted">captured</p>
-        </div>
+        <SummaryMetric value={`${completedSessions} of ${totalSessions}`} label="sessions captured" className="sm:col-span-2 lg:col-span-1 lg:border-l" />
       </div>
 
       {programmes.length === 0 ? (
         <div className="mt-10 rounded-xl border border-line bg-surface px-6 py-12 text-center">
-          <p className="text-sm font-semibold">No active programmes</p>
+          <p className="text-subtitle font-semibold">No handover programmes</p>
           <p className="mt-1 text-body text-muted">
-            Programmes are created when a departing expert is registered with a retirement date.
+            A programme starts when a departing expert is registered with a retirement date. You see the programmes you may work on.
           </p>
         </div>
       ) : (
@@ -123,7 +109,7 @@ export default async function OffboardingPage() {
               >
                 <div className="flex items-start gap-3">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-body font-semibold text-link" title={identifier}>{identifier}</p>
+                    <p className="wrap-anywhere text-body font-semibold text-link">{breakAfterAt(identifier)}</p>
                     <RetirementDate value={p.retirement_date} />
                   </div>
                   <StatusBadge tone={programmeTone(p.status)}>{label(p.status)}</StatusBadge>
@@ -139,7 +125,7 @@ export default async function OffboardingPage() {
   );
 }
 
-function SummaryMetric({ value, label, className = "" }: { value: number; label: string; className?: string }) {
+function SummaryMetric({ value, label, className = "" }: { value: number | string; label: string; className?: string }) {
   return (
     <div className={`border-t border-line px-5 py-4 lg:border-t-0 ${className}`}>
       <p className="tabular text-title font-semibold text-ink">{value}</p>

@@ -22,13 +22,14 @@ CASES=(
   "field_worker:read_nonconformance:false"
   "field_worker:read_documents:false"
   "field_worker:read_events:false"
-  # --- compliance auditor: cockpit + audit trail + non-conformance, nothing else
+  # --- compliance auditor: cockpit + audit trail + non-conformance + source documents, read-only
   "compliance:read_compliance:true"
   "compliance:read_audit:true"
   "compliance:read_nonconformance:true"   # /compliance/nonconformance reads conflicts+quarantine
   "compliance:read_events:true"           # ...and events, on the same page
   "compliance:read_governance:false"      # but NOT model gate / MoC / circuit breaker
-  "compliance:read_documents:false"
+  "compliance:read_documents:true"        # opens the source file behind a finding or a cited answer
+  "compliance:ingest_document:false"      # ...but cannot ingest, supersede, verify or export
   "compliance:write_api:false"            # read-only: no deviation flags, elicitation or brief freezes
   "compliance:synthesize:true"            # ...but the Copilot stays (it only appends to the audit log)
   "compliance:answer_feedback:true"
@@ -83,7 +84,11 @@ CASES=(
   "demo:resolve_admin_conflict:true"      # supersede, MoC approve, conflict resolve (API-fenced)
   "demo:some_future_action:false"         # deny by default, not an exclusion list
   "field_worker:synthesize:true"          # the Copilot actions reach every staff role unchanged
-  "compliance:rca_pack:true"
+  "compliance:rca_pack:false"             # the paid RCA run is staff-only, like the /rca page
+  "field_worker:rca_pack:false"
+  "engineer:rca_pack:true"
+  "reliability:rca_pack:true"
+  "admin:rca_pack:true"
   "engineer:answer_feedback:true"
   # --- the Postgres role on a raw Supabase token is not an app role -----------
   "authenticated:read_compliance:false"

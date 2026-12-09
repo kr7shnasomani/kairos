@@ -4,10 +4,11 @@
 // Server Components (Next 16), so these live in a "use client" module and are
 // imported statically by the server pages. React Flow / browser-only UI must not SSR.
 import dynamic from "next/dynamic";
+import { SpinnerPanel } from "@/components/skeleton";
 
 export const KnowledgeGraph = dynamic(
   () => import("@/components/knowledge-graph").then((m) => m.KnowledgeGraph),
-  { ssr: false, loading: () => <div className="h-[340px] animate-pulse rounded-xl bg-surface-2" /> },
+  { ssr: false, loading: () => <SpinnerPanel className="h-[340px]" label="Loading the graph" /> },
 );
 
 export const BlastRadiusPanel = dynamic(

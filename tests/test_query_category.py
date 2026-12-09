@@ -175,9 +175,10 @@ async def test_all_providers_rate_limited_reports_the_reason(monkeypatch):
 
     assert result["answer"] is None
     assert result["rate_limited"] is True
-    assert "quota exhausted" in result["message"]
-    assert all(p in result["message"] for p in ("nim", "openrouter", "gemini"))
-    assert "not a knowledge gap" in result["message"]
+    # Says why in words a plant user reads; the provider names and HTTP code go to the log.
+    assert "usage limit" in result["message"]
+    assert "not a gap in the knowledge base" in result["message"]
+    assert "HTTP 429" not in result["message"] and "nim" not in result["message"]
 
 
 async def test_ordinary_failure_is_not_reported_as_rate_limited(monkeypatch):

@@ -1,8 +1,8 @@
 """
-Retry a Supabase REST read once when its pooled HTTP/2 connection turns out to be dead.
+Retry a Supabase REST read once when its pooled connection turns out to be dead, on HTTP/1.1.
 
-postgrest-py 0.16 builds its own `httpx.Client(http2=True)` and exposes no way to configure it.
-Supabase closes idle HTTP/2 connections; the next request that reuses one fails with
+postgrest-py 0.16 builds its own `httpx.Client(http2=True)` and exposes no way to configure it, so
+`_create_session` below replaces it (HTTP/1.1, see there). Supabase closes idle connections; the next request that reuses one fails with
 `RemoteProtocolError` ("Server disconnected" / `ConnectionTerminated`) and the endpoint returns 500.
 This was recorded in `status.md` as intermittent and cloud-side, and it surfaced as a crash screen
 in QA. httpx drops the dead connection from the pool when it fails, so one immediate retry lands
@@ -47,14 +47,18 @@ class RetryStaleConnection(httpx.BaseTransport):
 
 
 def _create_session(self, base_url, headers, timeout, verify=True) -> SyncClient:
-    # Same settings postgrest-py uses (HTTP/2, redirects, timeout, headers), plus the retry wrapper.
-    # With an explicit transport httpx ignores the client-level http2/verify, so they go on the transport.
+    # postgrest-py's settings (redirects, timeout, headers) plus the retry wrapper, but HTTP/1.1, not its
+    # HTTP/2. The Supabase client is shared by the whole process and every read runs in a worker thread
+    # (`asyncio.to_thread`); on one HTTP/2 connection those threads share h2's stream table, which is not
+    # thread-safe, and a race surfaced as `KeyError: <stream id>` and a 500 (seen on GET /events/). An
+    # HTTP/1.1 pool gives each in-flight request its own connection. With an explicit transport httpx
+    # ignores the client-level http2/verify, so they go on the transport.
     return SyncClient(
         base_url=base_url,
         headers=headers,
         timeout=timeout,
         follow_redirects=True,
-        transport=RetryStaleConnection(httpx.HTTPTransport(http2=True, verify=verify)),
+        transport=RetryStaleConnection(httpx.HTTPTransport(http2=False, verify=verify)),
     )
 
 
@@ -64,3 +68,10 @@ def install() -> None:
         return
     _create_session._retry_stale_connection = True
     SyncPostgrestClient.create_session = _create_session
+
+
+def is_range_past_end(exc: Exception) -> bool:
+    """PostgREST's PGRST103 (HTTP 416): a page range past the last row. Paged lists answer it with an
+    empty page and the real total; every other error must still raise (a broken read once showed as
+    an empty page with a total, and nothing was logged)."""
+    return getattr(exc, "code", None) == "PGRST103" or "PGRST103" in str(exc)

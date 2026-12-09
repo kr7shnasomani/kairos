@@ -1,5 +1,4 @@
-# Kairos: Industrial Operational Intelligence Platform
-### The Definitive Solution to Industrial Knowledge Fragmentation
+# Architecture
 
 ---
 
@@ -593,7 +592,7 @@ services (default, 12): frontend, backend-api, backend-go,
 # vault / grafana / tempo / otel-collector → removed (Supabase Vault + Grafana Cloud)
 ```
 
-One command starts the entire local stack. Agents generate this file in minutes.
+One command starts the entire local stack.
 
 ---
 
@@ -606,24 +605,11 @@ One command starts the entire local stack. Agents generate this file in minutes.
 - Supabase auth with role-based access
 - Compliance gap detection against a configured regulatory framework
 
-**Mock or simulate for demo:**
+**Simulated, because no plant system is connected:**
 - YOLOv9 custom drawing parser (show architecture, use simplified pre-processed topology)
 - EEMUA 191 governor (implement rate limiting logic, mock the DCS state feed)
 - Cross-site control plane (one deployment for MVP; cross-site pattern alerts run inside it across the sites a token covers, the separate control plane is shown in the architecture diagram)
 - MoC webhook loop (manual approval UI stands in for the full webhook cycle; the webhook itself is built and HMAC-signed, `X-Webhook-Timestamp` plus `X-Webhook-Signature`, but no plant MoC system is connected)
-
----
-
-### Build Priority — Four Weeks
-
-| Week | Focus |
-|------|-------|
-| **Week 1** | Supabase + ingestion pipeline — upload, OCR, NER, Neo4j graph, Qdrant vectors |
-| **Week 2** | Query interface + NIM synthesis + compliance gap detection + Next.js frontend |
-| **Week 3** | Redis Streams event system + proactive brief engine + auth + mobile-responsive UI |
-| **Week 4** | Demo polish + Grafana dashboard + architecture diagram + presentation + demo video |
-
-
 
 ---
 

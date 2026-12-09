@@ -1,133 +1,78 @@
 "use client";
 
-// Voice-note capture deep-linked from a work order — transcribed and routed to quarantine.
-import { useState } from "react";
+// Voice-note capture for one work order, linked from the work order's event and its brief.
 import { useParams } from "next/navigation";
-import { VoiceRecorder } from "@/components/voice-recorder";
-import { submitVoiceNote } from "@/lib/api";
-import { Button, PageHeader } from "@/components/ui";
-import { useMe } from "@/components/use-role";
-
-import { Icon } from "@/components/icon";
-type Stage = "record" | "submitting" | "done" | "error";
+import { Button, ButtonLink, NotFoundState, PageHeader } from "@/components/ui";
+import { VoiceNoteCapture } from "@/components/voice-note-capture";
+import { useIsDemo } from "@/components/use-role";
+import { getVoiceTarget, isNotFound } from "@/lib/api";
+import { useFetch } from "@/lib/use-fetch";
+import { decodeSegment, plainError } from "@/lib/utils";
+import { CardSkeleton } from "@/components/skeleton";
 
 export default function VoicePage() {
-  const { workOrderId } = useParams<{ workOrderId: string }>();
-  const [stage, setStage] = useState<Stage>("record");
-  const [taskId, setTaskId] = useState<string | null>(null);
-  const [blob, setBlob] = useState<Blob | null>(null);
-  const [duplicate, setDuplicate] = useState(false);
-  const me = useMe();
+  const workOrderId = decodeSegment(useParams<{ workOrderId: string }>().workOrderId);
+  // Resolved before anyone records: any id used to get a recorder, and the note was refused (or filed
+  // against nothing) only after the upload.
+  const state = useFetch(() => getVoiceTarget(workOrderId), [workOrderId]);
+  const isDemo = useIsDemo();
 
-  async function handleBlob(b: Blob) {
-    setBlob(b);
+  let body;
+  if (state.status === "loading") {
+    body = <CardSkeleton lines={4} label="Loading the work order" />;
+  } else if (state.status === "error") {
+    body = (
+      <div className="flex flex-col items-center gap-3 py-8 text-center">
+        <p role="alert" className="text-body text-muted">{plainError(state.error)}</p>
+        <Button onClick={state.retry}>Retry</Button>
+      </div>
+    );
+  } else if (isDemo && !state.data.asset_id.startsWith("DEMO-")) {
+    // The API fences demo writes to the showcase plant; say so instead of offering a recorder it refuses.
+    body = (
+      <div className="flex flex-col items-center gap-3 py-8 text-center">
+        <p className="max-w-sm text-body text-muted">The demo account can record notes only on the showcase plant. This work order is on a real site.</p>
+        <ButtonLink href="/field/voice">Record a note by tag</ButtonLink>
+      </div>
+    );
+  } else {
+    body = <VoiceNoteCapture target={workOrderId} />;
   }
 
-  async function submit() {
-    if (!blob) return;
-    setStage("submitting");
-    try {
-      // Attributed to the signed-in technician; a hardcoded "field_user" made every note anonymous in review.
-      const res = await submitVoiceNote(workOrderId, blob, me?.email || me?.user_id || "field_user");
-      setDuplicate(res.status === "duplicate");
-      setTaskId(res.task_id ?? null);
-      setStage("done");
-    } catch {
-      setStage("error");
-    }
-  }
+  const notFound = state.status === "error" && isNotFound(state.error);
 
   return (
-    <>
     <div data-testid="work-order-voice-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         compact
         className="mb-6"
         title="Voice Note"
-        lede={`Work order ${workOrderId}. Record a field observation. It is transcribed, tagged to this work order and held in the review queue until an engineer verifies it.`}
+        lede="Record what you saw on this job in your own words. The recording is transcribed, filed against the work order and held for an engineer to review."
       />
 
+      {notFound ? (
+        // On its own, not inside the recorder card, and without the context panel for a record that does not exist.
+        <NotFoundState what="work order or asset" id={workOrderId} back={{ label: "Record a note by tag", href: "/field/voice" }} />
+      ) : (
       <div data-testid="work-order-voice-layout" className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <main data-testid="work-order-voice-capture" className="min-w-0 rounded-2xl border border-line bg-surface p-4 shadow-sm sm:p-6">
-      {stage === "record" && (
-        <div className="flex flex-col items-center gap-6 py-8">
-          <VoiceRecorder onBlob={handleBlob} />
-          {blob && (
-            <Button
-              variant="primary"
-              onClick={submit}
-              className="h-[52px] w-full text-subtitle focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              Submit for transcription
-            </Button>
-          )}
-        </div>
-      )}
-
-      {stage === "submitting" && (
-        <div className="flex min-h-[200px] flex-col items-center justify-center gap-3">
-          <span className="inline-flex gap-1.5">
-            {[0, 1, 2].map((i) => (
-              <span
-                key={i}
-                className="size-2 animate-pulse rounded-full bg-muted"
-                style={{ animationDelay: `${i * 0.15}s` }}
-              />
-            ))}
-          </span>
-          <p className="text-body text-muted">Uploading…</p>
-        </div>
-      )}
-
-      {stage === "done" && (
-        <div className="flex flex-col items-center py-8 text-center">
-          <div className="mx-auto grid size-14 place-items-center rounded-full bg-[color-mix(in_srgb,var(--verified)_12%,transparent)]">
-            <Icon name="check" className="size-7 text-verified" />
-          </div>
-          <h2 className="mt-4 text-title font-semibold">{duplicate ? "Already submitted" : "Submitted"}</h2>
-          <p className="mt-2 text-body text-muted">
-            {duplicate ? (
-              "This exact recording is already in the knowledge quarantine, so it was not transcribed again."
-            ) : (
-              <>
-                Transcription is processing.
-                {taskId && (
-                  <> Task <span className="tabular font-medium text-ink">{taskId}</span>.</>
-                )}{" "}
-                The result will appear in the knowledge quarantine once complete.
-              </>
-            )}
-          </p>
-        </div>
-      )}
-
-      {stage === "error" && (
-        <div className="rounded-xl border border-[color-mix(in_srgb,var(--danger)_30%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] p-4 text-center">
-          <p className="text-body font-semibold text-danger">Submission failed</p>
-          <p className="mt-1 text-caption text-muted">
-            Check your connection and try again.
-          </p>
-          <button
-            onClick={() => setStage("record")}
-            className="mt-3 min-h-11 rounded-lg border border-line px-4 py-2 text-body font-medium text-ink hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            Try again
-          </button>
-        </div>
-      )}
-        </main>
+        <section data-testid="work-order-voice-capture" aria-label="Record a voice note" className="min-w-0 rounded-2xl border border-line bg-surface p-4 shadow-sm sm:p-6">
+          {body}
+        </section>
 
         <aside data-testid="work-order-voice-context" className="rounded-xl border border-line bg-surface p-4 shadow-sm lg:sticky lg:top-6">
-          <p className="text-label font-bold uppercase tracking-[0.1em] text-accent">Work order</p>
-          <p className="tabular mt-1 text-title font-semibold text-ink">{workOrderId}</p>
+          <p className="text-label font-semibold text-muted">Work order</p>
+          <p className="tabular mt-1 break-all text-title font-semibold text-ink">{workOrderId}</p>
+          {state.status === "live" && (
+            <p className="mt-1 break-all text-caption text-muted">Asset {state.data.asset_id}</p>
+          )}
           <div className="mt-4 border-t border-line pt-4">
-            <p className="text-label font-semibold text-ink">Quarantine route</p>
-            <p className="mt-1.5 text-caption leading-relaxed text-muted">The transcription stays linked to this work order and requires engineering review before promotion.</p>
+            <p className="text-label font-semibold text-ink">Review before use</p>
+            <p className="mt-1.5 text-caption leading-relaxed text-muted">The transcription stays linked to this work order, and an engineer reviews it before it is promoted.</p>
           </div>
-          <p className="mt-4 rounded-lg bg-surface-2 p-3 text-caption text-muted">State the observed condition, location, and timing. Avoid assumptions about the cause.</p>
+          <p className="mt-4 rounded-lg bg-surface-2 p-3 text-caption text-muted">State the observed condition, location and timing. Avoid assumptions about the cause.</p>
         </aside>
       </div>
+      )}
     </div>
-    </>
   );
 }

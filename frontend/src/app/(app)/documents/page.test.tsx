@@ -1,12 +1,31 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VaultDocument } from "@/lib/types";
 import DocumentsPage from "./page";
 
-const mocks = vi.hoisted(() => ({ getDocuments: vi.fn(), push: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  getDocuments: vi.fn(),
+  push: vi.fn(),
+  redirect: vi.fn((to: string) => { throw new Error(`redirect:${to}`); }),
+}));
 
-vi.mock("@/lib/api", () => ({ getDocuments: mocks.getDocuments, getToken: () => null }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
+vi.mock("@/lib/api", () => ({
+  getDocuments: mocks.getDocuments,
+  getArtifactUrl: vi.fn(),
+  isForbidden: () => false,
+  getToken: () => null,
+}));
+// View file is offered only to roles that can open documents; the registry's own roles all can.
+vi.mock("@/components/use-role", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/use-role")>()),
+  useRole: () => "engineer",
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mocks.push }),
+  usePathname: () => "/documents",
+  useSearchParams: () => new URLSearchParams(),
+  redirect: mocks.redirect,
+}));
 
 function doc(i: number, over: Partial<VaultDocument> = {}): VaultDocument {
   return {
@@ -16,14 +35,16 @@ function doc(i: number, over: Partial<VaultDocument> = {}): VaultDocument {
   };
 }
 
-function respond(items: VaultDocument[]) {
-  mocks.getDocuments.mockImplementation(async (opts: { status?: string } = {}) => {
-    const scoped = opts.status === "active" ? items.filter((d) => d.status === "active") : items;
-    return { data: { items: scoped, total: scoped.length, limit: 100, offset: 0 }, source: "live" };
+/** The page in view is `items`; the count queries (limit 1, by status) answer with whole-vault totals. */
+function respond(items: VaultDocument[], totals = { all: items.length, active: items.filter((d) => d.status === "active").length, superseded: items.filter((d) => d.status === "superseded").length }) {
+  mocks.getDocuments.mockImplementation(async (opts: { status?: string; limit?: number } = {}) => {
+    const total = opts.status === "active" ? totals.active : opts.status === "superseded" ? totals.superseded : totals.all;
+    const page = opts.status ? items.filter((d) => d.status === opts.status) : items;
+    return { data: { items: opts.limit === 1 ? page.slice(0, 1) : page, total, limit: opts.limit ?? 100, offset: 0 }, source: "live" };
   });
 }
 
-const open = (page?: string) => DocumentsPage({ searchParams: Promise.resolve({ page }) });
+const open = (page?: string, state?: string) => DocumentsPage({ searchParams: Promise.resolve({ page, state }) });
 
 describe("DocumentsPage", () => {
   afterEach(() => {
@@ -31,33 +52,35 @@ describe("DocumentsPage", () => {
     vi.clearAllMocks();
   });
 
-  it("paginates a 10k vault to at most 25 rendered rows", async () => {
-    respond(Array.from({ length: 10_000 }, (_, i) => doc(i)));
+  it("renders the server page under one pager, with no second pager inside the table", async () => {
+    respond(Array.from({ length: 25 }, (_, i) => doc(i)), { all: 10_000, active: 10_000, superseded: 0 });
 
     render(await open());
 
-    expect(document.querySelectorAll("tbody tr").length).toBeLessThanOrEqual(25);
-    expect(screen.getByText(/Showing 1–25 of 10000/)).toBeInTheDocument();
+    expect(document.querySelectorAll("tbody tr").length).toBe(25);
+    expect(screen.getAllByText(/^Showing/)).toHaveLength(1);
+    expect(screen.getByText("Showing 1–25 of 10,000")).toBeInTheDocument();
   });
 
-  it("shows vault pills, filters by state, and routes row clicks to the document", async () => {
-    respond([
-      doc(1, { asset_links: ["P-101", "P-102"] }),
-      doc(2, { status: "superseded", file_name: "old.pdf" }),
-    ]);
+  it("counts the whole vault in the tabs, filters on the server, and links each document", async () => {
+    respond([doc(1, { asset_links: ["P-101", "P-102"] }), doc(2, { status: "superseded", file_name: "old.pdf" })], { all: 497, active: 480, superseded: 17 });
 
     render(await open());
 
-    expect(screen.getByTestId("documents-summary")).toHaveTextContent("Active");
+    // One set of counts, on the tabs (a pill strip above them repeated the same three numbers).
+    expect(screen.getByRole("button", { name: /^All\s*497$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Active\s*480$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Superseded\s*17$/ })).toBeInTheDocument();
+    expect(screen.queryByTestId("documents-summary")).not.toBeInTheDocument();
     expect(screen.getByText("2 linked assets")).toBeInTheDocument();
-    // The action renders once the role has loaded (no session here, so it settles on engineer).
     expect(await screen.findByRole("link", { name: "Ingest document" })).toHaveAttribute("href", "/documents/ingest");
 
     fireEvent.click(screen.getByRole("button", { name: /Superseded/ }));
-    await waitFor(() => expect(screen.queryByText("file-1.pdf")).not.toBeInTheDocument());
-    expect(screen.getByText("old.pdf")).toBeInTheDocument();
+    expect(mocks.push).toHaveBeenCalledWith("/documents?state=superseded");
 
-    fireEvent.click(screen.getByText("old.pdf").closest("tr")!);
+    // The file name is a real link, reachable by keyboard; the row click stays as a convenience.
+    expect(screen.getByRole("link", { name: "old.pdf" })).toHaveAttribute("href", "/documents/DOC-2");
+    fireEvent.click(screen.getByText("DOC-2").closest("tr")!);
     expect(mocks.push).toHaveBeenCalledWith("/documents/DOC-2");
   });
 
@@ -79,17 +102,13 @@ describe("DocumentsPage", () => {
     expect(screen.getByText("DOC-1")).toHaveClass("text-muted", "tabular");
   });
 
-  // This previously asserted an <a href={vault_url}>, which LOCKED IN a bug: that
-  // URL is Supabase's /object/authenticated/ endpoint and a browser navigation to
-  // it returns 400, because the required Authorization header cannot be sent. The
-  // download must go through getArtifactUrl() for a signed URL instead.
-  it("gives each row a download action that does not link straight to the vault URL", async () => {
+  // A signed URL through getArtifactUrl(), never a link to the authenticated vault URL (400).
+  it("gives each row a named download action that does not link straight to the vault URL", async () => {
     respond([doc(1, { vault_url: "https://vault.example/doc-1" })]);
 
     render(await open());
 
-    expect(screen.getByRole("button", { name: /download/i })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /download/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download file-1.pdf" })).toBeInTheDocument();
     expect(document.querySelector('[href="https://vault.example/doc-1"]')).toBeNull();
   });
 
@@ -117,17 +136,32 @@ describe("DocumentsPage", () => {
     expect(screen.queryByText(/^[0-9a-f]{8}-/)).not.toBeInTheDocument();
   });
 
-  it("pages the vault and counts the whole vault in the pills, not the page in view", async () => {
-    mocks.getDocuments.mockImplementation(async (opts: { status?: string; offset?: number } = {}) => ({
-      data: { items: [doc(1)], total: opts.status === "active" ? 230 : 250, limit: 100, offset: opts.offset ?? 0 }, source: "live",
-    }));
+  it("pages the vault by query and keeps the counts on the whole vault", async () => {
+    respond([doc(1)], { all: 70, active: 50, superseded: 20 });
 
     render(await open("2"));
 
-    expect(mocks.getDocuments).toHaveBeenCalledWith({ limit: 100, offset: 100 });
-    expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
+    expect(mocks.getDocuments).toHaveBeenCalledWith({ limit: 25, offset: 25, status: undefined });
+    expect(screen.getByText("Showing 26–50 of 70")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Next" })).toHaveAttribute("href", "/documents?page=3");
-    expect(screen.getByRole("link", { name: "Previous" })).toHaveAttribute("href", "/documents?page=1");
-    expect(screen.getByTestId("documents-summary")).toHaveTextContent(/250[\s\S]*230[\s\S]*20/);
+    expect(screen.getByRole("link", { name: "Prev" })).toHaveAttribute("href", "/documents?page=1");
+    expect(screen.getByRole("button", { name: /^All\s*70$/ })).toBeInTheDocument();
+  });
+
+  it("sends a page past the end to the last page instead of crashing", async () => {
+    respond([], { all: 250, active: 250, superseded: 0 });
+
+    await expect(open("9999")).rejects.toThrow("redirect:/documents?page=10");
+  });
+
+  // A filter that matches nothing is not an empty vault: the tabs stay, with no ingest prompt.
+  it("keeps the tabs on an empty filter result instead of calling the vault empty", async () => {
+    respond([], { all: 497, active: 497, superseded: 0 });
+
+    render(await open(undefined, "superseded"));
+
+    expect(screen.getByRole("button", { name: /^Superseded\s*0$/ })).toBeInTheDocument();
+    expect(screen.getByText("No documents match this filter.")).toBeInTheDocument();
+    expect(screen.queryByText("No documents ingested")).not.toBeInTheDocument();
   });
 });

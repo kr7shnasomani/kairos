@@ -50,11 +50,20 @@ describe("EmitPanel", () => {
     renderPanel();
 
     fireEvent.change(screen.getByLabelText("Type"), { target: { value: "shift-handover" } });
+    // The outgoing lead is a person the user names; Emit waits for one, and there is no note to lose.
+    expect(screen.getByRole("button", { name: "Emit" })).toBeDisabled();
+    expect(screen.queryByLabelText("Note")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Outgoing lead"), { target: { value: "Meera Pillai" } });
     fireEvent.click(screen.getByRole("button", { name: "Emit" }));
 
     await waitFor(() => expect(mocks.postShiftHandover).toHaveBeenCalledTimes(1));
-    expect(mocks.postShiftHandover.mock.calls[0][0]).toMatchObject({ incoming_shift_lead_id: "user-42", site_id: "SITE-A" });
-    expect(mocks.postShiftHandover.mock.calls[0][0].incoming_shift_lead_id).not.toBe("shift-B");
+    expect(mocks.postShiftHandover.mock.calls[0][0]).toMatchObject({ incoming_shift_lead_id: "user-42", outgoing_shift_lead_id: "Meera Pillai", site_id: "SITE-A" });
+  });
+
+  it("starts the demo account on a showcase asset, the only kind the API lets it change", () => {
+    render(<EmitPanel siteId="SITE_DEMO" userId="demo-1" demo onEmitted={vi.fn()} />);
+    expect(screen.getByLabelText(/Asset/)).toHaveValue("DEMO-P-1101A");
+    expect(screen.getByText(/showcase DEMO- ids/)).toBeInTheDocument();
   });
 
   it("emits a permit to work over every boundary asset, issued by the signed-in user", async () => {

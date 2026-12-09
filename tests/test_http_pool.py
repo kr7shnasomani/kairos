@@ -89,3 +89,48 @@ def test_task_is_part_of_the_cache_key():
     cache.put(("retrieval.passage", "seal failure"), [2.0])
     assert cache.get(("retrieval.query", "seal failure")) == [1.0]
     assert cache.get(("retrieval.passage", "seal failure")) == [2.0]
+
+
+def test_neo4j_keep_warm_reads_every_tick_and_survives_a_failed_one(monkeypatch):
+    # A page load after a quiet minute waited 0.7 to 6 s for a new routing table and a liveness RESET
+    # per pooled connection before its first Neo4j query; the loop keeps the pool from going cold.
+    import pytest
+
+    from api import dependencies, main
+
+    queries, ticks = [], []
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def run(self, cypher):
+            queries.append(cypher)
+            if len(queries) == 1:
+                raise RuntimeError("Aura blip")  # the next tick must still run
+            return self
+
+        async def consume(self):
+            return None
+
+    class Driver:
+        def session(self, database=None):
+            return Session()
+
+    async def fake_driver(settings):
+        return Driver()
+
+    async def fake_sleep(seconds):
+        ticks.append(seconds)
+        if len(ticks) > 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(dependencies, "get_neo4j_driver", fake_driver)
+    monkeypatch.setattr(main.asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main._neo4j_keep_warm_loop())
+    assert queries == ["RETURN 1"] * 3
+    assert ticks[0] < 30  # under the pool's 30 s liveness window

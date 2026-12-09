@@ -432,7 +432,7 @@ def _rca_fakes(monkeypatch, asset_rows):
     monkeypatch.setattr(search_router, "GraphService", _Graph)
     monkeypatch.setattr(search_router, "LLMService", _LLM)
     monkeypatch.setattr(search_router, "VectorStoreService", _Vec)
-    monkeypatch.setattr(search_router, "document_rows", lambda sb, ids: _async([]))
+    monkeypatch.setattr(search_router, "document_rows", lambda sb, ids, *_cols: _async([]))
     monkeypatch.setattr(search_router, "pending_moc_warnings", lambda sb, s: _async([]))
     return _RecordingSupabase({"assets": asset_rows})
 
@@ -492,7 +492,7 @@ async def test_rca_pack_never_reasons_from_a_test_artifact(monkeypatch):
     monkeypatch.setattr(search_router.LLMService, "rca_synthesize", synthesize)
     rows = [{"document_id": "DOC-REAL", "file_name": "oem_bulletin.pdf"},
             {"document_id": "DOC-QA", "file_name": "test_qa_submission_20260914.txt"}]
-    monkeypatch.setattr(search_router, "document_rows", lambda sb, ids: _async(rows))
+    monkeypatch.setattr(search_router, "document_rows", lambda sb, ids, *_cols: _async(rows))
 
     pack = await _rca({"user_id": "u", "role": "engineer", "site_id": "SITE-A"}, sb)
     assert seen == ["DOC-REAL"]

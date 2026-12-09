@@ -75,6 +75,18 @@ TEST_ASSET_PREFIXES = ("QA-TEST-", "ASSET-TEST-", "ASSET-DEDUP-", "ASSET-EV-", "
 REAL_ASSET_CYPHER = (
     "NONE(p IN [" + ", ".join(f"'{p}'" for p in TEST_ASSET_PREFIXES) + "] WHERE a.asset_id STARTS WITH p)"
 )
+
+
+def real_assets(query, column: str):
+    """PostgREST twin of `REAL_ASSET_CYPHER`: hide rows on a test asset, keep rows with no asset.
+
+    A bare `not.like` drops NULLs, and a row with no asset is real, so the prefixes sit inside an
+    `or` with `is.null`. PostgREST ANDs repeated `or` params, so this composes with `tenant.scope`.
+    """
+    not_test = ",".join(f"{column}.not.like.{p}*" for p in TEST_ASSET_PREFIXES)
+    return query.or_(f"{column}.is.null,and({not_test})")
+
+
 _TEST_ASSET_COUNT_CYPHER = (
     f"MATCH (a:Asset) WHERE NOT {REAL_ASSET_CYPHER} AND {DEMO_VISIBLE_CYPHER} "
     f"AND {SITE_PIN_CYPHER} RETURN count(a) AS n"
@@ -94,6 +106,12 @@ async def excluded_test_asset_count(session, site_id: str | None = None, hide_de
 # query string. Asset knowledge graphs are bounded (60 edges on the largest corpus asset), but
 # chunking keeps this safe for any caller.
 _LOOKUP_CHUNK = 200
+
+
+# Quarantine items written by `tools/e2e_flows.sh --mutate` (a deviation flag on a real asset whose
+# text starts "E2E check"). Hidden on read in the review queue, never deleted. A PostgREST `like`
+# pattern, so `*` is the wildcard.
+TEST_QUARANTINE_CONTENT = "E2E check*"
 
 
 def is_test_artifact(file_name: str | None) -> bool:

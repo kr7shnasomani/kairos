@@ -9,7 +9,12 @@ const documents = {
 
 vi.mock("next/navigation", () => ({ useSearchParams: () => ({ get: () => null }) }));
 vi.mock("@/lib/api", () => ({
-  getDocument: vi.fn(async (id: keyof typeof documents) => ({ data: documents[id] ?? null, source: "api" })),
+  getDocument: vi.fn(async (id: keyof typeof documents) => {
+    // The real fetcher throws on a 404; it does not return null.
+    if (!documents[id]) throw new Error(`Document '${id}' not found in vault (HTTP 404)`);
+    return { data: documents[id], source: "api" };
+  }),
+  isNotFound: (e: unknown) => e instanceof Error && /HTTP 404\)?$/.test(e.message),
 }));
 
 describe("CompareRoute", () => {
@@ -29,5 +34,17 @@ describe("CompareRoute", () => {
     expect(screen.getByTestId("compare-value-authority-a")).not.toHaveClass("bg-[color-mix(in_srgb,var(--caution)_10%,transparent)]");
     expect(screen.getByRole("link", { name: /Open document A/ })).toHaveAttribute("href", "/documents/DOC-A");
     expect(screen.getByRole("link", { name: /Open document B/ })).toHaveAttribute("href", "/documents/DOC-B");
+  });
+
+  // Red team 2026-11-30: a missing id threw past a try with no catch, so nothing rendered, not
+  // even the document that exists.
+  it("shows the document that exists and says which one was not found", async () => {
+    render(<CompareRoute />);
+    fireEvent.change(screen.getByLabelText("Document A"), { target: { value: "DOC-A" } });
+    fireEvent.change(screen.getByLabelText("Document B"), { target: { value: "NOPE" } });
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+
+    expect(await screen.findByText("Document B not found")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open document A/ })).toHaveAttribute("href", "/documents/DOC-A");
   });
 });

@@ -34,13 +34,22 @@ const OVERRIDES: Record<string, string> = {
   rca: "RCA",
   rca_pack_generated: "RCA pack generated",
   eam_source: "EAM source",
+  "drift-cal": "Calibration drift",
+};
+
+// Acronyms keep their capitals inside a humanised label: "ptw_type" read "Ptw type", "id" read "Id".
+const ACRONYMS: Record<string, string> = {
+  id: "ID", ids: "IDs", ptw: "PTW", sop: "SOP", oem: "OEM", sla: "SLA", rca: "RCA", eam: "EAM", moc: "MoC",
+  ocr: "OCR", ner: "NER", pii: "PII", url: "URL", sha256: "SHA-256", pid: "P&ID", sap: "SAP",
 };
 
 /** snake_case / kebab-case → Sentence case. */
 function humanise(value: string): string {
   const spaced = value.replace(/[_-]+/g, " ").trim();
   if (!spaced) return "—";
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  const words = spaced.split(" ").map((w) => ACRONYMS[w.toLowerCase()] ?? w);
+  const text = words.join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** The display form of a coded value. Em dash when absent — never an empty cell. */
@@ -62,4 +71,13 @@ export function labelOf(_domain: LabelDomain, value: string | null | undefined):
 export function plural(count: number, singular: string, pluralForm?: string): string {
   const word = count === 1 ? singular : (pluralForm ?? `${singular}s`);
   return `${count} ${word}`;
+}
+
+
+/** A regulatory framework as people write it: `OISD_117` → "OISD-117", `ISO_45001` → "ISO 45001".
+ *  One map for every compliance page; the hub said "ISO-45001" and the audit pack "ISO 45001". */
+export function frameworkLabel(fw: string | null | undefined): string {
+  if (!fw) return "—";
+  const [body, num] = fw.split("_");
+  return num ? `${body}${body === "ISO" ? " " : "-"}${num}` : fw;
 }

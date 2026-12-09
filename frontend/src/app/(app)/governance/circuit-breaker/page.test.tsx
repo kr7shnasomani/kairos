@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import CircuitBreakerPage from "./page";
 
@@ -32,7 +32,7 @@ describe("CircuitBreakerPage", () => {
     expect(screen.getByTestId("circuit-monitor")).toHaveTextContent("Valve");
     expect(screen.getByTestId("circuit-context")).toHaveTextContent("What triggers a halt?");
     // Halted classes are visually distinct and z-scores never render NaN.
-    expect(screen.getAllByText("halted").length).toBeGreaterThanOrEqual(1);
+    expect(within(screen.getByTestId("circuit-monitor")).getAllByText("Halted").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByTestId("circuit-workspace")).not.toHaveTextContent("NaN");
     expect(screen.getAllByText("3.8σ").length).toBeGreaterThanOrEqual(1);
   });
@@ -51,16 +51,30 @@ describe("CircuitBreakerPage", () => {
     for (const invented of ["Separator", "Instrument", "Vessel", "Pump", "Valve"]) {
       expect(workspace).not.toHaveTextContent(invented);
     }
-    expect(screen.queryAllByText("halted")).toHaveLength(0);
+    expect(screen.queryByTestId("circuit-monitor")).not.toBeInTheDocument();
     expect(workspace).not.toHaveTextContent("NaN");
   });
 
-  it("shows an error banner with retry when the fetcher rejects", async () => {
+  it("on a failed load shows the error alone, never the all-clear", async () => {
     mocks.getCircuitBreaker.mockRejectedValue(new Error("backend down"));
 
     render(<CircuitBreakerPage />);
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument());
-    expect(screen.getByTestId("circuit-workspace")).toHaveTextContent("Couldn’t load circuit-breaker state.");
+    const workspace = screen.getByTestId("circuit-workspace");
+    expect(workspace).toHaveTextContent("Couldn't load the circuit breaker.");
+    // It used to say every path was open, with a green Halted tile, about data it never received.
+    expect(workspace).not.toHaveTextContent(/under watch|No class is held|All classes clear/);
+    expect(screen.queryByTestId("circuit-summary")).not.toBeInTheDocument();
+  });
+
+  it("with no class under watch shows one empty state and no table", async () => {
+    mocks.getCircuitBreaker.mockResolvedValue({ data: { states: [], halted_count: 0 }, source: "live" });
+
+    render(<CircuitBreakerPage />);
+
+    await waitFor(() => expect(screen.getByText("No asset class is under watch.")).toBeInTheDocument());
+    expect(screen.queryByTestId("circuit-monitor")).not.toBeInTheDocument();
+    expect(screen.getByTestId("circuit-context")).toHaveTextContent("No class is held out of the graph.");
   });
 });

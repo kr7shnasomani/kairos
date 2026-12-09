@@ -23,7 +23,7 @@ from typing import Any
 
 import structlog
 
-from api.services.topology import TopologyVerificationService
+from api.services.topology import TopologyVerificationService, is_fixture
 
 log = structlog.get_logger(__name__)
 
@@ -51,7 +51,11 @@ class OtCoverageService:
         )
         if not result.data:
             return None
-        return (result.data[0].get("session_context") or {}).get("topology") or {}
+        ctx = result.data[0].get("session_context") or {}
+        # A fixture is not this drawing's topology, so it says nothing about instrumentation.
+        if is_fixture(ctx):
+            return None
+        return ctx.get("topology") or {}
 
     async def asset_coverage(self, asset_id: str) -> dict[str, Any]:
         """

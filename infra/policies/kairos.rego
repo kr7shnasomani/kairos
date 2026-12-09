@@ -16,7 +16,8 @@ default allow := false
 # engineer       — full read + governance operations; cannot modify MDM without authority
 # reliability    — can promote quarantine items, resolve admin conflicts
 # admin          — full access (the Go connector's internal key resolves to admin)
-# compliance     — read-only access to compliance cockpit, non-conformance and audit trail
+# compliance     — read-only access to compliance cockpit, non-conformance, audit trail and the
+#                  source documents behind them (read_documents; no ingest, no writes)
 # demo           — the public one-click demo identity: sees everything an admin sees (every read_*
 #                  action, including audit, governance and events) and works the showcase plant.
 #                  It holds the write actions below, but policy is only the coarse layer: the API
@@ -44,9 +45,9 @@ default allow := false
 
 roles := {
     "field_worker":  {"read_search", "read_briefs", "ack_brief"},
-    "engineer":      {"read_search", "read_briefs", "ack_brief", "ingest_document", "ingest_event", "read_governance", "read_nonconformance", "read_compliance", "read_audit", "read_documents", "read_events", "resolve_admin_conflict", "read_assets", "write_assets"},
-    "reliability":   {"read_search", "read_briefs", "ingest_document", "ingest_event", "read_governance", "read_nonconformance", "read_compliance", "read_audit", "read_documents", "read_events", "promote_quarantine", "countersign_brief", "resolve_admin_conflict", "read_assets"},
-    "compliance":    {"read_search", "read_compliance", "read_audit", "read_nonconformance", "read_events"},
+    "engineer":      {"read_search", "read_briefs", "ack_brief", "rca_pack", "ingest_document", "ingest_event", "read_governance", "read_nonconformance", "read_compliance", "read_audit", "read_documents", "read_events", "resolve_admin_conflict", "read_assets", "write_assets"},
+    "reliability":   {"read_search", "read_briefs", "rca_pack", "ingest_document", "ingest_event", "read_governance", "read_nonconformance", "read_compliance", "read_audit", "read_documents", "read_events", "promote_quarantine", "countersign_brief", "resolve_admin_conflict", "read_assets"},
+    "compliance":    {"read_search", "read_compliance", "read_audit", "read_nonconformance", "read_events", "read_documents"},
     "demo":          {"read_search", "read_briefs", "read_assets", "read_documents", "read_events", "read_compliance", "read_nonconformance", "read_audit", "read_governance", "read_other", "synthesize", "rca_pack", "answer_feedback", "write_api", "ingest_document", "ingest_event", "write_assets", "promote_quarantine", "resolve_admin_conflict"},
     "admin":         {"*"},
 }
@@ -135,14 +136,16 @@ can_countersign_brief if {
 # above, and the catch-all would otherwise hand every one of them to every authenticated role —
 # which is the same hole as not enforcing reads at all.
 #
-# `synthesize`, `rca_pack` and `answer_feedback` stay OUT of the set on purpose: the five staff roles
-# keep them through this catch-all, and demo gets them only by name in the table.
+# `synthesize` and `answer_feedback` stay OUT of the set on purpose: the five staff roles keep them
+# through this catch-all, and demo gets them only by name in the table. `rca_pack` is IN it (owner
+# decision 2026-11-30): the RCA workspace is a staff page (`use-role.ts`), each run is a paid
+# multi-call investigation, so it is granted by name to engineer, reliability and demo (admin has *).
 # =============================================================================
 
 _sensitive_actions := {
     "promote_quarantine", "countersign_brief", "resolve_admin_conflict", "write_assets",
     "ingest_document", "ingest_event", "read_audit", "read_compliance", "read_governance",
-    "read_nonconformance", "read_documents", "read_events",
+    "read_nonconformance", "read_documents", "read_events", "rca_pack",
     # Asked only for the demo role (see middleware/opa.py `_DEMO_READ_ACTION_MAP`), granted to it
     # by name. In the set so a future enforcement for every role cannot hand them out by default.
     "read_search", "read_briefs", "read_assets", "read_other",
@@ -155,8 +158,8 @@ allow if {
 
 # The compliance auditor is read-only: the catch-all, minus the generic `write_api`. It used to get
 # `write_api` here, so it could lower quarantine confidence, start an LLM elicitation workflow and
-# freeze every unacknowledged brief on an asset. It keeps the Copilot (`synthesize`, `rca_pack`,
-# `answer_feedback`), which only appends to the audit log.
+# freeze every unacknowledged brief on an asset. It keeps the Copilot (`synthesize`,
+# `answer_feedback`), which only appends to the audit log. `rca_pack` is staff-only (see above).
 allow if {
     input.user.role == "compliance"
     not input.action in _sensitive_actions

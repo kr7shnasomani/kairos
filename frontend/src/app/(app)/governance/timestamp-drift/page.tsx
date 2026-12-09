@@ -1,25 +1,51 @@
 "use client";
 
 // Timestamp drift — clock skew between source systems reporting the SAME compound event.
-// Report-only while TIMESTAMP_DRIFT_ENFORCE is off: nothing here opens a conflict.
+// The report never writes: with TIMESTAMP_DRIFT_ENFORCE on, conflicts are opened at ingest only.
+import Link from "next/link";
 import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Icon } from "@/components/icon";
 import { getTimestampDrift, type DriftItem } from "@/lib/api";
 import { fmtRelTime } from "@/lib/format";
 import { useFetch } from "@/lib/use-fetch";
+import { plainError, triggerLabel } from "@/lib/utils";
 
 type Row = DriftItem & Record<string, unknown>;
 
+/** Source systems are stored as `scada` or `sap_pm`; the acronyms among their parts read in capitals. */
+const ACRONYMS = new Set(["cmms", "dcs", "scada", "sap", "pm", "eam", "ptw", "pi", "api", "dms", "erp"]);
+const sourceName = (s: string) =>
+  s.split(/[_\s]+/).filter(Boolean).map((p) => (ACRONYMS.has(p.toLowerCase()) ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1))).join(" ");
+
 const COLUMNS: TableColumn<Row>[] = [
-  { key: "compound_event_id", label: "Compound event", render: (r) => <span className="tabular font-semibold text-ink">{r.compound_event_id}</span> },
-  { key: "sources", label: "Source systems", render: (r) => <span className="text-caption">{r.sources.join(", ")}</span> },
-  { key: "drift_minutes", label: "Drift", align: "right", sortable: true, render: (r) => <span className="tabular font-semibold text-caution">{r.drift_minutes} min</span> },
+  {
+    key: "asset_id", label: "Asset",
+    render: (r) => r.asset_id
+      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} onClick={(e) => e.stopPropagation()} className="tabular whitespace-nowrap font-semibold text-link hover:underline">{r.asset_id}</Link>
+      : <span className="text-muted">None</span>,
+  },
+  {
+    key: "event_types", label: "Event",
+    render: (r) => (
+      <span className="text-caption text-ink" title={`Compound event ${r.compound_event_id}`}>
+        {(r.event_types ?? []).map(triggerLabel).join(", ") || `Event ${r.compound_event_id.slice(0, 8)}`}
+      </span>
+    ),
+  },
+  { key: "sources", label: "Source systems", render: (r) => <span className="text-caption">{r.sources.map(sourceName).join(", ")}</span> },
+  { key: "drift_minutes", label: "Drift", align: "right", sortable: true, render: (r) => <span className="tabular whitespace-nowrap font-semibold text-caution">{Math.round(r.drift_minutes)} min</span> },
   {
     key: "canonical_timestamp", label: "Canonical time",
     render: (r) => r.canonical_timestamp
-      ? <span className="tabular text-caption" title={r.canonical_timestamp}>{fmtRelTime(r.canonical_timestamp)}<span className="text-muted">, {r.canonical_source}</span></span>
-      : <span className="text-muted">—</span>,
+      ? <span className="text-caption" title={r.canonical_timestamp}>{fmtRelTime(r.canonical_timestamp)} by {sourceName(r.canonical_source ?? "")}</span>
+      : <span className="text-muted">None</span>,
   },
-  { key: "action", label: "Action", render: (r) => <StatusBadge tone={r.action === "conflict_opened" ? "caution" : "neutral"} dot={false}>{(r.action ?? "reported_only").replace(/_/g, " ")}</StatusBadge> },
+  {
+    key: "action", label: "Action",
+    render: (r) => r.action === "flagged_at_ingest"
+      ? <StatusBadge tone="caution">Sent for review</StatusBadge>
+      : <StatusBadge tone="neutral">Reported only</StatusBadge>,
+  },
 ];
 
 export default function TimestampDriftPage() {
@@ -29,24 +55,30 @@ export default function TimestampDriftPage() {
 
   return (
     <div data-testid="timestamp-drift-workspace" className="mx-auto max-w-[1400px]">
+      <Link href="/governance" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
+        <Icon name="caret-left" size={15} />
+        Governance
+      </Link>
+
       <PageHeader
+        className="mt-4"
         title="Timestamp Drift"
-        lede="Clock disagreement between systems that recorded the same physical event. Occurred-versus-ingested gaps are history, not drift, and are never counted."
+        lede="Clock disagreement between systems that recorded the same plant event. Use it to find a source system whose clock needs correcting before its times reorder the history."
       />
 
       {state.status === "error" ? (
         <section className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
           <p className="text-body font-medium text-ink">Couldn&apos;t load the drift report.</p>
-          <p className="mt-1 text-caption text-muted">{state.error.message}</p>
+          <p className="mt-1 text-caption text-muted">{plainError(state.error)}</p>
           <Button className="mt-4" onClick={state.retry}>Retry</Button>
         </section>
       ) : (
         <>
-          <div className="mt-6 mesh stagger grid-cols-2 lg:grid-cols-4">
+          <div className="mt-5 mesh stagger grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Compound events checked" value={report?.compound_events_checked} loading={loading} />
             <KpiCard label="Drift detected" value={report?.drift_detected_count} tone={report?.drift_detected_count ? "caution" : "neutral"} loading={loading} />
             <KpiCard label="Tolerance" value={report ? `${report.tolerance_minutes} min` : null} loading={loading} />
-            <KpiCard label="Enforcement" value={report ? (report.enforcement === "enforced" ? "Enforced" : "Advisory") : null} sub={report?.enforcement === "enforced" ? "Opens administrative conflicts" : "Reported only"} loading={loading} />
+            <KpiCard label="Enforcement" value={report ? (report.enforcement === "enforced" ? "Enforced" : "Advisory") : null} sub={report?.enforcement === "enforced" ? "Conflicts opened at ingest" : "Reported only"} loading={loading} />
           </div>
           <div className="mt-6">
             <DataTable
@@ -55,6 +87,7 @@ export default function TimestampDriftPage() {
               keyFn={(r) => r.compound_event_id}
               loading={loading}
               pageSize={25}
+              minWidth={860}
               emptyState={
                 <EmptyState
                   message={report?.compound_events_checked

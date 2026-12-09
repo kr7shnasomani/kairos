@@ -29,13 +29,25 @@ const STAGE_LABEL: Record<DocumentPipelineStage, string> = {
   complete: "Complete", review_required: "Review required", rejected: "Rejected at review", failed: "Failed",
 };
 
+// Mirrors ALLOWED_MIME_TYPES and the 25 MB limit in backend/api/routers/documents.py. Anything
+// else is stored as an opaque download and never extracted, so the picker offers only these.
+const ACCEPT = ".pdf,.png,.jpg,.jpeg,.tif,.tiff,.webp,.txt,.md,.csv,.xlsx,.xls,.ods,.eml,.mbox";
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export default function IngestPage() {
   const role = useRole();
   const fileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [docType, setDocType] = useState<string>("procedure");
   const [assetId, setAssetId] = useState("");
-  const [sourceSystem, setSourceSystem] = useState("manual_upload");
+  // Empty means a manual upload: the field showed the stored code "manual_upload" as its value.
+  const [sourceSystem, setSourceSystem] = useState("");
   const [authority, setAuthority] = useState("4");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +56,10 @@ export default function IngestPage() {
 
   const canIngest = visibleTo(RESOLVE_ROLES, role);
   // Levels 1 to 3 need reliability or admin; the backend caps anyone else to 4, so do not offer them.
-  const canAssert = role !== null && AUTHORITY_ASSERT_ROLES.includes(role);
+  // Same rule as the API: demo acts as reliability there (on showcase rows only).
+  const canAssert = visibleTo(AUTHORITY_ASSERT_ROLES, role);
+  const isDemo = role === "demo";
+  const tooBig = !!file && file.size > MAX_UPLOAD_BYTES;
   const levels = canAssert ? [1, 2, 3, 4, 5] : [4, 5];
   const level = levels.includes(Number(authority)) ? authority : "4";
 
@@ -82,13 +97,14 @@ export default function IngestPage() {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("document_type", docType);
-      fd.append("source_system", sourceSystem);
+      fd.append("source_system", sourceSystem.trim() || "manual_upload");
       fd.append("authority_level", level);
       if (assetId.trim()) fd.append("asset_id", assetId.trim());
       const res = await ingestDocument(fd);
       setResult(res);
-    } catch {
-      setError("Ingestion failed — backend offline or upload rejected.");
+    } catch (err) {
+      // The server's own reason (file too large, unknown asset, the demo fence), not a guess.
+      setError(err instanceof Error ? err.message : "Ingestion failed. Try again.");
     } finally {
       setBusy(false);
     }
@@ -120,17 +136,17 @@ export default function IngestPage() {
 
   return (
     <div data-testid="ingest-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/documents" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
+      <Link href="/documents" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
         <Icon name="caret-left" size={15} />
         Documents
       </Link>
 
-      <PageHeader className="mt-4" title="Ingest a Document" lede="The entry point of the platform. Files are stored byte-for-byte in the immutable vault and run through the extraction pipeline. Identical files (same SHA-256) are de-duplicated, never re-stored." />
+      <PageHeader className="mt-4" title="Ingest a Document" lede="Add a document to the vault, where it is stored byte for byte and read by the extraction pipeline. A file already in the vault (same SHA-256) is recognised, not stored twice." />
 
       {!canIngest && (
         <div className="mt-5 rounded-xl border border-line bg-surface p-5 text-body text-muted">
-          Document ingestion requires the <span className="font-semibold text-ink">engineer</span> or{" "}
-          <span className="font-semibold text-ink">admin</span> role.
+          Document ingestion needs the <span className="font-semibold text-ink">engineer</span>,{" "}
+          <span className="font-semibold text-ink">reliability</span> or <span className="font-semibold text-ink">admin</span> role.
         </div>
       )}
 
@@ -139,22 +155,33 @@ export default function IngestPage() {
         <form data-testid="ingest-intake" onSubmit={handleSubmit} className="mt-6 grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(260px,0.65fr)] lg:items-start">
           <div className="rounded-xl border border-line bg-surface p-4 shadow-sm sm:p-5">
             <div className="mb-4">
-              <p className="text-label font-semibold uppercase tracking-[0.1em] text-accent">Source file</p>
+              <p className="text-label font-semibold uppercase tracking-[0.1em] text-muted">Source file</p>
               <h2 className="mt-1 text-subtitle font-semibold text-ink">Add evidence to the vault</h2>
             </div>
             <button
               data-testid="ingest-file-drop"
               type="button"
               onClick={() => fileRef.current?.click()}
+              // It says "drop" to users, so it takes a dropped file.
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const dropped = e.dataTransfer.files?.[0];
+                if (dropped) setFile(dropped);
+              }}
               className="flex min-h-40 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line bg-surface-2 px-5 py-8 text-center transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,var(--line))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <span className="grid size-11 place-items-center rounded-xl bg-surface text-muted shadow-sm" aria-hidden="true">
                 <Icon name="upload-simple" className="size-6" />
               </span>
               <span className="text-body font-semibold text-ink">{file ? file.name : "Choose a source file"}</span>
-              <span className="text-label text-muted">{file ? `${(file.size / 1024).toFixed(0)} KB selected` : "PDF, image, scanned form, or P&ID"}</span>
+              <span className={tooBig ? "text-label text-danger" : "text-label text-muted"}>
+                {file
+                  ? tooBig ? `${fmtBytes(file.size)}, over the 25 MB limit` : `${fmtBytes(file.size)} selected`
+                  : "PDF, image, spreadsheet, text or email, up to 25 MB"}
+              </span>
             </button>
-            <input ref={fileRef} type="file" className="hidden" aria-label="Document file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            <input ref={fileRef} type="file" accept={ACCEPT} className="hidden" aria-label="Document file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
 
             <div data-testid="ingest-metadata" className="mt-5 border-t border-line pt-5">
               <p className="mb-3 text-label font-semibold uppercase tracking-[0.1em] text-muted">Evidence metadata</p>
@@ -183,27 +210,28 @@ export default function IngestPage() {
                 {!canAssert && <p className="mt-1 text-label text-muted">Levels 1 to 3 need the reliability or admin role.</p>}
                 </div>
                 <label className="block text-caption">
-                  <span className="font-semibold text-ink">Asset link <span className="font-normal text-muted">(optional)</span></span>
-                  <input value={assetId} onChange={(e) => setAssetId(e.target.value)} placeholder="EQ-101" className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body sm:min-h-9" />
+                  {/* The demo account files uploads against a showcase asset; the API refuses one without. */}
+                  <span className="font-semibold text-ink">Asset link {isDemo ? <span className="font-normal text-muted">(a DEMO- asset, required)</span> : <span className="font-normal text-muted">(optional)</span>}</span>
+                  <input value={assetId} onChange={(e) => setAssetId(e.target.value)} required={isDemo} placeholder={isDemo ? "DEMO-P-1101A" : "EQ-101"} className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body sm:min-h-9" />
                 </label>
                 <label className="block text-caption">
                   <span className="font-semibold text-ink">Source system</span>
-                  <input value={sourceSystem} onChange={(e) => setSourceSystem(e.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body sm:min-h-9" />
+                  <input value={sourceSystem} onChange={(e) => setSourceSystem(e.target.value)} placeholder="Manual upload" className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body sm:min-h-9" />
                 </label>
               </div>
             </div>
 
             <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-line pt-4">
-              <Button type="submit" variant="primary" disabled={!file || busy}>{busy ? "Uploading…" : "Ingest document"}</Button>
-              {error && <span className="text-body text-danger">{error}</span>}
+              <Button type="submit" variant="primary" disabled={!file || tooBig || busy}>{busy ? "Uploading…" : "Ingest document"}</Button>
+              {error && <span role="alert" className="text-body text-danger">{error}</span>}
             </div>
           </div>
 
           <aside data-testid="ingest-guide" className="rounded-xl border border-line bg-surface p-4 shadow-sm sm:p-5">
-            <p className="text-label font-semibold uppercase tracking-[0.1em] text-accent">What happens next</p>
+            <p className="text-label font-semibold uppercase tracking-[0.1em] text-muted">What happens next</p>
             <ol className="mt-3 divide-y divide-line">
               {[
-                ["Vault storage", "Hash, deduplicate, and retain the source byte-for-byte."],
+                ["Vault storage", "Hash, deduplicate, and retain the source byte\u2011for\u2011byte."],
                 ["Extraction", "Read text and identify equipment, events, and technical entities."],
                 ["Knowledge linking", "Connect verified evidence to the graph and search indexes."],
               ].map(([title, detail], index) => (
@@ -262,8 +290,8 @@ export default function IngestPage() {
             </div>
             {/* A held document is not a quarantine item — the review happens on the document itself. */}
             {status?.stage === "review_required" && (
-              <Link href={`/documents/${result.document_id}`} className="mt-2 inline-block text-caption text-accent underline hover:no-underline">
-                Held by the OCR confidence gate — review the scan on the document ↗
+              <Link href={`/documents/${encodeURIComponent(result.document_id)}`} className="mt-2 inline-block text-caption text-link underline hover:no-underline">
+                Held by the OCR confidence gate. Review the scan on the document ↗
               </Link>
             )}
           </div>

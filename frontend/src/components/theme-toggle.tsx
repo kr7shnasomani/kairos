@@ -1,93 +1,112 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
 type Theme = "light" | "dark";
 
-/** Flips the single Kairos UI between its light and dark palettes. */
-export function ThemeToggle({ className = "" }: { className?: string }) {
-  const [theme, setTheme] = useState<Theme>("light");
-
-  useEffect(() => {
-    // Mount-once sync of the pre-hydration <html data-theme> into React state.
-    const current = document.documentElement.getAttribute("data-theme");
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- reading external DOM state on mount is what effects are for
-    if (current === "dark" || current === "light") setTheme(current);
-  }, []);
-
-  function toggle() {
-    const next: Theme = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    const apply = () => {
-      document.documentElement.setAttribute("data-theme", next);
-      try { localStorage.setItem("kairos-theme", next); } catch { /* no-op */ }
-    };
-    // Crossfade the palette flip where the browser supports it. A hard swap of
-    // every surface at once reads as a glitch; the snapshot fade reads as a change
-    // of light. Unsupported browsers and reduced-motion users get the instant swap.
-    const startViewTransition = document.startViewTransition?.bind(document);
-    if (!startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      apply();
-      return;
+// The <html> attributes are the one source of truth: the pre-hydration script sets them, these
+// controls and the command palette change them. A control that kept its own copy went stale when
+// the palette flipped the theme, and its next click did nothing.
+function subscribe(onChange: () => void) {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-contrast"] });
+  // Another tab changed the preference: apply it here too.
+  function onStorage(e: StorageEvent) {
+    if (e.key === "kairos-theme" && (e.newValue === "dark" || e.newValue === "light")) {
+      document.documentElement.setAttribute("data-theme", e.newValue);
+    } else if (e.key === "kairos-contrast") {
+      if (e.newValue === "high") document.documentElement.setAttribute("data-contrast", "high");
+      else document.documentElement.removeAttribute("data-contrast");
     }
-    startViewTransition(apply);
   }
+  window.addEventListener("storage", onStorage);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("storage", onStorage);
+  };
+}
 
-  const isDark = theme === "dark";
+const isDarkNow = () => document.documentElement.getAttribute("data-theme") === "dark";
+const isHighNow = () => document.documentElement.getAttribute("data-contrast") === "high";
 
+/** Flips light and dark, from whatever the page shows now. Shared with the command palette. */
+export function toggleTheme() {
+  const next: Theme = isDarkNow() ? "light" : "dark";
+  const apply = () => {
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("kairos-theme", next); } catch { /* no-op */ }
+  };
+  // Crossfade the palette flip where the browser supports it. A hard swap of every surface at once
+  // reads as a glitch; the snapshot fade reads as a change of light. Unsupported browsers and
+  // reduced-motion users get the instant swap.
+  const startViewTransition = document.startViewTransition?.bind(document);
+  if (!startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    apply();
+    return;
+  }
+  startViewTransition(apply);
+}
+
+function toggleContrast() {
+  const next = !isHighNow();
+  if (next) document.documentElement.setAttribute("data-contrast", "high");
+  else document.documentElement.removeAttribute("data-contrast");
+  try { localStorage.setItem("kairos-contrast", next ? "high" : ""); } catch { /* no-op */ }
+}
+
+/** A labelled on/off switch with a visible thumb, for a settings row. */
+function PillSwitch({ on, onClick, label }: { on: boolean; onClick: () => void; label: string }) {
   return (
     <button
       type="button"
-      onClick={toggle}
       role="switch"
-      aria-checked={isDark}
-      aria-label={`Switch to ${isDark ? "light" : "dark"} mode`}
-      title={`Switch to ${isDark ? "light" : "dark"} mode`}
-      className={cn("grid size-8 place-items-center text-muted transition-colors hover:bg-surface-2 hover:text-ink", className)}
+      aria-checked={on}
+      aria-label={label}
+      onClick={onClick}
+      className="inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-1 text-caption font-medium text-muted"
     >
-      {isDark ? (
-        <Icon name="sun" size={15} />
-      ) : (
-        <Icon name="moon" size={15} />
-      )}
+      <span aria-hidden="true" className="tabular w-6 text-right">{on ? "On" : "Off"}</span>
+      <span
+        aria-hidden="true"
+        className={cn(
+          "relative inline-flex h-6 w-11 items-center border transition-colors duration-150 ease-out",
+          on ? "border-accent bg-accent" : "border-muted bg-surface",
+        )}
+      >
+        <span className={cn("inline-block size-4 transition-transform duration-150 ease-out", on ? "translate-x-[22px] bg-canvas" : "translate-x-[3px] bg-muted")} />
+      </span>
     </button>
   );
 }
 
-/** Sunlight / high-contrast toggle — third palette for outdoor legibility. */
-export function ContrastToggle({ className = "" }: { className?: string }) {
-  const [high, setHigh] = useState(false);
-
-  useEffect(() => {
-    // Mount-once sync of the pre-hydration <html data-contrast> into React state.
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- reading external DOM state on mount is what effects are for
-    setHigh(document.documentElement.getAttribute("data-contrast") === "high");
-  }, []);
-
-  function toggle() {
-    const next = !high;
-    setHigh(next);
-    if (next) {
-      document.documentElement.setAttribute("data-contrast", "high");
-    } else {
-      document.documentElement.removeAttribute("data-contrast");
-    }
-    try { localStorage.setItem("kairos-contrast", next ? "high" : ""); } catch { /* no-op */ }
-  }
+/** Light or dark. `appearance="switch"` is the settings row; the default is the compact icon button
+ *  in the account menu and on the login page. */
+export function ThemeToggle({ className = "", appearance = "icon" }: { className?: string; appearance?: "icon" | "switch" }) {
+  const isDark = useSyncExternalStore(subscribe, isDarkNow, () => false);
+  if (appearance === "switch") return <PillSwitch on={isDark} onClick={toggleTheme} label="Dark mode" />;
 
   return (
     <button
       type="button"
-      onClick={toggle}
+      onClick={toggleTheme}
       role="switch"
-      aria-checked={high}
-      aria-label={high ? "Disable sunlight mode" : "Enable sunlight mode"}
-      title={high ? "Disable sunlight mode" : "Sunlight / high-contrast mode"}
-      className={cn("grid size-8 place-items-center text-muted transition-colors hover:bg-surface-2", high ? "text-caution" : "hover:text-ink", className)}
+      aria-checked={isDark}
+      // A switch announces its own on/off state, so the name stays fixed; a label that also
+      // flipped ("Switch to light mode") said the state twice and contradicted itself.
+      aria-label="Dark mode"
+      title={`Switch to ${isDark ? "light" : "dark"} mode`}
+      className={cn("grid size-11 place-items-center text-muted transition-colors hover:bg-surface-2 hover:text-ink", className)}
     >
-      <Icon name="sun" size={15} />
+      {isDark ? <Icon name="sun" size={15} /> : <Icon name="moon" size={15} />}
     </button>
   );
+}
+
+/** High contrast: a switch on top of light or dark, not a third theme. Stronger text, borders and
+ *  status colours for a tablet read in direct sun. */
+export function ContrastToggle() {
+  const high = useSyncExternalStore(subscribe, isHighNow, () => false);
+  return <PillSwitch on={high} onClick={toggleContrast} label="High contrast" />;
 }

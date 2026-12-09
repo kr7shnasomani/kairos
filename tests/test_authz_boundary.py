@@ -115,7 +115,8 @@ def test_unverifiable_token_is_not_a_user(monkeypatch):
     deps._auth_cache.clear()
 
     def _boom(*a, **k):
-        raise RuntimeError("supabase says no")
+        from gotrue.errors import AuthInvalidJwtError
+        raise AuthInvalidJwtError("supabase says no")
 
     monkeypatch.setattr(deps, "create_client", _boom)
     assert asyncio.run(resolve_token("garbage", _settings())) is None
@@ -265,9 +266,11 @@ def test_demo_role_has_an_explicit_allow_list_and_is_not_in_the_catch_all():
     assert "demo" not in catch_all[catch_all.index("allow if"):]
     sensitive = text[text.index("_sensitive_actions :="):]
     sensitive = sensitive[: sensitive.index("}")]
-    for action in ("read_audit", "read_governance", "read_events", "read_other", "read_search"):
+    # `rca_pack` is sensitive since 2026-11-30: a paid run, granted by name to the staff roles that
+    # can open /rca (test_sec_authz.test_the_paid_rca_run_is_staff_only_like_the_rca_page).
+    for action in ("read_audit", "read_governance", "read_events", "read_other", "read_search", "rca_pack"):
         assert f'"{action}"' in sensitive
-    for action in ("synthesize", "rca_pack", "answer_feedback"):
+    for action in ("synthesize", "answer_feedback"):
         assert f'"{action}"' not in sensitive  # the staff roles keep these through the catch-all
 
 
@@ -337,8 +340,9 @@ def test_every_write_route_the_demo_role_can_reach_is_one_the_fence_lists():
             action = action_for(method, concrete, "demo")
             if action in granted and (method, path) not in tenant.DEMO_WRITE_ALLOWED:
                 unlisted_but_policy_admitted.add((method, path))
-    # Policy admits these through `write_api`; the fence (and an admin-only role gate) refuse them.
-    assert unlisted_but_policy_admitted == {("POST", "/governance/model-gate/run")}
+    # Policy admits these through `write_api`; the fence refuses them: the model gate is admin-only, and
+    # the demo cannot start an off-boarding programme (owner call 2026-12-06, status.md P62).
+    assert unlisted_but_policy_admitted == {("POST", "/governance/model-gate/run"), ("POST", "/elicitation/offboarding")}
 
 
 def test_the_fence_is_installed_on_the_app_so_an_unlisted_write_route_stays_closed_to_demo():

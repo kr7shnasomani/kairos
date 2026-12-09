@@ -1,7 +1,7 @@
 "use client";
 
-// Model-gate dashboard — precision/recall gate on the validation corpus; a
-// failed run blocks model promotion. KPI strip (latest run) → pass-mix donut +
+// Model-gate dashboard — precision/recall gate on the validation corpus; a failed run is reported,
+// and halts the regressed classes only when MODEL_GATE_ENFORCE is on. KPI strip (latest run) → pass-mix donut +
 // quality trend → paginated run history table. One useFetch drives every zone.
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,12 +10,12 @@ import { CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, Tooltip, X
 import { AXIS, ChartContainer, GRID, downsample } from "@/components/charts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
 import { Button, DataTable, EmptyState, MetricCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
-import type { Fetched } from "@/lib/api";
 import { getModelGateHistory, runModelGate } from "@/lib/api";
 import { fmtNum, fmtPct, fmtRelTime } from "@/lib/format";
 import { useReducedMotion } from "@/lib/motion";
 import type { ModelGateResult } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
+import { plainError } from "@/lib/utils";
 import { useRole, ADMIN_VIEW_ROLES } from "@/components/use-role";
 import { DemoGate } from "@/components/demo-gate";
 
@@ -25,19 +25,11 @@ import { Icon } from "@/components/icon";
 // 72% run as below threshold and coloured it red.
 const GATE_RULE = "fails if any entity type regresses";
 
-// ── Demo fixture (backend offline) ────────────────────────────────────────────
-/**
- * History rows. Live-but-empty stays empty (EmptyState).
- *
- * There is no fixture fallback: this page previously substituted FIXTURE_HISTORY — invented
- * runs with made-up F1 values (0.825, 0.775) — when the fetch failed. On the one page whose
- * whole purpose is to show *measured* model evidence, that is the most damaging place in the
- * app to fabricate. `getModelGateHistory` now throws and useFetch renders error+retry.
- */
-async function fetchHistory(): Promise<Fetched<ModelGateResult[]>> {
-  const res = await getModelGateHistory();
-  return { data: res.data?.history ?? [], source: "live" };
-}
+// No fixture fallback: this page once showed invented runs when the fetch failed, the most damaging
+// place in the app to fabricate. `getModelGateHistory` throws and useFetch renders error+retry.
+
+/** A SUSPECT run fell back off the model under test, so its F1 is a ceiling, not a score: it never counts as a pass. */
+const suspect = (r: ModelGateResult) => r.validity === "SUSPECT";
 
 /** ModelGateResult re-mapped so it satisfies DataTable's Record constraint. */
 type GateRow = Pick<ModelGateResult, keyof ModelGateResult>;
@@ -66,15 +58,18 @@ const COLUMNS: TableColumn<GateRow>[] = [
     <span className="tabular font-semibold" style={{ color: r.passed ? "var(--verified)" : "var(--danger)" }}>{fmtPct(r.f1)}</span>
   ) },
   { key: "corpus_size", label: "Corpus", className: "text-right", sortValue: (r) => r.corpus_size ?? -1, render: (r) => <span className="tabular text-muted">{fmtNum(r.corpus_size)}</span> },
-  { key: "passed", label: "Gate", render: (r) => <StatusBadge tone={r.passed ? "verified" : "danger"}>{r.passed ? "passed" : "failed"}</StatusBadge> },
+  { key: "passed", label: "Gate", render: (r) => suspect(r)
+    ? <span title="Some extractions fell back off the model under test, so this score is a ceiling."><StatusBadge tone="caution">Suspect</StatusBadge></span>
+    : <StatusBadge tone={r.passed ? "verified" : "danger"}>{r.passed ? "Passed" : "Failed"}</StatusBadge> },
 ];
 
 export default function ModelGatePage() {
   // reloadKey lets a completed run refresh every zone (KPIs, charts, table) via useFetch's deps.
   const [reloadKey, setReloadKey] = useState(0);
-  const state = useFetch(fetchHistory, [reloadKey]);
+  const state = useFetch(getModelGateHistory, [reloadKey]);
   const loading = state.status === "loading";
-  const history = state.status === "live" ? state.data : null;
+  const gate = state.status === "live" ? state.data : null;
+  const history = gate?.history ?? null;
   const reduced = useReducedMotion();
   const role = useRole();
   const isAdmin = role !== null && ADMIN_VIEW_ROLES.includes(role);
@@ -94,8 +89,11 @@ export default function ModelGatePage() {
     [history],
   );
   const latest = rows[0] ?? null;
-  const passedCount = rows.filter((r) => r.passed).length;
-  const passRate = rows.length > 0 ? passedCount / rows.length : null;
+  const measured = rows.filter((r) => !suspect(r));
+  const passedCount = measured.filter((r) => r.passed).length;
+  const suspectCount = rows.length - measured.length;
+  const passRate = measured.length > 0 ? passedCount / measured.length : null;
+  const scope = gate && gate.total > rows.length ? `Latest ${rows.length} of ${gate.total} runs` : "All recorded runs";
 
   // Oldest-first for the trend axis; capped at 500 points.
   const trend = useMemo(
@@ -142,11 +140,11 @@ export default function ModelGatePage() {
       const msg = e instanceof Error ? e.message : "";
       const code = msg.match(/HTTP (\d+)/)?.[1];
       if (code === "403") {
-        setRunError("You don't have permission to run the gate — this action is admin-only.");
+        setRunError("Only an admin can run the gate.");
       } else if (code) {
-        setRunError(`Couldn't trigger the run — the server returned ${code}. Try again.`);
+        setRunError(`Couldn't start the run. The server returned ${code}. Try again.`);
       } else {
-        setRunError("Couldn't reach the backend — check your connection and retry.");
+        setRunError("Couldn't reach the server. Check your connection and try again.");
       }
     } finally {
       setRunning(false);
@@ -163,11 +161,11 @@ export default function ModelGatePage() {
       <PageHeader
         className="mt-4"
         title="Model Gate"
-        lede="Precision / recall gate on the validation corpus. A failed run blocks model promotion. Runs are triggered manually or by the nightly Temporal workflow."
+        lede="Scores the extraction model's precision and recall on the validation corpus. An admin starts each run before a new model is promoted."
         actions={
           // Running the gate is admin-only on the backend (403 otherwise), so only
           // admins see the trigger. Everyone else views history read-only.
-          isAdmin ? (
+          isAdmin && state.status !== "error" ? (
             <DemoGate>
               <Button variant="primary" onClick={handleRun} disabled={running || queued} className="min-h-11">
                 {running ? "Triggering…" : queued ? "Running…" : "Run gate now"}
@@ -179,7 +177,7 @@ export default function ModelGatePage() {
 
       {queued && (
         <p className="mt-2 text-caption text-accent">
-          Gate run queued — it evaluates the NER model over the validation corpus and takes ~2–3 minutes. This page refreshes automatically when the run lands.
+          Gate run queued. It scores the extraction model over the validation corpus in about 2 to 3 minutes, and this page refreshes when the run lands.
         </p>
       )}
       {runError && <p className="mt-2 text-caption text-danger">{runError}</p>}
@@ -187,28 +185,40 @@ export default function ModelGatePage() {
       {state.status === "error" ? (
         <section data-testid="model-gate-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
           <p className="text-body font-medium text-ink">Couldn&apos;t load gate history.</p>
-          <p className="mt-1 text-caption text-muted">{state.error.message}</p>
-          <button type="button" onClick={state.retry} className="mt-4 inline-flex min-h-11 items-center rounded-lg border border-line bg-surface-2 px-4 text-caption font-medium text-ink transition-colors hover:bg-canvas">
-            Retry
-          </button>
+          <p className="mt-1 text-caption text-muted">{plainError(state.error)}</p>
+          <Button className="mt-4" onClick={state.retry}>Retry</Button>
         </section>
       ) : (
         <>
+          {gate && (
+            <div className="mt-5 flex flex-wrap items-center gap-2 text-caption text-muted">
+              <StatusBadge tone={gate.enforced ? "caution" : "neutral"}>{gate.enforced ? "Enforced" : "Report only"}</StatusBadge>
+              <span>{gate.enforced ? "A failed run halts the asset classes it regressed on." : "A failed run is reported, not enforced."}</span>
+            </div>
+          )}
           {/* KPI strip — latest run quality + pass rate across history */}
-          <div data-testid="model-gate-summary" className="mt-5 mesh stagger sm:grid-cols-2 xl:grid-cols-4">
-            <MetricCard label="Precision" value={fmtPct(latest?.precision)} sub="latest run" tone="accent" loading={loading} />
-            <MetricCard label="Recall" value={fmtPct(latest?.recall)} sub="latest run" tone="info" loading={loading} />
-            <MetricCard label="F1" value={fmtPct(latest?.f1)} sub={GATE_RULE} tone="neutral" loading={loading} />
-            <MetricCard label="Pass rate" value={fmtPct(passRate)} sub={`${passedCount} of ${rows.length} runs`} tone={!latest ? "neutral" : latest.passed ? "verified" : "danger"} loading={loading} />
+          <div data-testid="model-gate-summary" className="mt-4 mesh stagger grid-cols-2 xl:grid-cols-4">
+            <MetricCard label="Precision" value={fmtPct(latest?.precision)} sub={latest ? "Latest run" : undefined} tone={latest ? "accent" : "neutral"} loading={loading} />
+            <MetricCard label="Recall" value={fmtPct(latest?.recall)} sub={latest ? "Latest run" : undefined} tone={latest ? "info" : "neutral"} loading={loading} />
+            <MetricCard label="F1" value={fmtPct(latest?.f1)} sub={latest ? GATE_RULE : undefined} tone="neutral" loading={loading} />
+            <MetricCard
+              label="Pass rate"
+              value={fmtPct(passRate)}
+              sub={measured.length > 0 ? `${passedCount} of ${measured.length} runs${suspectCount ? `, ${suspectCount} suspect` : ""}` : undefined}
+              tone={!latest || suspect(latest) ? "neutral" : latest.passed ? "verified" : "danger"}
+              loading={loading}
+            />
           </div>
 
-          {/* Pass mix + quality trend — asymmetric 2fr/3fr split */}
+          {/* Pass mix + quality trend — asymmetric 2fr/3fr split. With no run, the table's empty state says so once. */}
+          {(loading || rows.length > 0) && (
           <div data-testid="model-gate-layout" className="mt-5 grid items-start gap-6 lg:grid-cols-[2fr_3fr]">
-            <ChartContainer title="Pass mix" sub="All recorded runs" height={240} collapsible loading={loading} empty={rows.length === 0 ? "No gate run recorded yet." : undefined}>
+            <ChartContainer title="Pass mix" sub={scope} height={240} collapsible loading={loading}>
               <PieChart>
-                <Pie data={[{ name: "Passed", value: passedCount }, { name: "Failed", value: rows.length - passedCount }]} dataKey="value" nameKey="name" cy="45%" innerRadius={60} outerRadius={90} paddingAngle={2} stroke="none" isAnimationActive={!reduced}>
-                  <Cell fill="var(--verified)" />
-                  <Cell fill="var(--danger)" />
+                <Pie data={[{ name: "Passed", value: passedCount }, { name: "Failed", value: measured.length - passedCount }, { name: "Suspect", value: suspectCount }].filter((d) => d.value > 0)} dataKey="value" nameKey="name" cy="45%" innerRadius={60} outerRadius={90} paddingAngle={2} stroke="none" isAnimationActive={!reduced}>
+                  {[{ name: "Passed", fill: "var(--verified)", n: passedCount }, { name: "Failed", fill: "var(--danger)", n: measured.length - passedCount }, { name: "Suspect", fill: "var(--caution)", n: suspectCount }]
+                    .filter((d) => d.n > 0)
+                    .map((d) => <Cell key={d.name} fill={d.fill} />)}
                 </Pie>
                 <text x="50%" y="45%" dy={-4} textAnchor="middle" dominantBaseline="middle" className="tabular" style={{ fill: "var(--ink)", fontSize: 22, fontWeight: 600 }}>{rows.length}</text>
                 <text x="50%" y="45%" dy={16} textAnchor="middle" dominantBaseline="middle" style={{ fill: "var(--muted)", fontSize: 11 }}>runs</text>
@@ -216,7 +226,7 @@ export default function ModelGatePage() {
                 <Tooltip content={<ChartTooltip />} />
               </PieChart>
             </ChartContainer>
-            <ChartContainer title="Quality trend" sub="Precision / recall / F1 per run" height={240} collapsible loading={loading} empty={rows.length === 0 ? "No gate run recorded yet." : undefined}>
+            <ChartContainer title="Quality trend" sub="Precision, recall and F1 per run" height={240} collapsible loading={loading}>
               <LineChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid {...GRID} />
                 <XAxis dataKey="day" {...AXIS} minTickGap={24} />
@@ -229,6 +239,7 @@ export default function ModelGatePage() {
               </LineChart>
             </ChartContainer>
           </div>
+          )}
 
           {/* Full run history */}
           <section data-testid="model-gate-history" className="mt-5">

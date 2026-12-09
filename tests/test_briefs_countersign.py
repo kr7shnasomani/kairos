@@ -59,12 +59,17 @@ class FakeSupabase:
 
     def table(self, name: str):
         rows = [self._brief_row] if (name == "briefs" and self._brief_row) else []
+        if name == "assets":
+            # The permit's asset sits on the countersigner's site (the site check since 2026-11-30).
+            rows = [{"site_id": "SITE_001"}]
         return _Query(name, rows, self.sink, self._lost_race)
 
 
 def _brief(**overrides) -> dict:
     row = {
         "brief_id": "b-1",
+        "asset_id": "EQ-101",
+        "recipient_user_id": ENGINEER["user_id"],
         "requires_countersignature": True,
         "acknowledged_by": ENGINEER["user_id"],
         "acknowledged_at": None,
@@ -170,3 +175,23 @@ async def test_countersigner_is_not_the_recipient_and_must_still_succeed():
 
     assert result["status"] == "acknowledged"
     assert result["countersigned_by"] == RELIABILITY["user_id"]
+
+
+async def test_a_permit_on_another_site_cannot_be_countersigned():
+    """Red team 2026-11-30: the countersign route was role-scoped only, so a reliability engineer on
+    one site could sign another site's permit."""
+    import pytest
+    from fastapi import HTTPException
+
+    class OtherSite(FakeSupabase):
+        def table(self, name: str):
+            if name == "assets":
+                return _Query(name, [{"site_id": "SITE_002"}], self.sink)
+            return super().table(name)
+
+    sb = OtherSite(_brief(recipient_user_id="someone-on-site-2"))
+    with pytest.raises(HTTPException) as exc:
+        await countersign_brief("b-1", sb, RELIABILITY)
+    assert exc.value.status_code == 404
+    assert "updates" not in sb.sink
+

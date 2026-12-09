@@ -25,6 +25,58 @@ log = structlog.get_logger(__name__)
 # in these groups is confirmed, the drawing's topology is not canonical.
 SAFETY_CRITICAL_GROUPS = frozenset({"isolation_boundaries", "instrumentation_loops"})
 
+# The vision model was unavailable and a stand-in topology was stored. It is not engineering data
+# for that drawing: it never counts as verified, never feeds coverage, and cannot be verified.
+FIXTURE_SOURCE = "demo_fixture"
+
+
+def is_fixture(manifest_context: dict | None) -> bool:
+    """True when a topology manifest's `session_context` marks a fixture, not an extraction."""
+    return (manifest_context or {}).get("topology_source") == FIXTURE_SOURCE
+
+
+async def fixture_document_ids(supabase) -> set[str] | None:
+    """Documents whose stored topology is a fixture. Their elements may carry `verified` edges in
+    the graph (the demo loader once confirmed them), so every reader of verified topology (the
+    Copilot's topology evidence, permit briefs, RCA evidence) drops elements from these documents.
+
+    Returns None when the lookup fails. Callers must then fail closed (`fixture_exclusions`): an
+    empty set here would have let a stand-in drawing's isolation points into a permit brief."""
+    try:
+        rows = await asyncio.to_thread(
+            lambda: supabase.table("quarantine_items")
+            .select("content")
+            .like("content", "PID_TOPOLOGY_MANIFEST:*")
+            .eq("session_context->>topology_source", FIXTURE_SOURCE)
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001 - callers fail closed on None, a brief or answer still renders
+        log.warning("topology.fixture_lookup_failed", error=str(exc))
+        return None
+    return {r["content"].split(":", 1)[1] for r in (rows.data or []) if ":" in (r.get("content") or "")}
+
+
+def fixture_exclusions(fixtures: set[str] | None, rows: list[dict]) -> set[str]:
+    """Document ids to keep out of evidence. When the fixture lookup failed, every P&ID drawing in
+    `rows` (they need a `document_type` column), since any of them could be a fixture."""
+    if fixtures is not None:
+        return fixtures
+    return {r["document_id"] for r in rows if r.get("document_type") == "pid_drawing"}
+
+
+def as_fixture(summary: dict[str, Any], statuses: dict[str, dict[str, Any]]) -> tuple[dict, dict]:
+    """The summary and per-element states for a fixture: nothing verified, never canonical. A fixture
+    once showed "Canonical, safety-critical topology confirmed, 11 of 11" on a real drawing."""
+    unverified = {k: {**v, "verification_status": "unverified"} for k, v in statuses.items()}
+    return {
+        **summary,
+        "verification_status": "unverified",
+        "elements_verified": 0,
+        "elements_disputed": 0,
+        "safety_critical_verified": 0,
+        "canonical_ready": False,
+    }, unverified
+
 # An engineer's decision → the quarantine lifecycle state it maps onto.
 # "corrected" is a confirmation carrying an edit, so it promotes like "confirmed".
 _DECISION_TO_REVIEW_STATUS = {

@@ -1,4 +1,4 @@
-# Kairos — Frontend Reference
+# Frontend
 
 Next.js 16 · React 19 · TypeScript · Tailwind CSS 4 · Docker
 
@@ -38,10 +38,11 @@ frontend/
 │   │   ├── landing-fonts.ts         # Instrument Sans + DM Sans, landing-only (next/font)
 │   │   ├── _landing/                # landing pieces: hero-visual.tsx, mocks.tsx (capability mocks), tech.tsx (stack logos)
 │   │   ├── globals.css              # Design tokens (app: --accent/--ink/…; landing: --lp-* scoped)
-│   │   ├── not-found.tsx            # On-theme 404 page
+│   │   ├── not-found.tsx            # Standalone 404 for an unknown URL: its own <main> and title, links to the workspace and home
+│   │   ├── global-error.tsx         # Last-resort boundary: own <html>, imports globals.css, applies the saved theme
 │   │   ├── login/page.tsx           # Login screen (real auth → POST /auth/login)
 │   │   └── (app)/                   # Authenticated route group — wrapped in <AppShell>
-│   │       ├── layout.tsx · loading.tsx · error.tsx   # shell · skeleton · error boundary
+│   │       ├── layout.tsx · loading.tsx · error.tsx · not-found.tsx   # shell · skeleton · error boundary (skeleton while a session refresh runs, focus on the message, sign-in keeps `next`) · in-shell 404 (notFound(), a 403 included)
 │   │       ├── briefs/{page,[id]/page}                # inbox · detail+ack+feedback
 │   │       ├── copilot/page                           # knowledge copilot (phase-gated synthesis)
 │   │       ├── assets/{page,[id]/page,bootstrap/page} # list · detail · MDM identity confirm
@@ -66,7 +67,7 @@ frontend/
 │   │   ├── icon.tsx                 # THE icon set — Phosphor Regular path data, inlined (MIT); `*-fill` cuts for active nav
 │   │   ├── brand-link.tsx           # Logo link component
 │   │   ├── mobile-app-header.tsx    # Mobile top bar (menu · search · + Ingest · account)
-│   │   ├── brief-card.tsx · brief-inbox.tsx · brief-detail.tsx   # brief inbox pieces
+│   │   ├── brief-inbox.tsx · brief-detail.tsx   # brief inbox pieces
 │   │   ├── charts.tsx · charts/     # Chart primitives and chart sub-components
 │   │   ├── stat-pills.tsx           # Compact metric pills
 │   │   ├── system-tabs.tsx          # Sub-nav tabs for system surfaces (Health · Settings)
@@ -95,9 +96,9 @@ frontend/
 |-------|------|--------|
 | `/` | Public landing page (no auth) | Live |
 | `/login` | Email + password login | Live (real auth) |
-| `/docs`, `/docs/[...slug]` | Public documentation: an explicit allowlist of files from the repository's `docs/` folder (`NAV` in `lib/docs.ts`: architecture, diagrams, datasets, API, backend, frontend, databases, fixtures, tests, benchmarks), read at build time and rendered to React elements by `lib/markdown.tsx` (`marked` parses; nothing is injected as HTML). A file not in `NAV` is not published: the deployment runbook, infrastructure, Docker, status log, code review and presentation script stay private. `redact()` strips seeded login addresses, live hostnames, development default credentials, IPs and cloud ids before rendering, and `lib/docs.test.ts` fails if a published document still carries one. Needs `../docs` at build: Vercel must include source files outside the root directory, and the dev compose mounts `./docs:/docs` | Live (public, no auth) |
-| `/briefs` | Brief inbox | Live |
-| `/briefs/[id]` | Brief detail + ack + feedback | Live |
+| `/docs`, `/docs/[...slug]` | Public documentation: an explicit allowlist of files from the repository's `docs/` folder (`NAV` in `lib/docs.ts`: architecture, diagrams, datasets, API, backend, frontend, databases, fixtures, tests, benchmarks), read at build time and rendered to React elements by `lib/markdown.tsx` (`marked` parses; nothing is injected as HTML). A file not in `NAV` is not published: the deployment runbook, infrastructure, Docker, status log, code review and presentation script stay private. `redact()` strips seeded login addresses, live hostnames, development default credentials, IPs and cloud ids before rendering, and `lib/docs.test.ts` fails if a published document still carries one. It also fails on a note written for coding agents or a competition pitch. Styling is one scoped stylesheet (`.doc-prose` in `globals.css`), not a class string per element, which cut the API page from 1.5 MB to about 0.9 MB. A link to a repo file the site does not publish (INFRA.md, `benchmark/RESULTS.md`) goes to the file on GitHub; an unknown `/docs/…` address renders `docs/not-found.tsx` inside the docs frame. Each page carries Open Graph tags and a canonical URL. The record pages (events, MoC, conflicts, handovers, voice) share `NotFoundState` (`No event matches "X".`). Needs `../docs` at build: Vercel must include source files outside the root directory, and the dev compose mounts `./docs:/docs` | Live (public, no auth) |
+| `/briefs` | Brief inbox: one table per priority (Critical always shown, High open, the rest folded to their count), 25 rows a page; columns follow the table's own width (container queries) and the hidden ones move under the title | Live |
+| `/briefs/[id]` | Brief detail + ack + feedback; a brief with a work order shows **From this job** (any role that may open `/field`): Record a voice note, and Answer the job questions while its interview is open | Live |
 | `/copilot` | Knowledge Q&A chat + answer rating + pending-MoC banner | Live |
 | `/assets` | Asset list — search, class/criticality filters, open work orders + compliance gaps per asset | Live |
 | `/assets/[id]` | Asset detail + aliases + knowledge + hierarchy + asset-scoped search | Live |
@@ -106,7 +107,7 @@ frontend/
 | `/governance` | Hub → all 8 governance surfaces | Live (hub page) |
 | `/governance/conflicts` | Conflict list + resolve | Live |
 | `/governance/conflicts/[id]` | Conflict detail — both sources, authority, SLA, blast radius, resolve / MoC | Live |
-| `/governance/quarantine` | Quarantine list + promote/dispute/request-info | Live (role-gated) |
+| `/governance/quarantine` | Quarantine list + promote/dispute/request-info; `?type=` opens one input type (the handover page links to `?type=offboarding_response`) | Live (role-gated) |
 | `/governance/moc` | Management of Change queue | Live |
 | `/governance/moc/[id]` | MoC detail (sources joined from linked conflict), case summary, the drafted change (Draft / Redraft: each edit with current and proposed wording, reason and citations) + engineer/admin sign-off | Live (`GET /governance/moc/{id}`, `/draft`, `/approve`) |
 | `/governance/sla` | SLA report — overdue conflicts + quarantine | Live |
@@ -123,38 +124,45 @@ frontend/
 | `/documents/compare` | Side-by-side version / metadata diff | Live |
 | `/assets/register` | Register one asset, or bulk-import the EAM golden record as CSV (`POST /assets/`, `/assets/bulk`) | Live (engineer/admin) |
 | `/assets/bootstrap` | MDM asset identity confirmation: provisional assets + unresolved tag aliases | Live (engineer/admin — mirrors the API) |
-| `/projects` | Engineering + procurement registry by equipment class | Composed from documents+assets+events |
-| `/graph` | Temporal knowledge graph (React Flow): the asset in the centre, what it touches on an inner ring, what only those reach (people, organisations, other assets) on an outer one. Elliptical rings with fixed 132 by 50 cards, auto-fit once every card is measured, zoom 0.05 to 2.5 (React Flow's default floor of 0.5 stopped zoom-out and fit on any large graph), a node click dims every other line, and a corner toolbar with Rearrange and Full screen (the browser's, else a portal over the window, because a `fixed` canvas inside the transitioning route would only fill its ancestor). The legend and validity windows sit under the canvas | Live |
-| `/audit` | Audit trail — entity/action log | Live |
-| `/events` | Operational event surfaces + demo emit forms | Live |
-| `/events/[id]` | Event detail + ack + correlation; work-order events link to knowledge capture and a voice note | Live |
-| `/offboarding` · `/offboarding/[sessionId]` | Retiring-expert knowledge-transfer sessions | Live (role-gated engineer/admin) |
+| `/projects` | Engineering Portfolio: documents and maintenance signals (work orders, recurring failures, tag-outs) per equipment class; every document page is read (`getAllDocuments`), process units are left out, the chosen class lives in `?class=` | Composed from documents+assets+events (staff and the compliance auditor) |
+| `/graph` | Temporal knowledge graph (React Flow): the asset in the centre, what it touches on an inner ring, what only those reach (people, organisations, other assets) on an outer one. Elliptical rings with fixed 132 by 50 cards, auto-fit once every card is measured, zoom 0.05 to 2.5 (React Flow's default floor of 0.5 stopped zoom-out and fit on any large graph), a node click dims every other line, and a corner toolbar with Rearrange and Full screen (the browser's, else a portal over the window, because a `fixed` canvas inside the transitioning route would only fill its ancestor). Nodes carry a kind icon and label; Enter on a focused node opens its panel and Escape closes it, and Asset, Document and Event nodes link to their pages for a role that can open them. The asset and date live in the URL (`?asset=&as_of=`), so the asset page's Open full graph link, a reload and a shared link open the same view; one fetch feeds the summary tiles, the canvas and the relationship list under it, the table alternative to the drawing (from, relationship, to, authority, verification, validity). A typed tag names the asset it resolved to, an unknown id is a not-found state with no Retry, and the instrumentation badge shows only on the current view. Open to every role | Live |
+| `/audit` | Audit Trail: the whole log, paged on the server (25 a page), type tabs counted over the whole log (`GET /audit-log/summary`), entity id, type and page in the URL; Export JSON calls `POST /audit-log/export` (identifiers masked) | Live |
+| `/events` | Server-paged event feed (priority, type and text filters in the URL, tab counts and the 14-day UTC chart from `GET /events/summary`) + emit forms | Live |
+| `/events/[id]` | Event detail: derived priority, triggered brief, correlated events by type and time, payload in words (people by name), ack only when the API would accept it; work-order events link to knowledge capture and a voice note | Live |
+| `/offboarding` · `/offboarding/[sessionId]` | Expert Handovers: retiring-expert knowledge sessions; drafts survive switching sessions, a refused submit gives the reason, an unknown id shows not-found | Live (every signed-in role opens it; the API scopes programmes to staff and the expert being offboarded) |
 | `/overview` | Plant overview — KPIs, alerts, system health | Live |
 | `/overview/cross-site` | Cross-site pattern alerts (linked from the overview header) | Live: `GET /assets/cross-site-patterns` (failure families repeating on an equipment class across sites); honest "one site, nothing to compare" empty state — **no fixture** |
 | `/overview/plant-state` | Plant operating-state control | Live (admin-gated write) |
-| `/overview/coverage` | Knowledge-coverage matrix (`GET /assets/coverage`) | Live |
-| `/system-health` | Live probes: 11 API surfaces + 5 datastores + OT historian connector registry + opt-in model probes | Live (**admin-only**) |
-| `/settings` | System settings | Live |
-| `/field/deviation` | Physical deviation flag (freezes affected asset briefs) | Live (mobile field capture) |
-| `/field/elicitation/[workOrderId]` | Knowledge-capture micro-interview | Live (mobile) |
+| `/overview/coverage` | Knowledge-coverage matrix (`GET /assets/coverage`): a find filter, 25 rows a page, a shading key and the excluded test-asset count. Open to staff, the compliance auditor and the field worker; the Overview back link shows only to a role that can open Overview | Live |
+| `/system-health` | Live probes: 11 API surfaces (over 2 s reads as Slow), 8 dependencies (a degraded 503 is read, not thrown), the OT historian connector registry and opt-in model probes | Live (**admin-only**) |
+| `/settings` | System Settings: Dark mode and High contrast switches, following the `<html>` attributes live (the command palette and other tabs change them too) | Live |
+| `/field/deviation` | Physical deviation flag: holds the asset's unread briefs and any new ones until resolved; the done screen shows the canonical asset, the held count and the reference | Live (mobile field capture) |
+| `/field/elicitation/[workOrderId]` | Knowledge-capture micro-interview: separate not-found, failed, not-ready and already-answered states; one `submission_id` per interview so a retry or offline replay is not stored twice; a timeout is reported, never queued | Live (mobile) |
 | `/field/voice` | Ad-hoc voice note — tag an asset/WO, record → quarantine | Live (mobile field capture) |
-| `/field/voice/[workOrderId]` | Voice note tied to a specific work order | Live (mobile field capture) |
+| `/field/voice/[workOrderId]` | Voice note tied to a work order or asset tag, resolved first (`GET /elicitation/{id}/voice`): an unknown tag shows not-found instead of a recorder | Live (mobile field capture) |
 
 > **Role-based route access** is enforced centrally in `AppShell`: `routeAllowed(path, role)` +
-> `roleHome(role)` in `use-role.ts`. Staff surfaces (`/overview`, `/events`, `/rca`, `/graph`,
-> `/compliance`, `/governance`, `/audit`, `/documents`, `/projects`, `/offboarding`) require
-> engineer/reliability/admin; `/system-health` is **admin-only**. A field worker who navigates to a
-> gated URL is redirected to `/briefs`. Open-to-all routes (briefs, copilot, assets, `/field/*`,
-> `/settings`) are unlisted. (`/system-information` and `/system-benchmarks` were removed 2026-09-22.) Field routes render at mobile width; **there is no
+> `roleHome(role)` in `use-role.ts`. Staff surfaces (`/overview`, `/events`, `/rca`,
+> `/compliance`, `/governance`, `/audit`, `/documents`, `/projects`) require
+> engineer/reliability/admin; the compliance auditor also opens `/compliance`, `/audit`,
+> `/projects` and `/documents` (read-only: `/documents/ingest`, the ingest button and the redacted export are hidden
+> from it); `/system-health` is **admin-only**. A field worker who navigates to a
+> gated URL is redirected to `/briefs`. `/field/*` is open to every role except the compliance auditor (every field page is a write form the auditor is refused). Open-to-all routes (briefs, copilot, assets, `/offboarding` so the departing expert can answer
+> their own programme, `/settings`) are unlisted. (`/system-information` and `/system-benchmarks` were removed 2026-09-22.) Field routes render at mobile width; **there is no
 > mobile bottom tab bar** — mobile navigates via the hamburger sidebar (see §4).
 
 > **Demo account.** `useRole()` exposes `isDemo`. A demo user lands on the overview, may open every page, and every action works
-> (ingest, supersede, resolve, promote, approve, plant state, asset registration, offboarding, voice,
+> (ingest, supersede, resolve, promote, approve, plant state, asset registration, offboarding answers on showcase programmes, voice,
 > brief ack, countersign and rating) on the **showcase plant** (no banner says so), and the API refuses any write that is not on a showcase row. Only the
-> controls the backend keeps closed to it (the model-gate run and the provider probes) are wrapped in
+> controls the backend keeps closed to it (the model-gate run, the provider probes, and the answer form of a real expert's handover) are wrapped in
 > `DemoGate` (`components/demo-gate.tsx`), which disables them with the tooltip "Not available in the
 > demo". The button on the login page appears only when `NEXT_PUBLIC_DEMO_EMAIL` and
 > `NEXT_PUBLIC_DEMO_PASSWORD` are set (baked at build time).
+
+> **API unreachable is not signed out.** `fetchWithSession` already ends a session on a 401 its
+> refresh could not fix; when `/auth/me` gives no profile and the token is still there, the shell
+> shows "Kairos cannot reach its server" with Try again and keeps the session (`app-shell.tsx`).
+> `DataTable` keeps its toolbar above a loading or empty table and outside the horizontal scroller.
 
 > Client-only components that must not SSR (React Flow graph, blast-radius, supersede action) are
 > loaded via `dynamic(..., { ssr: false })` from the `"use client"` module `components/lazy.tsx` —
@@ -174,17 +182,18 @@ top bar**: the rail owns the global actions (sidebar-first, as in Linear / Verce
 - **Operate:** Briefs, Copilot, Assets, Events, **Voice and Deviation (admin + field_worker only)**
 - **Analyze:** RCA, Graph, Coverage
 - **Assure:** Compliance, Governance, Audit Trail
-- **Knowledge:** Documents, Projects, Off-Boarding
+- **Knowledge:** Documents, Engineering Portfolio (`/projects`), Expert Handovers (`/offboarding`)
 - **Foot:** account row → menu with System Settings, System Health (**admin only**), Sign out; the
   collapse toggle sits beside it
 
-**No group headings are rendered** (removed 2026-09-27). The grouping survives as spacing
-(`--rail-section-gap`) and as each list's `aria-label`, and the ⌘K palette still groups results by
-the same `NAV` section names.
+**No group headings or group gaps are rendered** (headings removed 2026-09-27, gaps 2026-12-08). The
+nav is one list (`nav[aria-label="Main"]`) spread evenly down the rail (`justify-between`), so no empty
+band sits above the Governor pill; on a screen too short for every row the rows keep their height
+and the list scrolls. The ⌘K palette still groups results by the `NAV` section names.
 
 **Collapsing (68px) must not move anything.** Two rules make that true, and breaking either one
 re-flows the icon column: `[data-rail] .rail-link` carries a `min-height` floor (a row sized by its
-content is 1.5px shorter once the label is hidden, which compounds), and the section gap is the
+content is 1.5px shorter once the label is hidden, which compounds), and the even spread is the
 same in both states. The logo row is a fixed 56px because the toggle lives at the foot, not under
 the mark. Collapsed also hides Ingest (68px fits one square; ⌘K and `/documents` still reach it)
 and the Governor pill (`0/6` with no label is a riddle). Verified 0px drift on every row, engineer
@@ -198,7 +207,7 @@ Mobile keeps a top bar: menu · search · + Ingest · account.
 
 Active route is a square row with a 2px inset accent rule, ink text and the **filled** cut of its icon (`bg-surface-2 … shadow-[inset_2px_0_0_var(--accent)]`). The account row at the foot shows the signed-in email and role from `GET /auth/me`; its menu holds System Settings, System Health (admins) and Sign out, which clears tokens and redirects to `/login`. The sidebar logo is `public/logo.png` at 30px (square, like all chrome since the 2026-09-22 overhaul).
 
-- **`/system-health`** — admin-only live dashboard: probes all 11 cheap API surfaces + 5 datastores every 30s, plus an opt-in "AI models" section (Token Factory, NIM, OpenRouter and Gemini in cascade order, then Jina and Groq; Token Factory is tier 1 only when its key is set) that probes `GET /health/model?provider=…` once/minute **only when toggled on** (each probe spends provider quota; off by default, persisted in `localStorage`).
+- **`/system-health`** — admin-only live dashboard: probes all 11 cheap API surfaces and 8 dependencies every 30s (a failed readiness read shows the dependencies as unavailable and the banner as needing attention, never a stale healthy state), plus an opt-in "AI models" section (Token Factory, NIM, OpenRouter and Gemini in cascade order, then Jina and Groq; Token Factory is tier 1 only when its key is set) that probes `GET /health/model?provider=…` once/minute **only when toggled on** (each probe spends provider quota; off by default, persisted in `localStorage`).
 - **Login** (`/login`) has an **"Explore the live demo"** button that signs straight into the seeded admin account.
 
 **Browser tab titles** — `Kairos: <page>` on every app route (landing/`/login` = `Kairos`). Resolved
@@ -223,6 +232,12 @@ Two deliberate choices worth keeping:
 The **Verified** column reads zero across the estate and is kept visible on purpose — promotion
 through the quarantine gate is human-only and nothing has been promoted, so the zero *is* the
 finding. Hiding the column would read as "not measured".
+
+Columns are Documents, Authoritative, Facts and Verified, counted on the same current edges the asset
+page reads (each once, however often its document was re-ingested), plus Quarantined. A **blind spot**
+is an asset with no linked document or nothing from a level 1 to 3 source. `/graph` and
+`/overview/coverage` are open to every role (owner call 2026-12-06): the API already served them to
+the field worker and the auditor, so a nav gate only hid what the role could read.
 
 ---
 
@@ -348,7 +363,9 @@ export const API_BASE =
 | `getModelGateHistory()` | `GET /governance/model-gate/history` |
 | `runModelGate()` | `POST /governance/model-gate/run` |
 | `getKnowledgeGraph(assetId, asOf?)` | `GET /graph/asset/{id}?as_of=…` |
-| `getAuditLog(entityId?, type?)` | `GET /audit/log` |
+| `getAuditLog({entity_type, entity_id, limit, offset})` | `GET /audit-log/` |
+| `getAuditSummary(entityId?)` | `GET /audit-log/summary` |
+| `exportAuditLog(filters)` | `POST /audit-log/export` |
 | `getDocumentTopology(id)` | `GET /documents/{id}/topology` |
 | `getPlantState(siteId)` | `GET /events/plant-state/{site_id}` |
 | `setPlantState(body)` | `POST /events/plant-state` |
@@ -380,7 +397,7 @@ components stay dumb:
 Types corrected to mirror the real backend contract (verify with a live `curl` before trusting a type):
 `ComplianceDashboard.total_gaps` is `{critical,major,minor}` (an object, not a number); `SlaReport` is an
 escalation report (`overdue_conflicts[]` · `overdue_quarantine_items[]` · `overdue_*_total` ·
-`escalated_this_run` · `checked_at`; no on-time tallies); `CircuitBreakerState` is `{states[],halted_count}`
+`escalated` · `checked_at`; no on-time tallies); `CircuitBreakerState` is `{states[],halted_count}`
 with boolean `halted`; `ValidationCorpusStats` is `{total_corpus_size,by_entity_type,last_updated_at}` (no
 `by_asset_class`).
 
@@ -431,9 +448,9 @@ source. Fetchers **throw** on failure. The user always sees **real data**, a **l
   notice), HE-3xx pressure (cited, flags the superseded value) and V-247 isolation (refused). They
   used to name `P-101`, which the first click answered with "no failure history". Change one only
   after asking it on the live site.
-- **A brief with no source document says so.** `BriefCard` shows "From plant events, no source
-  document" instead of "0 sources" beside an L5 badge (the badge defaulted to 5 with nothing to
-  rank), and a permit brief reads "Permit to work" with a hover explanation. `triggerLabel` is
+- **A brief with no source document says so.** The inbox Evidence column shows "Plant events"
+  instead of "0 sources" beside an L5 badge (the badge defaulted to 5 with nothing to rank), and a
+  permit brief's Type reads "Permit to Work" whether the engine stored `ptw` or `ptw_generated`. `triggerLabel` is
   `label()` from `lib/labels.ts` in Title Case, so acronyms (`PTW Generated`, `MoC`) come from that
   one override map.
 
@@ -535,7 +552,7 @@ The P&ID vision fallback (`fixtures/pid_topology_mock.json`) is live and **must 
 
 Every data page is **live** (real backend data). There is no "demo fallback" column anymore: when a fetch
 fails, the page shows a **loading skeleton** then an **error + retry**, never a fixture (see §6). The
-`/overview` overview aggregates **5 core live fetches** (conflicts · quarantine · SLA · compliance · events);
+`/overview` overview aggregates **6 core live fetches** (conflicts · quarantine · SLA · compliance · the newest 30 events · `/events/summary` for the chart, in the viewer's days); a source that fails says so in its own tile, list or chart with a Retry, and only all six failing is a page error;
 **system health is fetched separately** on its own `useFetch` so a slow/failed cloud ping (`/health/detailed`
 pings every store, ~2.5s) shows an inline "unavailable" strip instead of blanking the whole page. `/governance`
 hub + `/overview/cross-site` are the only surfaces with no primary data fetch (hub = static links;
@@ -561,6 +578,7 @@ Defined in `globals.css` as CSS custom properties, available to all Tailwind uti
 | `--muted` | Secondary text |
 | `--accent` | Brand colour (Kairos Orange) |
 | `--accent-soft` | Tinted accent background |
+| `--accent-on-soft` | Accent text on `--accent-soft` (a chosen filter, option or quick view). Darker than `--accent` in light and high contrast so it clears AA 4.5:1 on the tint; same as `--accent` in dark |
 | `--on-accent` | Text on accent backgrounds |
 | `--verified` | Green (authority verified) |
 | `--caution` | Amber (unverified / warning) |
@@ -610,8 +628,9 @@ each. The root layout adds `Geist Mono` (tabular numerals, codes and IDs) and
    `cursor: pointer` once, rather than per-button.
 
 Product screenshots in `public/shots/` are real captures of the running app,
-produced by a local-only script (git-ignored; see `.gitignore`). Re-run it after
-UI changes so the marketing page does not drift from the product.
+produced by `./tools/capture_landing_shots.sh`. Re-run it after UI changes so the
+marketing page does not drift from the product. Its RCA shot runs an investigation,
+which is a paid model call and stores a run, so ask before re-taking `reliability.png`.
 
 The system-design diagrams in `public/diagrams/` are pre-rendered SVG, not a
 runtime mermaid dependency. `docs/DIAGRAMS.md` is the source of truth — one
@@ -623,6 +642,10 @@ without it mermaid emits a transparent SVG whose cluster fills and edge labels
 resolve wrong), and stamping the viewBox's pixel size back onto the root element
 (mermaid-cli emits `width="100%"`, which leaves the file with no intrinsic size, so
 the `<img>` cannot reserve its box and the small diagrams get upscaled to fill).
+A diagram exported by hand from the Mermaid live editor needs
+`./tools/render_diagrams.sh --stamp-only <id>`: unstamped, the `<img>` collapses to
+0x0 and the System panel renders blank (P66). `landing-figures.test.ts` fails on an
+unstamped file.
 
 ---
 
@@ -710,7 +733,7 @@ the stale cache — an infinite refresh loop). The service worker uses **network
 (cache is an offline fallback only) and stale-while-revalidate for static assets; bump the `SHELL`
 cache version to bust a poisoned cache.
 
-**API reads are network-first and cached per user** (`kairos-data-v2`). The old `kairos-data-v1` cache was cache-first and unkeyed, so any user could be served another's data. Now a GET is fetched first, a successful response is stored under a key that includes the Bearer token's `sub` (`/__api-cache/{sub}/{url}`), and the cache is used only when the network fails. A request with no Bearer token, or one that is not a JWT, is not cached at all. Sign-out posts `{type: "LOGOUT"}` and the worker deletes every cache. **By design the caches survive session expiry** (`expireSession`), so a field worker can still read their last data offline; they are keyed by user, so the next person to sign in is never served them. Covered by `lib/service-worker.test.ts`, which runs `sw.js` against a fake worker scope.
+**API reads are network-first and cached per user** (`kairos-data-v2`). The old `kairos-data-v1` cache was cache-first and unkeyed, so any user could be served another's data. Now a GET is fetched first, a successful response is stored under a key that includes the Bearer token's `sub` (`/__api-cache/{sub}/{url}`), and the cache is used only when the network fails. A request with no Bearer token, or one that is not a JWT, is not cached at all. `/auth/me` is cached with the data (`DATA_PATTERNS`): the shell renders nothing without the profile, so offline the cached briefs sat behind "server unavailable". Sign-out posts `{type: "LOGOUT"}` and the worker deletes every cache. **By design the caches survive session expiry** (`expireSession`), so a field worker can still read their last data offline; they are keyed by user, so the next person to sign in is never served them. Covered by `lib/service-worker.test.ts`, which runs `sw.js` against a fake worker scope.
 
 The IndexedDB write-queue (`lib/idb.ts`, `OfflineQueue`) is app-level (not the SW) and works in dev:
 writes made offline are queued and flushed on the `online` event; the queued count shows in the shell.

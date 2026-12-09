@@ -34,8 +34,16 @@ from fastapi import HTTPException, status
 
 log = structlog.get_logger(__name__)
 
+# The document pipeline's own name on the rows it writes (quarantine `submitted_by`, audit
+# `performed_by`). Only a deviation flag a person raised holds briefs, so every writer and reader must
+# use this one value (`brief_engine`, `governance._refuse_raised_deviation`, the pipeline, forms).
+PIPELINE_SUBMITTER = "extraction_pipeline"
+
 DEMO_PREFIX = "DEMO-"
 DEMO_SITES = ("SITE_DEMO", "SITE_DEMO_B")
+# Display names for the showcase sites (scripts/showcase/spec.py SITE_NAME). A site with no entry is
+# shown by its id.
+SITE_NAMES = {"SITE_DEMO": "Bharuch Complex", "SITE_DEMO_B": "Dahej Tank Farm"}
 
 # PostgREST `like` takes `*` as the wildcard.
 _LIKE = f"{DEMO_PREFIX}*"
@@ -147,17 +155,6 @@ async def work_order_asset(supabase, work_order_id: str) -> str | None:
     return await asyncio.to_thread(lookup)
 
 
-async def guard_work_order(supabase, user: Mapping | None, work_order_id: str) -> None:
-    """A demo voice note names a work order or an asset tag; it must resolve to a showcase asset.
-
-    Same resolution the voice worker does, done before the upload so a demo note can never be filed
-    against a real asset.
-    """
-    if not is_demo_user(user):
-        return
-    guard_asset(user, await work_order_asset(supabase, work_order_id))
-
-
 # table -> (key column, marker column). The marker is the column a showcase row is recognised by:
 # an asset or person id with the `DEMO-` prefix, or (events) a showcase site id.
 _ROW_MARKERS = {
@@ -228,6 +225,7 @@ DEMO_UNGUARDED = frozenset({
     ("POST", "/search/synthesize/stream"),
     ("POST", "/search/feedback"),
     ("POST", "/search/rca-pack"),
+    ("POST", "/audit-log/export"),
 })
 DEMO_GUARDED = frozenset({
     ("POST", "/annotations/"),
@@ -241,7 +239,6 @@ DEMO_GUARDED = frozenset({
     ("POST", "/elicitation/trigger"),
     ("POST", "/elicitation/{work_order_id}/responses"),
     ("POST", "/elicitation/{work_order_id}/voice"),
-    ("POST", "/elicitation/offboarding"),
     ("POST", "/elicitation/offboarding/{session_id}/responses"),
     ("POST", "/governance/conflicts/{conflict_id}/resolve"),
     ("POST", "/governance/quarantine/{item_id}/promote"),
@@ -261,6 +258,7 @@ DEMO_GUARDED = frozenset({
     ("POST", "/events/{event_id}/ack"),
     ("POST", "/documents/ingest"),
     ("POST", "/documents/{document_id}/extract-form"),
+    ("POST", "/documents/{document_id}/redacted"),
     ("POST", "/documents/{document_id}/ocr-review/release"),
     ("POST", "/documents/{document_id}/ocr-review/reject"),
     ("POST", "/documents/{document_id}/topology/verify"),

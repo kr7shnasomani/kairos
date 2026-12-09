@@ -2,16 +2,19 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/lib/types";
 import AssetsPage from "./page";
-import AssetsError from "./error";
 
-const mocks = vi.hoisted(() => ({ getAssets: vi.fn(), push: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getAssets: vi.fn(), push: vi.fn(), replace: vi.fn() }));
 
 // getToken is pulled in transitively (useRole -> getMe -> getToken). A whole-module mock that
 // omits it leaves it undefined, and the effect throws as an unhandled rejection — the tests still
 // pass, which is exactly what makes it dangerous: a real failure in the same effect would be
 // invisible for the same reason.
 vi.mock("@/lib/api", () => ({ getAssets: mocks.getAssets, getToken: vi.fn(() => null) }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
+  usePathname: () => "/assets",
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 function asset(i: number, over: Partial<AssetSummary> = {}): AssetSummary {
   return {
@@ -40,7 +43,7 @@ describe("AssetsPage", () => {
     render(await AssetsPage());
 
     expect(document.querySelectorAll("tbody tr").length).toBeLessThanOrEqual(25);
-    expect(screen.getByText(/Showing 1–25 of 10000/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument();
     expect(screen.getByTestId("assets-summary")).toHaveTextContent("Rotating equipment");
   });
 
@@ -111,18 +114,38 @@ describe("AssetsPage", () => {
     expect(screen.queryByRole("columnheader", { name: /^site$/i })).not.toBeInTheDocument();
   });
 
-  it("shows the tailored empty state and a route error surface with retry", async () => {
+  it("shows the tailored empty state", async () => {
     respond([]);
     render(await AssetsPage());
     expect(screen.getByText("No assets registered yet")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Register assets" })).toHaveAttribute("href", "/assets/register");
     // Register and identity confirmation are separate pages; register must not land on the review queues.
     expect(await screen.findByRole("link", { name: "Register asset" })).toHaveAttribute("href", "/assets/register");
-    cleanup();
+  });
 
-    const reset = vi.fn();
-    render(<AssetsError error={new Error("boom")} reset={reset} />);
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(reset).toHaveBeenCalled();
+  // The only way out of a no-match search used to be a small "Clear" in the toolbar.
+  it("offers Clear filters when nothing matches", async () => {
+    respond([asset(1, { asset_id: "P-101" })]);
+    render(await AssetsPage());
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search assets" }), { target: { value: "zzz" } });
+    expect(await screen.findByText("No assets match these filters.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(mocks.replace).toHaveBeenLastCalledWith("/assets", { scroll: false });
+    expect(await screen.findByText("P-101")).toBeInTheDocument();
+  });
+
+  it("searches the labels users see and keeps the query in the URL", async () => {
+    respond([
+      asset(1, { asset_id: "V-1", equipment_class: "pressure_vessel" }),
+      asset(2, { asset_id: "P-1", equipment_class: "pump", criticality: "safety_critical" }),
+    ]);
+    render(await AssetsPage());
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search assets" }), { target: { value: "pressure vessel" } });
+    await waitFor(() => expect(screen.getByText("1 of 2 assets")).toBeInTheDocument());
+    expect(mocks.replace).toHaveBeenLastCalledWith("/assets?q=pressure+vessel", { scroll: false });
+    // The asset id is a real link, reachable by keyboard.
+    expect(screen.getByRole("link", { name: "V-1" })).toHaveAttribute("href", "/assets/V-1");
   });
 });

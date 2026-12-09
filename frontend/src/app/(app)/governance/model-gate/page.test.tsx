@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ModelGateResult } from "@/lib/types";
 import ModelGatePage from "./page";
@@ -50,32 +50,35 @@ describe("ModelGatePage", () => {
   });
 
   it("renders KPI strip, both charts, and the run table from live history", async () => {
-    mocks.getModelGateHistory.mockResolvedValue({ data: { history: [run(1), run(2, false), run(3)] }, source: "live" });
+    mocks.getModelGateHistory.mockResolvedValue({ data: { history: [run(1), run(2, false), run(3)], total: 3, enforced: false }, source: "live" });
 
     render(<ModelGatePage />);
 
     await waitFor(() => expect(screen.getByText("Quality trend")).toBeInTheDocument());
     expect(screen.getByTestId("model-gate-workspace")).toHaveClass("max-w-[1400px]");
-    expect(screen.getByTestId("model-gate-summary")).toHaveClass("sm:grid-cols-2", "xl:grid-cols-4");
+    expect(screen.getByTestId("model-gate-summary")).toHaveClass("grid-cols-2", "xl:grid-cols-4");
     expect(screen.getByTestId("model-gate-layout")).toHaveClass("lg:grid-cols-[2fr_3fr]");
     expect(screen.getByText("Pass mix")).toBeInTheDocument();
     // KPI strip: latest-run percentages via fmtPct — never NaN
     expect(screen.getAllByText("90%").length).toBeGreaterThan(0);
     expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
     // Table renders one row per run with pass/fail badges
-    expect(screen.getAllByText("passed")).toHaveLength(2);
-    expect(screen.getAllByText("failed")).toHaveLength(1);
+    expect(within(screen.getByTestId("model-gate-history")).getAllByText("Passed")).toHaveLength(2);
+    expect(within(screen.getByTestId("model-gate-history")).getAllByText("Failed")).toHaveLength(1);
+    // The enforcement mode is stated, never implied.
+    expect(screen.getByText("A failed run is reported, not enforced.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run gate now" })).toHaveClass("min-h-11");
     expect(screen.queryByText("Demo data")).not.toBeInTheDocument();
   });
 
   it("shows the empty state when live history has no runs", async () => {
-    mocks.getModelGateHistory.mockResolvedValue({ data: { history: [] }, source: "live" });
+    mocks.getModelGateHistory.mockResolvedValue({ data: { history: [], total: 0, enforced: false }, source: "live" });
 
     render(<ModelGatePage />);
 
-    await waitFor(() => expect(screen.getAllByText("No gate run recorded yet.").length).toBeGreaterThanOrEqual(2));
-    expect(screen.getByText(/No gate run is recorded yet\./)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/No gate run is recorded yet\./)).toBeInTheDocument());
+    // One empty state: the charts are hidden rather than repeating it.
+    expect(screen.queryByTestId("model-gate-layout")).not.toBeInTheDocument();
     expect(screen.queryByText("Demo data")).not.toBeInTheDocument();
   });
 
@@ -92,32 +95,44 @@ describe("ModelGatePage", () => {
   });
 
   it("does not crash on a single-run history", async () => {
-    mocks.getModelGateHistory.mockResolvedValue({ data: { history: [run(1)] }, source: "live" });
+    mocks.getModelGateHistory.mockResolvedValue({ data: { history: [run(1)], total: 1, enforced: false }, source: "live" });
 
     render(<ModelGatePage />);
 
-    await waitFor(() => expect(screen.getByText("passed")).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId("model-gate-history")).getByText("Passed")).toBeInTheDocument());
     expect(screen.getByText("1 of 1 runs")).toBeInTheDocument();
   });
 
   it("guards partial data — null precision renders an em dash, never NaN", async () => {
     const partial = { ...run(1), precision: null as unknown as number };
-    mocks.getModelGateHistory.mockResolvedValue({ data: { history: [partial] }, source: "live" });
+    mocks.getModelGateHistory.mockResolvedValue({ data: { history: [partial], total: 1, enforced: false }, source: "live" });
 
     render(<ModelGatePage />);
 
-    await waitFor(() => expect(screen.getByText("passed")).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId("model-gate-history")).getByText("Passed")).toBeInTheDocument());
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
     expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
   });
 
-  it("paginates 10k simulated rows at 25 per page", async () => {
-    const history = Array.from({ length: 10_000 }, (_, i) => run(i));
-    mocks.getModelGateHistory.mockResolvedValue({ data: { history }, source: "live" });
+  it("leaves a SUSPECT run out of the pass rate and labels it", async () => {
+    const history = [run(1), { ...run(2), validity: "SUSPECT" as const }];
+    mocks.getModelGateHistory.mockResolvedValue({ data: { history, total: 40, enforced: false }, source: "live" });
 
     render(<ModelGatePage />);
 
-    await waitFor(() => expect(screen.getByText(/Showing 1–25 of 10000/)).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByTestId("model-gate-history")).getByText("Suspect")).toBeInTheDocument());
+    expect(screen.getByText("1 of 1 runs, 1 suspect")).toBeInTheDocument();
+    // 40 runs are recorded and 2 are shown, so the chart says so.
+    expect(screen.getByText("Latest 2 of 40 runs")).toBeInTheDocument();
+  });
+
+  it("paginates 10k simulated rows at 25 per page", async () => {
+    const history = Array.from({ length: 10_000 }, (_, i) => run(i));
+    mocks.getModelGateHistory.mockResolvedValue({ data: { history, total: history.length, enforced: false }, source: "live" });
+
+    render(<ModelGatePage />);
+
+    await waitFor(() => expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
   }, 20_000); // 10k rows rendered into jsdom: slow when the whole suite runs in parallel
 });
