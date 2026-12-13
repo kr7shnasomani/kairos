@@ -7,7 +7,7 @@ import { label as humanLabel } from "@/lib/labels";
 
 import { Icon } from "@/components/icon";
 export function NodeDetail({ node, onClose }: { node: TopologyNode; onClose: () => void }) {
-  const color = nodeVar(node.node_type, node.verification_status);
+  const color = nodeVar(node.verification_status);
   return (
     <div className="absolute inset-x-3 bottom-3 z-10 rounded-xl border border-line bg-surface shadow-lg sm:inset-x-auto sm:bottom-auto sm:right-3 sm:top-3 sm:w-64">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">

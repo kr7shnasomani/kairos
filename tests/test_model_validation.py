@@ -69,7 +69,7 @@ def test_model_gate_passes_its_model_to_the_ner_service():
 # =============================================================================
 # Run validity — a gate that cannot tell a model score from a regex-fallback score
 # is not a gate. Found 2026-08-22: 52 of 55 extractions returned 429/500 and the
-# run was still written to history as `passed: true`. See status.md backlog #15.
+# run was still written to history as `passed: true`.
 # =============================================================================
 
 class _StubNER:
@@ -313,3 +313,13 @@ def test_document_type_partition_is_free_in_model_calls():
 
     asyncio.run(_run())
     assert len(calls) == 2, f"three partition passes must reuse one extraction each, got {len(calls)}"
+
+
+def test_a_regressed_run_does_not_become_the_baseline():
+    from workers.model_validation import _latest_valid_baseline
+
+    rows = [
+        {"details": {"validity": "VALID", "passed": False, "f1": 0.61}},  # the regression
+        {"details": {"validity": "VALID", "passed": True, "f1": 0.80}},
+    ]
+    assert _latest_valid_baseline(rows)[0]["details"]["f1"] == 0.80

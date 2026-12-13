@@ -1,7 +1,8 @@
 // IndexedDB write queue — stores failed POSTs for offline replay.
 // Only called client-side; no-ops when indexedDB is unavailable (SSR).
-import { getToken, refreshAccessToken, tokenUserId, API_BASE, QUEUE_DB as DB } from "./api";
+import { getToken, refreshAccessToken, tokenUserId, API_BASE } from "./api";
 
+const DB = "kairos-queue";
 const STORE = "write-queue";
 
 interface QueuedWrite {
@@ -11,6 +12,8 @@ interface QueuedWrite {
   body: string;
   /** `sub` of the user who queued it. A write is only replayed for that same user. */
   user?: string;
+  /** What it is, in the user's words ("work order WO-1"), so a refusal can say what to enter again. */
+  label?: string;
 }
 
 function open(): Promise<IDBDatabase> {
@@ -23,8 +26,11 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
-export async function enqueueWrite(path: string, method: string, body: unknown): Promise<void> {
-  if (typeof indexedDB === "undefined") return;
+/** Rejects when the write could not be stored, so the caller never says it was. */
+export async function enqueueWrite(path: string, method: string, body: unknown, label: string): Promise<void> {
+  const user = tokenUserId(getToken());
+  // An entry with no owner is never replayed, so storing one would lose it silently.
+  if (!user) throw new Error("Not signed in");
   const db = await open();
   try {
     await new Promise<void>((res, rej) => {
@@ -33,11 +39,50 @@ export async function enqueueWrite(path: string, method: string, body: unknown):
         url: `${API_BASE}${path}`,
         method,
         body: JSON.stringify(body),
-        user: tokenUserId(getToken()),
+        user,
+        label,
       });
       tx.oncomplete = () => res();
-      tx.onerror = () => rej(tx.error);
+      tx.onerror = tx.onabort = () => rej(tx.error);
     });
+  } finally {
+    db.close();
+  }
+}
+
+const readAll = (db: IDBDatabase) =>
+  new Promise<QueuedWrite[]>((res, rej) => {
+    const r = db.transaction(STORE, "readonly").objectStore(STORE).getAll();
+    r.onsuccess = () => res(r.result as QueuedWrite[]);
+    r.onerror = () => rej(r.error);
+  });
+
+const remove = (db: IDBDatabase, id: number) =>
+  new Promise<void>((res, rej) => {
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).delete(id);
+    tx.oncomplete = () => res();
+    tx.onerror = tx.onabort = () => rej(tx.error);
+  });
+
+/** How many writes the signed-in user has waiting on this device. */
+export async function pendingWrites(): Promise<number> {
+  const user = tokenUserId(getToken());
+  if (typeof indexedDB === "undefined" || !user) return 0;
+  const db = await open();
+  try {
+    return (await readAll(db)).filter((i) => i.user === user).length;
+  } finally {
+    db.close();
+  }
+}
+
+/** Sign-out: drop this user's unsent writes and nobody else's. */
+export async function removeWrites(user: string): Promise<void> {
+  if (typeof indexedDB === "undefined" || !user) return;
+  const db = await open();
+  try {
+    for (const item of await readAll(db)) if (item.user === user) await remove(db, item.id!);
   } finally {
     db.close();
   }
@@ -48,26 +93,25 @@ const REPLAY_TIMEOUT_MS = 8000;
 
 export interface FlushResult {
   replayed: number;
-  /** Still queued: network, 5xx or an unrefreshed 401. Retried on the next flush. */
+  /** Still queued: network, 5xx, rate limit or an unrefreshed 401. Retried on the next flush. */
   failed: number;
-  /** Rejected by the server (4xx) and removed: never saved. The user must be told. */
+  /** Refused by the server (4xx) and removed: never saved. The user must be told. */
   rejected: number;
 }
 
 let flushInFlight: Promise<FlushResult> | null = null;
-// Rejected writes not yet shown to the user. Sign-in flushes before the shell mounts, so the count is
-// kept here until the shell takes it, rather than read only from the shell's own flush calls.
-let unreportedRejections = 0;
+// Refused writes not yet shown to the user: several callers share one flush, and one of them reports.
+let unreported: string[] = [];
 
-/** Writes the server rejected on replay since the last call, reset to zero once read. */
-export function takeRejectedWrites(): number {
-  const n = unreportedRejections;
-  unreportedRejections = 0;
-  return n;
+/** What the server refused on replay since the last call, by label; empty once read. */
+export function takeRejectedWrites(): string[] {
+  const labels = unreported;
+  unreported = [];
+  return labels;
 }
 
-/** Single-flight: login and every `online` event call this, and two overlapping flushes read the
- *  same items and replayed each write twice. */
+/** Single-flight: page load, `online` and returning to the tab all call this, and two overlapping
+ *  flushes read the same items and replayed each write twice. */
 export function flushQueue(): Promise<FlushResult> {
   flushInFlight ??= flushOnce().finally(() => { flushInFlight = null; });
   return flushInFlight;
@@ -77,18 +121,7 @@ async function flushOnce(): Promise<FlushResult> {
   if (typeof indexedDB === "undefined") return { replayed: 0, failed: 0, rejected: 0 };
   const db = await open();
   try {
-    const items = await new Promise<QueuedWrite[]>((res, rej) => {
-      const r = db.transaction(STORE, "readonly").objectStore(STORE).getAll();
-      r.onsuccess = () => res(r.result as QueuedWrite[]);
-      r.onerror = () => rej(r.error);
-    });
-
-    const remove = (id: number) =>
-      new Promise<void>((res2) => {
-        const tx = db.transaction(STORE, "readwrite");
-        tx.objectStore(STORE).delete(id);
-        tx.oncomplete = () => res2();
-      });
+    const items = await readAll(db);
 
     const replay = (item: QueuedWrite) => {
       const token = getToken();
@@ -117,32 +150,36 @@ async function flushOnce(): Promise<FlushResult> {
       // Deleting it here lost a field worker's unsent acks the moment a colleague signed in.
       // Only an entry with no recorded user (an old build) is dropped: nobody can ever own it.
       if ((item.user ?? null) !== me) {
-        if (!item.user) await remove(item.id!);
+        if (!item.user) await remove(db, item.id!);
         continue;
       }
+      // Someone else signed in while this ran: sending the rest would file it under their name.
+      if (tokenUserId(getToken()) !== me) break;
       try {
         let r = await replay(item);
         // A token that expired while offline 401s every item — refresh once per flush.
         if (r.status === 401 && !refreshTried) {
           refreshTried = true;
-          if (await refreshAccessToken()) r = await replay(item);
+          if (await refreshAccessToken() && tokenUserId(getToken()) === me) r = await replay(item);
         }
-        if (r.ok || r.status === 409) {
-          await remove(item.id!);
+        if (r.ok) {
+          await remove(db, item.id!);
           replayed++;
-        } else if (r.status >= 400 && r.status < 500 && r.status !== 401) {
+        } else if (r.status >= 400 && r.status < 500 && ![401, 408, 425, 429].includes(r.status)) {
+          // A 409 belongs here: a repeat of a saved submission is answered 200 (submission_id), so a
+          // conflict means someone else's answers were kept and these were not.
           // Client error: replaying the same payload can never succeed. Drop it so
           // one bad write can't poison the queue and inflate the badge forever.
-          await remove(item.id!);
+          await remove(db, item.id!);
           rejected++;
+          unreported.push(item.label ?? "an offline submission");
         } else {
-          failed++; // network/5xx/unrefreshed 401: keep for the next flush
+          failed++; // network/5xx/rate limit/unrefreshed 401: keep for the next flush
         }
       } catch {
         failed++;
       }
     }
-    unreportedRejections += rejected;
     return { replayed, failed, rejected };
   } finally {
     db.close();

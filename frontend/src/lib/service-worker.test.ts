@@ -10,6 +10,7 @@ type Handler = (e: unknown) => void;
 
 function load(openDelayMs = 0) {
   const handlers: Record<string, Handler> = {};
+  const told: unknown[] = [];
   const stores = new Map<string, Map<string, Response>>();
   const store = (n: string) => stores.get(n) ?? stores.set(n, new Map()).get(n)!;
   const caches = {
@@ -28,7 +29,7 @@ function load(openDelayMs = 0) {
   const self = {
     location: { origin: "https://app.test" },
     skipWaiting: () => {},
-    clients: { claim: async () => {} },
+    clients: { claim: async () => {}, get: async () => ({ postMessage: (m: unknown) => told.push(m) }) },
     addEventListener: (t: string, h: Handler) => { handlers[t] = h; },
   };
   const fetchMock = vi.fn();
@@ -39,7 +40,7 @@ function load(openDelayMs = 0) {
     handlers.fetch({ request: req, respondWith: (p: Promise<Response>) => { out = p; } });
     return out;
   };
-  return { handlers, stores, fetchMock, get };
+  return { handlers, stores, fetchMock, get, told };
 }
 
 describe("service worker API cache", () => {
@@ -59,6 +60,8 @@ describe("service worker API cache", () => {
     await Promise.resolve();
     sw.fetchMock.mockRejectedValue(new TypeError("offline"));
     expect(await (await sw.get(`Bearer ${jwt("a")}`))!.text()).toBe("a-data");
+    // The page is told, so the shell can say the data is old.
+    expect(sw.told).toEqual([{ type: "SAVED_COPY", at: expect.stringMatching(/^\d{4}-/) }]);
     const other = await sw.get(`Bearer ${jwt("b")}`);
     expect((await other!).type).toBe("error");
   });
@@ -69,8 +72,8 @@ describe("service worker API cache", () => {
   });
 
   it("deletes every cache on LOGOUT", async () => {
-    sw.stores.set("kairos-data-v2", new Map());
-    sw.stores.set("kairos-shell-v2", new Map());
+    sw.stores.set("kairos-data-v3", new Map());
+    sw.stores.set("kairos-shell-v4", new Map());
     let done: Promise<unknown> | undefined;
     sw.handlers.message({ data: { type: "LOGOUT" }, waitUntil: (p: Promise<unknown>) => { done = p; } });
     await done;
@@ -90,6 +93,32 @@ describe("service worker page shell", () => {
     // The page consumes the body at once; cloning afterwards used to throw and skip the cache.
     expect(await (await out)!.text()).toBe("<html>briefs</html>");
     await new Promise((r) => setTimeout(r, 30));
-    expect(await sw.stores.get("kairos-shell-v2")?.get("https://app.test/briefs")?.text()).toBe("<html>briefs</html>");
+    expect(await sw.stores.get("kairos-shell-v4")?.get("https://app.test/briefs")?.clone().text()).toBe("<html>briefs</html>");
+
+    const offline = async (path: string) => {
+      sw.fetchMock.mockRejectedValue(new TypeError("offline"));
+      const r = new Request(`https://app.test${path}`);
+      Object.defineProperty(r, "mode", { value: "navigate" });
+      sw.handlers.fetch({ request: r, respondWith: (p: Promise<Response>) => { out = p; } });
+      return (await out)!.text();
+    };
+    // The saved page says when it was saved; a page never saved gets its own notice, not the Briefs page.
+    expect(await offline("/briefs")).toMatch(/^<html data-saved-at="\d{4}-[^"]+">briefs/);
+    expect(await offline("/events")).toContain("You Are Offline");
+  });
+});
+
+describe("service worker page data", () => {
+  it("never answers a server-component request from the cache", () => {
+    const sw = load();
+    let answered = false;
+    for (const req of [
+      new Request("https://app.test/briefs?_rsc=abc"),
+      new Request("https://app.test/briefs", { headers: { RSC: "1" } }),
+    ]) {
+      sw.handlers.fetch({ request: req, respondWith: () => { answered = true; } });
+    }
+    expect(answered).toBe(false);
+    expect(sw.fetchMock).not.toHaveBeenCalled();
   });
 });

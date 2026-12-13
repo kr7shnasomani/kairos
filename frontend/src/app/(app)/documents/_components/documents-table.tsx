@@ -14,7 +14,7 @@ type DocRow = Pick<VaultDocument, keyof VaultDocument>;
 // in view looked like sorting the vault and was not.
 const COLUMNS: TableColumn<DocRow>[] = [
   {
-    key: "file_name", label: "Document", className: "w-[29%]",
+    key: "file_name", label: "Document", className: "md:w-[29%]",
     render: (r) => (
       <span className="block min-w-0">
         {/* A real link: rows opened only on a mouse click, so no document was reachable by keyboard. */}
@@ -26,7 +26,7 @@ const COLUMNS: TableColumn<DocRow>[] = [
     ),
   },
   {
-    key: "document_type", label: "Type and source", className: "w-[16%]",
+    key: "document_type", label: "Type and source", className: "hidden w-[16%] lg:table-cell",
     render: (r) => (
       <span className="block min-w-0">
         <span className="block truncate text-caption font-medium text-ink" title={label(r.document_type)}>{label(r.document_type)}</span>
@@ -35,7 +35,7 @@ const COLUMNS: TableColumn<DocRow>[] = [
     ),
   },
   {
-    key: "authority_level", label: "Authority", className: "w-[14%]",
+    key: "authority_level", label: "Authority", className: "hidden w-[14%] md:table-cell",
     render: (r) => (
       <span className="block min-w-0">
         <AuthorityBadge level={r.authority_level} />
@@ -44,15 +44,15 @@ const COLUMNS: TableColumn<DocRow>[] = [
     ),
   },
   {
-    key: "status", label: "State", className: "w-[12%]",
+    key: "status", label: "State", className: "w-24 md:w-[12%]",
     render: (r) => <StatusBadge tone={statusTone(r.status)}>{label(r.status)}</StatusBadge>,
   },
   {
-    key: "ingested_at", label: "Ingested", className: "w-[220px]",
+    key: "ingested_at", label: "Ingested", className: "hidden w-[220px] xl:table-cell",
     render: (r) => <Timestamp value={r.ingested_at} />,
   },
   {
-    key: "download", label: "File", align: "right", className: "w-24",
+    key: "download", label: "File", align: "right", className: "hidden w-24 sm:table-cell",
     render: (r) => (r.vault_url ? (
       <ViewFileLink
         documentId={r.document_id}
@@ -96,8 +96,9 @@ export function DocumentsTable({ items, counts }: { items: VaultDocument[]; coun
         columns={COLUMNS}
         rows={items}
         keyFn={(r) => r.document_id}
-        // Two fixed columns (Ingested 220 px, File 96 px): at 660 px the rest were squeezed to "L5 Fiel".
-        minWidth={980}
+        // Columns fold away as the screen narrows: with Ingested (220 px) shown at 660 px, the rest
+        // were squeezed to "L5 Fiel", so it waits for xl.
+        minWidth={340}
         onRowClick={(r) => router.push(`/documents/${encodeURIComponent(r.document_id)}`)}
         emptyState={<EmptyState message="No documents match this filter." />}
       />

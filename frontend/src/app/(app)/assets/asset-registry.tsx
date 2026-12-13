@@ -51,7 +51,7 @@ const COLUMNS: TableColumn<AssetRow>[] = [
       return <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>;
     },
   },
-  // Issue counts from `GET /assets/` (D6). Zero stays muted so the rows that need attention stand
+  // Issue counts from `GET /assets/`. Zero stays muted so the rows that need attention stand
   // out; a gap is a compliance finding, so it takes the danger tone rather than the accent.
   {
     key: "open_work_orders_count", label: "Open WOs", align: "right", sortable: true, className: "w-[7rem]",

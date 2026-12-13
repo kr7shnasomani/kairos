@@ -42,6 +42,19 @@ describe("BootstrapPage", () => {
     vi.clearAllMocks();
   });
 
+  it("shows no pending count beside a queue that failed to load", async () => {
+    // A green "0 pending" sat next to "Could not load provisional records".
+    mocks.getMe.mockResolvedValue({ user_id: "u-1", role: "admin", site_id: "SITE-A" });
+    mocks.getProvisionalAssets.mockRejectedValue(new Error("timeout"));
+    mocks.getAliasCandidates.mockRejectedValue(new Error("timeout"));
+
+    render(<BootstrapPage />);
+
+    expect(await screen.findByText("Could not load provisional records.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load alias candidates.")).toBeInTheDocument();
+    expect(screen.queryByText(/pending$/)).not.toBeInTheDocument();
+  });
+
   it("presents identity work as two responsive review queues from live data", async () => {
     mocks.getMe.mockResolvedValue({ user_id: "u-1", role: "admin", site_id: "SITE-A" });
     mocks.getProvisionalAssets.mockImplementation(() => live([provisional]));

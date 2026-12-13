@@ -258,19 +258,19 @@ const systemDesign: {
     id: "client",
     name: "Point of action",
     src: "/diagrams/client.svg",
-    alt: "Point of action: a role-gated app shell over 44 routes, field surfaces with an offline write queue, and the desktop workspace.",
+    alt: "Point of action: a role-gated app shell over every page, field surfaces with an offline write queue, and the desktop workspace.",
   },
   {
     id: "core",
     name: "Application core",
     src: "/diagrams/core.svg",
-    alt: "Application core: rate limit, fail-closed OPA authorization and telemetry middleware, then token and site-scope dependencies, then 12 routers.",
+    alt: "Application core: telemetry, rate limit and fail-closed OPA authorization, then token and site-scope checks, then the routers.",
   },
   {
     id: "orch",
     name: "Async orchestration",
     src: "/diagrams/orch.svg",
-    alt: "Async orchestration: the durable Temporal ingestion pipeline, six Celery queues, the Go OT connector, and Redis Streams feeding the EEMUA push governor.",
+    alt: "Async orchestration: the durable Temporal ingestion pipeline, six Celery queues, the Go OT connector, and plant events passing through the EEMUA push governor.",
   },
   {
     id: "svc",
@@ -336,7 +336,7 @@ const evalSuites: {
     // The PS names "knowledge graph linkage completeness" as an evaluation
     // focus, so it belongs on the page as its own figure rather than implied.
     // Document-centric (run_kg_completeness.py), not the raw asset count —
-    // that query has no test-artifact filter, see status.md.
+    // that query counts test assets too.
     name: "Knowledge graph linkage",
     headline: "21 / 21",
     headlineNote: "Every active document linked into the graph",

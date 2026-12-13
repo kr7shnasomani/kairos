@@ -7,7 +7,8 @@ name: Deploy to EC2
 # This is a no-op until AWS_EC2_HOST / AWS_EC2_USER / AWS_EC2_SSH_KEY repo secrets exist — the
 # "Check deploy secrets" step below detects that and every later step is skipped (job still
 # reports green). Once the secrets are added, the same workflow actually deploys and reports
-# red/green on the outcome. See docs/DEPLOY.md § Continuous deploy for setup.
+# red/green on the outcome. It updates the server only: the API and connector on AWS Lambda, and settings
+# kept in Parameter Store, need `make deploy-backend`. See docs/DEPLOY.md § Continuous deploy for setup.
 
 permissions:
   contents: read
@@ -81,8 +82,11 @@ jobs:
       # start, so without this a policy or proxy change shipped through CI never took effect.
       - name: Restart OPA and Caddy so the new policy and Caddyfile load
         if: steps.secrets-check.outputs.ready == 'true'
-        run: ssh "${{ secrets.AWS_EC2_USER }}@${{ secrets.AWS_EC2_HOST }}" "docker restart kairos-opa kairos-caddy >/dev/null"
+        run: ssh "${{ secrets.AWS_EC2_USER }}@${{ secrets.AWS_EC2_HOST }}" "docker ps -q --filter name=kairos-opa --filter name=kairos-caddy | xargs docker restart >/dev/null"
 
-      - name: Verify the API is up
+      # Not the API: it may live on AWS Lambda. 401 is Caddy's lock in front of Elasticsearch answering.
+      - name: Verify the server is up
         if: steps.secrets-check.outputs.ready == 'true'
-        run: curl -sf --max-time 15 "https://${{ secrets.AWS_EC2_HOST }}/health" > /dev/null
+        run: |
+          code=$(curl -s --max-time 15 --retry 5 --retry-delay 4 --retry-all-errors -o /dev/null -w '%{http_code}' "https://es.${{ secrets.AWS_EC2_HOST }}/" || true)
+          [ "$code" = "401" ] || { echo "::error::the store address answered $code, not 401"; exit 1; }

@@ -7,6 +7,7 @@ import { Suspense } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
 import { Icon } from "@/components/icon";
+import { Skeleton } from "@/components/skeleton";
 import { getPushVolumeGate, type PushVolumeGate } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { plainError } from "@/lib/utils";
@@ -14,8 +15,9 @@ import { plainError } from "@/lib/utils";
 type Breach = PushVolumeGate["breaches"][number] & Record<string, unknown>;
 type Operator = PushVolumeGate["operators"][number] & Record<string, unknown>;
 
-const operatorName = (r: { recipient_user_id: string; recipient_name?: string | null }) =>
-  r.recipient_name ?? (r.recipient_user_id === "unknown" ? "Unassigned" : `Operator ${r.recipient_user_id.slice(0, 8)}`);
+// The API names people and site queues; a short id is the fallback for an account it could not name.
+const operatorName = ({ recipient_user_id: id, recipient_name: name }: { recipient_user_id: string; recipient_name?: string | null }) =>
+  name ?? (id === "unknown" ? "Unassigned" : id.startsWith("site-") ? `${id.slice(5)} site queue` : `Operator ${id.slice(0, 8)}`);
 const hourLabel = (hour: string) => `${hour.replace("T", " ")}:00`;
 
 const WINDOWS = [7, 30, 90] as const;
@@ -97,14 +99,17 @@ function PushVolumeGateView() {
         </section>
       ) : (
         <>
-          {gate && (
-            <div className="mt-5 flex flex-wrap items-center gap-2 text-caption text-muted">
+          {/* The row is held while loading, so the cards below do not drop when the verdict arrives. */}
+          <div className="mt-5 flex min-h-[22px] flex-wrap items-center gap-2 text-caption text-muted">
+            {gate ? (
               <StatusBadge dot tone={gate.within_eemua_norms ? "verified" : "danger"}>
                 {gate.within_eemua_norms ? "Within EEMUA 191 norms" : "Ceiling breached"}
               </StatusBadge>
-              <span>Advisory: the ceiling is reported, not enforced</span>
-            </div>
-          )}
+            ) : (
+              <Skeleton className="h-[22px] w-44" />
+            )}
+            <span>Advisory: the ceiling is reported, not enforced</span>
+          </div>
           <div className="mt-4 mesh stagger grid-cols-2 lg:grid-cols-4">
             <KpiCard
               label="Briefs assembled"

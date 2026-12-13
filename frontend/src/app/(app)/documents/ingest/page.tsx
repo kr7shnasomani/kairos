@@ -288,6 +288,9 @@ export default function IngestPage() {
                 ? <Timeline events={timelineEvents} />
                 : <p className="text-body text-muted">Waiting for the first pipeline update…</p>}
             </div>
+            {status?.stage === "failed" && status.details && (
+              <p className="mt-2 text-caption text-muted">{status.details}</p>
+            )}
             {/* A held document is not a quarantine item — the review happens on the document itself. */}
             {status?.stage === "review_required" && (
               <Link href={`/documents/${encodeURIComponent(result.document_id)}`} className="mt-2 inline-block text-caption text-link underline hover:no-underline">

@@ -20,8 +20,8 @@
         "h": 4
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "type": "tempo",
+        "uid": "${DS_TEMPO}"
       },
       "options": {
         "reduceOptions": {
@@ -48,10 +48,17 @@
       },
       "targets": [
         {
-          "expr": "increase(kairos_ingestion_duration_seconds_count[1h])",
-          "legendFormat": "Documents/hr"
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{ resource.service.name =~ \"kairos-api.*\" && name = \"POST /documents/ingest\" && span.http.status_code < 300 } | count_over_time()"
         }
-      ]
+      ],
+      "timeFrom": "1h"
     },
     {
       "id": 2,
@@ -64,8 +71,8 @@
         "h": 8
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "type": "tempo",
+        "uid": "${DS_TEMPO}"
       },
       "fieldConfig": {
         "defaults": {
@@ -77,12 +84,14 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, rate(kairos_ingestion_duration_seconds_bucket[5m]))",
-          "legendFormat": "p50"
-        },
-        {
-          "expr": "histogram_quantile(0.95, rate(kairos_ingestion_duration_seconds_bucket[5m]))",
-          "legendFormat": "p95"
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "queryType": "traceql",
+          "metricsQueryType": "range",
+          "query": "{ resource.service.name =~ \"kairos-api.*\" && name = \"POST /documents/ingest\" && span.http.status_code < 300 } | quantile_over_time(duration, .5, .95)"
         }
       ]
     },
@@ -97,8 +106,8 @@
         "h": 8
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "type": "tempo",
+        "uid": "${DS_TEMPO}"
       },
       "fieldConfig": {
         "defaults": {
@@ -110,8 +119,14 @@
       },
       "targets": [
         {
-          "expr": "rate(kairos_ingestion_duration_seconds_count[5m])",
-          "legendFormat": "ingest/s"
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "queryType": "traceql",
+          "metricsQueryType": "range",
+          "query": "{ resource.service.name =~ \"kairos-api.*\" && name = \"POST /documents/ingest\" && span.http.status_code < 300 } | rate()"
         }
       ]
     },
@@ -126,8 +141,8 @@
         "h": 8
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "type": "tempo",
+        "uid": "${DS_TEMPO}"
       },
       "options": {
         "pieType": "donut",
@@ -136,10 +151,17 @@
       },
       "targets": [
         {
-          "expr": "increase(kairos_ingestion_duration_seconds_count[1h])",
-          "legendFormat": "{{document_type}}"
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{ resource.service.name =~ \"kairos-api.*\" && name = \"POST /documents/ingest\" && span.http.status_code < 300 } | count_over_time() by (span.document_type)"
         }
-      ]
+      ],
+      "timeFrom": "1h"
     },
     {
       "id": 5,
@@ -152,8 +174,8 @@
         "h": 8
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "type": "tempo",
+        "uid": "${DS_TEMPO}"
       },
       "fieldConfig": {
         "defaults": {
@@ -165,8 +187,14 @@
       },
       "targets": [
         {
-          "expr": "rate(http_server_duration_milliseconds_count[5m])",
-          "legendFormat": "{{http_route}} {{http_method}}"
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "queryType": "traceql",
+          "metricsQueryType": "range",
+          "query": "{ resource.service.name =~ \"kairos-api.*\" && kind = server && span.http.route != nil } | rate() by (name)"
         }
       ]
     },
@@ -181,8 +209,8 @@
         "h": 8
       },
       "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "type": "tempo",
+        "uid": "${DS_TEMPO}"
       },
       "fieldConfig": {
         "defaults": {
@@ -207,20 +235,26 @@
       },
       "targets": [
         {
-          "expr": "rate(http_server_duration_milliseconds_count{http_status_code=~\"5..\"}[5m])",
-          "legendFormat": "5xx errors/s"
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "queryType": "traceql",
+          "metricsQueryType": "range",
+          "query": "{ resource.service.name =~ \"kairos-api.*\" && kind = server && span.http.status_code >= 500 } | rate()"
         }
       ]
     }
   ],
   "__inputs": [
     {
-      "name": "DS_PROMETHEUS",
-      "label": "Prometheus",
+      "name": "DS_TEMPO",
+      "label": "Tempo",
       "description": "",
       "type": "datasource",
-      "pluginId": "prometheus",
-      "pluginName": "Prometheus"
+      "pluginId": "tempo",
+      "pluginName": "Tempo"
     }
   ]
 }

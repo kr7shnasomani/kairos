@@ -14,7 +14,7 @@ from api.dependencies import CurrentUserDep, Neo4jDep, SupabaseDep
 from api.services import tenant
 from api.services.graph import GraphService
 from api.services.identity import display_names
-from api.services.pii import PIIService
+from api.services.pii import PIIService, alias_key, name_index
 from api.supabase_http import is_range_past_end
 
 log = structlog.get_logger(__name__)
@@ -29,6 +29,14 @@ _SUMMARY_CAP = 50_000
 EXPORT_CAP = 5_000
 # Kept as written: the record of what happened. Every other string (entity ids, details) is masked.
 _EXPORT_PLAIN = {"id", "timestamp", "action", "entity_type", "performed_by"}
+
+
+def _kept_plain(key: str, value) -> bool:
+    """A performer recorded by name or email (a source system's "approved_by") is a person, not a user
+    id, so it is masked like the rest; a user id stays as the record of who acted."""
+    if key == "performed_by":
+        return not (isinstance(value, str) and (" " in value or "@" in value))
+    return key in _EXPORT_PLAIN
 
 
 def _query(supabase, columns: str, entity_type, entity_id, action, performed_by):
@@ -131,13 +139,11 @@ async def export_audit_log(
     supabase: SupabaseDep,
     driver: Neo4jDep,
 ) -> dict:
-    """
-    A POST, not a GET: every export is itself recorded in the audit log (counts only, never the
-    masked values), so a prefetch or a read-only sweep must never trigger one.
+    """The audit log, newest first, with names and ID numbers masked the same way throughout the file. The person
+    who acted stays as a user id.
 
-    Returns every matching entry up to EXPORT_CAP, newest first. Entity ids and every string in
-    `details` pass through the same PII masking as the document export; the actor stays as its
-    user id (not the display name). Pseudonyms are consistent across the whole file.
+    A POST, not a GET: every export is itself recorded in the audit log (counts only, never the masked
+    values), so a prefetch or a read-only sweep must never trigger one. Capped at EXPORT_CAP.
     """
     rows, total = await _scan(
         supabase, current_user, _COLUMNS, EXPORT_CAP,
@@ -152,7 +158,7 @@ async def export_audit_log(
         log.warning("audit_export.person_names_unavailable", error=str(exc))
         graph_names = []
     named_performers = [p for p in {r.get("performed_by") for r in rows} if p and p not in names and " " in p]
-    person_names = [n for n in [*names.values(), *graph_names, *named_performers] if n]
+    person_names = name_index(n for n in [*names.values(), *graph_names, *named_performers] if n)
     pii = PIIService()
     aliases: dict[tuple[str, str], str] = {}
     counts: Counter = Counter()
@@ -161,7 +167,7 @@ async def export_audit_log(
     def mask(text: str) -> str:
         out, cursor = [], 0
         for s in pii.detect(text, person_names):
-            key = (s["pii_type"], s["text"].lower())
+            key = alias_key(s)
             if key not in aliases:
                 distinct[s["pii_type"]] += 1
                 aliases[key] = f"[{s['pii_type']}_{distinct[s['pii_type']]}]"
@@ -181,7 +187,10 @@ async def export_audit_log(
             return [walk(v) for v in value]
         return value
 
-    items = [{k: (v if k in _EXPORT_PLAIN else walk(v)) for k, v in r.items()} for r in rows]
+    # Masking is CPU work; off the event loop, so one export cannot stall every other request.
+    items = await asyncio.to_thread(
+        lambda: [{k: (v if _kept_plain(k, v) else walk(v)) for k, v in r.items()} for r in rows]
+    )
     truncated = total > len(items)
 
     try:

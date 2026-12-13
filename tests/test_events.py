@@ -1,6 +1,6 @@
 """Events — Tasks 13-16, 33: work orders, PTW, shift handover, alarms, tag-out, deviations.
 
-Security pass (2026-09-30 review, status.md): the six ingest routes need the `ingest_event` action
+The six ingest routes need the `ingest_event` action
 (engineer, reliability, admin, internal key) and are site-scoped, so `field_worker` and `compliance`
 get 403 and a non-admin cannot report for another site. `admin_client` is the internal key (role
 admin, every site). An inspection's `document_id` must be an `inspection_report` already in the

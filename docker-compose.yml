@@ -29,6 +29,7 @@ x-logging: &logging
 
 x-svc: &svc
   restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]   # a process can never gain rights it did not start with
   <<: *logging
 
 x-backend-build: &backend-build
@@ -46,10 +47,13 @@ x-backend-env: &backend-env
   QDRANT_URL: ${QDRANT_URL:-http://kairos-qdrant:6333}
   QDRANT_API_KEY: ${QDRANT_API_KEY:-}
   ELASTICSEARCH_URL: http://kairos-elasticsearch:9200
-  REDIS_URL: redis://kairos-redis:6379/0
+  # REDIS_CLOUD_URL moves the app and Celery to Redis Cloud together. Its free plan has one database,
+  # so they share it; their key names do not overlap.
+  REDIS_URL: ${REDIS_CLOUD_URL:-redis://kairos-redis:6379/0}
   TEMPORAL_ADDRESS: kairos-temporal:7233
-  CELERY_BROKER_URL: redis://kairos-redis:6379/1
-  CELERY_RESULT_BACKEND: redis://kairos-redis:6379/1
+  CELERY_BROKER_URL: ${REDIS_CLOUD_URL:-redis://kairos-redis:6379/1}
+  CELERY_RESULT_BACKEND: ${REDIS_CLOUD_URL:-redis://kairos-redis:6379/1}
+  GO_CONNECTOR_URL: ${GO_CONNECTOR_URL:-http://kairos-backend-go:8090}
 
 services:
 
@@ -63,6 +67,7 @@ services:
       target: runner
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
         NEXT_PUBLIC_AUTH_STRICT: ${NEXT_PUBLIC_AUTH_STRICT:-false}
         NEXT_PUBLIC_DEMO_EMAIL: ${NEXT_PUBLIC_DEMO_EMAIL:-}
         NEXT_PUBLIC_DEMO_PASSWORD: ${NEXT_PUBLIC_DEMO_PASSWORD:-}
@@ -74,6 +79,7 @@ services:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       # The dev container (docker-compose.override.yml, target dev) reads these at runtime; the
       # production image bakes the same values from build.args above. Keep both so local matches Vercel.
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
       NEXT_PUBLIC_AUTH_STRICT: ${NEXT_PUBLIC_AUTH_STRICT:-false}
       NEXT_PUBLIC_DEMO_EMAIL: ${NEXT_PUBLIC_DEMO_EMAIL:-}
       NEXT_PUBLIC_DEMO_PASSWORD: ${NEXT_PUBLIC_DEMO_PASSWORD:-}
@@ -112,8 +118,6 @@ services:
       # stores, run `docker compose --profile local-stores up`.
       kairos-elasticsearch:
         condition: service_healthy
-      kairos-redis:
-        condition: service_healthy
       kairos-opa:
         condition: service_started
     healthcheck:
@@ -137,15 +141,12 @@ services:
     container_name: kairos-celery-worker
     environment:
       <<: *backend-env
-      GO_CONNECTOR_URL: http://kairos-backend-go:8090
       CONNECTOR_SHARED_SECRET: ${CONNECTOR_SHARED_SECRET:-kairos-connector-dev-secret}
     env_file: [.env]
     volumes:
       - ./fixtures:/app/fixtures
       - ./db:/app/db
-    depends_on:
-      kairos-redis:
-        condition: service_healthy
+      - ./dataset:/app/dataset:ro  # the showcase date shift reads the loader's row ids
     healthcheck:
       test: ["CMD", "celery", "-A", "workers.celery_app", "inspect", "ping"]
       interval: 30s
@@ -153,7 +154,8 @@ services:
       retries: 5
       start_period: 40s
     networks: [internal]
-    command: ["celery", "-A", "workers.celery_app", "worker", "-B", "--schedule=/tmp/celerybeat-schedule", "--loglevel=info", "--queues=ingestion,extraction,attribution,transcription,validation,elicitation"]
+    # Gossip and mingle only serve several workers talking to each other; here they only use up Redis Cloud's 30 connections.
+    command: ["celery", "-A", "workers.celery_app", "worker", "-B", "--without-gossip", "--without-mingle", "--schedule=/tmp/celerybeat-schedule", "--loglevel=info", "--queues=ingestion,extraction,attribution,transcription,validation,elicitation"]
     deploy:
       resources:
         limits:
@@ -176,8 +178,6 @@ services:
       - ./db:/app/db
     depends_on:
       kairos-temporal:
-        condition: service_healthy
-      kairos-redis:
         condition: service_healthy
     networks: [internal]
     command: ["python", "-m", "workers.temporal_worker"]
@@ -203,8 +203,6 @@ services:
     depends_on:
       kairos-temporal:
         condition: service_healthy
-      kairos-redis:
-        condition: service_healthy
     networks: [internal]
     command: ["python", "-m", "workers.elicitation_worker"]
     deploy:
@@ -228,7 +226,17 @@ services:
       # Every route except /health needs this in X-Connector-Secret. Production refuses the dev value.
       CONNECTOR_SHARED_SECRET: ${CONNECTOR_SHARED_SECRET:-kairos-connector-dev-secret}
       EAM_FIXTURE_PATH: /app/fixtures/sample_assets.json
-    env_file: [.env]
+      # Named one by one, never `env_file`: this service needs none of the cloud keys in .env.
+      APP_ENV: ${APP_ENV:-}
+      GO_CONNECTOR_PORT: ${GO_CONNECTOR_PORT:-8090}
+      PI_WEBAPI_BASE_URL: ${PI_WEBAPI_BASE_URL:-}
+      PI_WEBAPI_USERNAME: ${PI_WEBAPI_USERNAME:-}
+      PI_WEBAPI_PASSWORD: ${PI_WEBAPI_PASSWORD:-}
+      OPCUA_ENDPOINT_URL: ${OPCUA_ENDPOINT_URL:-}
+      UNIFORMANCE_BASE_URL: ${UNIFORMANCE_BASE_URL:-}
+      HISTORIAN_GRAPHQL_URL: ${HISTORIAN_GRAPHQL_URL:-}
+      EAM_ODS_ENDPOINT: ${EAM_ODS_ENDPOINT:-}
+      GIN_MODE: release
     depends_on:
       kairos-backend-api:
         condition: service_started
@@ -285,7 +293,8 @@ services:
   kairos-qdrant:
     <<: *svc
     profiles: ["local-stores"]
-    image: qdrant/qdrant:v1.9.4
+    # Matches Qdrant Cloud (1.16.3). The client calls `query_points`, which a server below 1.10 lacks.
+    image: qdrant/qdrant:v1.16.3
     container_name: kairos-qdrant
     volumes:
       - kairos-qdrant_data:/qdrant/storage
@@ -327,12 +336,16 @@ services:
 
   # ===========================================================================
   # Cache + event bus — Redis (Streams + Celery broker)
+  # Local development only: the server uses Redis Cloud (REDIS_CLOUD_URL), so `make prod` does not start this.
+  # docker-compose.override.yml makes the services that need it wait for it.
   # ===========================================================================
   kairos-redis:
     <<: *svc
-    image: redis:7.2-alpine
+    image: redis:7.2-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335
     container_name: kairos-redis
-    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    # volatile-lru: only keys with an expiry may be evicted. The Celery queues have none, so a full
+    # Redis refuses a write instead of silently dropping queued work, which allkeys-lru did.
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy volatile-lru
     volumes:
       - kairos-redis_data:/data
     healthcheck:
@@ -351,7 +364,7 @@ services:
   # ===========================================================================
   kairos-temporal-postgres:
     <<: *svc
-    image: postgres:14-alpine
+    image: postgres:14-alpine@sha256:e7d9e6aac7fe3232f7661da103aebc0ce38b04105b46af5e9edd5ef6bc343f20
     container_name: kairos-temporal_postgres
     environment:
       POSTGRES_USER: ${TEMPORAL_POSTGRES_USER:-temporal}
@@ -446,19 +459,24 @@ services:
   kairos-caddy:
     <<: *svc
     profiles: ["prod"]
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     container_name: kairos-caddy
     ports:
       - "80:80"
       - "443:443"
     environment:
       KAIROS_DOMAIN: ${KAIROS_DOMAIN:-localhost}
+      STORES_ES_AUTH: ${STORES_ES_AUTH:-}
+      STORES_TEMPORAL_CERT: ${STORES_TEMPORAL_CERT:-}
+      # Both secrets or neither: Caddy must never open a store that has no lock.
+      CADDY_EXTRA: ${STORES_ES_AUTH:+${STORES_TEMPORAL_CERT:+stores}}
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/caddy/stores:/etc/caddy/stores:ro
       - kairos-caddy_data:/data
       - kairos-caddy_config:/config
-    depends_on: [kairos-backend-api]
-    networks: [edge]
+    # No depends_on: with the API on AWS Lambda this still runs, as the lock in front of the two stores.
+    networks: [edge, internal]  # internal: the two store addresses, when they are on
     deploy:
       resources:
         limits:

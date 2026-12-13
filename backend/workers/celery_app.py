@@ -1,11 +1,11 @@
 """
-Celery application — async task queue configuration.
-Brokers: Redis (dev). Workers: ingestion, extraction, attribution.
+Celery application: the queues, which task goes to which, and the scheduled jobs.
 """
 
 import os
 
 from celery import Celery
+from celery.schedules import crontab
 from celery.signals import worker_process_init
 
 broker_url = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/1")
@@ -23,6 +23,7 @@ celery_app = Celery(
         "workers.model_validation",
         "workers.offboarding",
         "workers.sla_escalation",
+        "workers.showcase_redate",
     ],
 )
 
@@ -40,17 +41,23 @@ celery_app.conf.update(
         "workers.model_validation.*": {"queue": "validation"},
         "workers.offboarding.*": {"queue": "elicitation"},
         "workers.sla_escalation.*": {"queue": "ingestion"},
+        "workers.showcase_redate.*": {"queue": "ingestion"},
     },
-    # The one scheduled job. Beat runs inside the single worker (`-B` in docker-compose.yml), so no
+    # The scheduled jobs. Beat runs inside the single worker (`-B` in docker-compose.yml), so no
     # extra container on the 4 GiB host; a second worker must not also pass -B or it double-runs.
     beat_schedule={
         "sla-escalation": {"task": "workers.sla_escalation.escalate_overdue", "schedule": 15 * 60},
+        "offboarding-due": {"task": "workers.offboarding.generate_due_questions", "schedule": 15 * 60},
+        # Clock times, not an interval: a worker restarted more often than every 6 hours would never reach one.
+        "showcase-redate": {"task": "workers.showcase_redate.shift_dates", "schedule": crontab(minute=10, hour="*/6")},
     },
     task_track_started=True,
     task_acks_late=True,  # Ensure tasks aren't lost if worker crashes
     worker_prefetch_multiplier=1,  # One task at a time for ML-heavy jobs
     # Perf/reliability wins (celery-expert skill):
     result_expires=3600,  # expire results so the Redis backend can't grow unbounded
+    # On Lambda the API only queues tasks, and a pooled connection would stay open while the copy sleeps.
+    broker_pool_limit=0 if "AWS_LAMBDA_FUNCTION_NAME" in os.environ else 10,
     broker_connection_retry_on_startup=True,  # don't crash if Redis lags at startup (Celery 6 default=False)
     worker_max_tasks_per_child=200,  # recycle workers to cap memory creep on long-lived pools
 )

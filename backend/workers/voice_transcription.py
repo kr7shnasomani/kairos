@@ -4,7 +4,6 @@ Celery task: download audio from vault, transcribe via Groq Whisper API,
 run NER on transcript, route result to quarantine_items.
 """
 
-import asyncio
 import hashlib
 import os
 import sys
@@ -29,25 +28,33 @@ def _supabase():
 
 def _run_ner(text: str) -> list:
     try:
+        from api.services.http import run_with_client
         from api.services.ner import NERService
-        loop = asyncio.new_event_loop()
-        try:
-            result = loop.run_until_complete(NERService().extract_entities(text))
-            return result.get("entities", [])
-        finally:
-            loop.close()
+        return run_with_client(NERService().extract_entities(text)).get("entities", [])
     except Exception as exc:
         log.warning("voice_transcription.ner_failed", error=str(exc))
         return []
 
 
-@celery_app.task(queue="transcription", name="workers.voice_transcription.transcribe_voice_note")
+# Waits between attempts: about an hour in all, so a provider outage does not cost the recording.
+_RETRY_WAITS_S = (30, 120, 600, 2700)
+
+
+class _NotTranscribed(Exception):
+    """The recording could not be turned into text. Retried, then filed for a person to listen to."""
+
+
+@celery_app.task(bind=True, queue="transcription", name="workers.voice_transcription.transcribe_voice_note",
+                 max_retries=len(_RETRY_WAITS_S))
 def transcribe_voice_note(
+    self,
     work_order_id: str,
     storage_path: str,
     sha256: str,
     submitted_by: str,
     filename: str,
+    # What the API resolved and checked. Looking it up again here could pick another asset.
+    asset_id: str | None = None,
 ) -> dict[str, Any]:
     log.info("voice_transcription.started",
              work_order_id=work_order_id, storage_path=storage_path)
@@ -60,56 +67,40 @@ def transcribe_voice_note(
         audio_bytes = sb.storage.from_(bucket).download(storage_path)
     except Exception as exc:
         log.error("voice_transcription.download_failed", error=str(exc))
-        return {"status": "failed", "error": f"download_failed: {exc}"}
+        if self.request.retries < self.max_retries:
+            raise self.retry(exc=exc, countdown=_RETRY_WAITS_S[self.request.retries]) from exc
+        audio_bytes = None
 
     # Integrity check
-    actual_hash = hashlib.sha256(audio_bytes).hexdigest()
-    if actual_hash != sha256:
+    failure = "the stored recording could not be read" if audio_bytes is None else None
+    if audio_bytes is not None and (actual_hash := hashlib.sha256(audio_bytes).hexdigest()) != sha256:
         log.error("voice_transcription.hash_mismatch", expected=sha256, actual=actual_hash)
-        return {"status": "failed", "error": "hash_mismatch"}
+        failure = "the stored recording does not match its recorded fingerprint"
 
     # Transcribe via Groq Whisper API
-    from api.services.whisper import WhisperService
-    transcript = WhisperService().transcribe(audio_bytes, filename)
-    if not transcript.get("text"):
-        log.warning("voice_transcription.empty_transcript",
-                    work_order_id=work_order_id, error=transcript.get("error"))
-        return {"status": "failed", "error": "empty_transcript", "detail": transcript.get("error")}
+    transcript: dict[str, Any] = {"text": "", "language": "unknown", "confidence": 0.0}
+    if failure is None:
+        from api.services.whisper import WhisperService
+        transcript = WhisperService().transcribe(audio_bytes, filename)
+        if not transcript.get("text"):
+            reason = transcript.get("error")
+            log.warning("voice_transcription.empty_transcript", work_order_id=work_order_id, error=reason)
+            if reason and self.request.retries < self.max_retries:
+                raise self.retry(exc=_NotTranscribed(reason), countdown=_RETRY_WAITS_S[self.request.retries])
+            failure = "the transcription service failed" if reason else "no speech was recognised"
 
-    # NER on transcript
-    entities = _run_ner(transcript["text"])
+    # A note that cannot be transcribed still reaches the review queue: the technician was told it was
+    # accepted, and a task that just ended here lost it.
+    content = transcript["text"] or (
+        f"Voice note not transcribed, {failure}. The recording is kept: listen to it and write down what was said."
+    )
+    entities = _run_ner(transcript["text"]) if transcript["text"] else []
 
-    # Resolve asset_id from work order event if available
-    asset_id = None
-    try:
-        wo = sb.table("operational_events") \
-            .select("payload") \
-            .filter("payload->>work_order_id", "eq", work_order_id) \
-            .limit(1).execute()
-        if wo.data:
-            val = wo.data[0].get("payload", {}).get("asset_id", "")
-            asset_id = val if val else None
-    except Exception:
-        pass
-
-    # The field capture page asks for an "asset / work-order tag", so the tag is often an asset
-    # ("EQ-103") rather than a work order. Resolved only via work orders, such a note was quarantined
-    # with no asset and never surfaced in that asset's context. Canonical id first, then a confirmed alias.
-    if asset_id is None and work_order_id:
-        try:
-            tag = work_order_id.strip()
-            direct = sb.table("assets").select("asset_id").eq("asset_id", tag).limit(1).execute()
-            if direct.data:
-                asset_id = direct.data[0]["asset_id"]
-            else:
-                alias = (
-                    sb.table("asset_alias_map").select("canonical_asset_id")
-                    .eq("alias", tag).eq("confirmed", True).limit(1).execute()
-                )
-                if alias.data:
-                    asset_id = alias.data[0]["canonical_asset_id"]
-        except Exception as exc:  # noqa: BLE001 — the note still lands in quarantine, just unlinked
-            log.warning("voice_transcription.asset_lookup_failed", tag=work_order_id, error=str(exc))
+    # Sent again while this task was waiting to retry: one recording is one review item.
+    filed = sb.table("quarantine_items").select("item_id").eq("input_type", "voice_note") \
+        .eq("session_context->>sha256", sha256).limit(1).execute()
+    if filed.data:
+        return {"status": "duplicate", "item_id": filed.data[0]["item_id"], "work_order_id": work_order_id}
 
     # Insert into quarantine_items
     item_id = str(uuid.uuid4())
@@ -119,7 +110,7 @@ def transcribe_voice_note(
         "asset_id": asset_id,
         "work_order_id": work_order_id,
         "input_type": "voice_note",
-        "content": transcript["text"],
+        "content": content,
         "submitted_by": submitted_by,
         "submitted_at": now,
         "review_status": "pending",
@@ -138,12 +129,13 @@ def transcribe_voice_note(
              work_order_id=work_order_id,
              item_id=item_id,
              text_length=len(transcript["text"]),
+             failure=failure,
              confidence=transcript["confidence"],
              language=transcript["language"],
              entity_count=len(entities))
 
     return {
-        "status": "complete",
+        "status": "failed" if failure else "complete",
         "item_id": item_id,
         "work_order_id": work_order_id,
         "transcript_length": len(transcript["text"]),

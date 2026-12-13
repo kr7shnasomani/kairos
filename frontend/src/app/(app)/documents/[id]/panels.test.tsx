@@ -51,7 +51,7 @@ describe("ExtractionPanel", () => {
     });
     render(<ExtractionPanel documentId="DOC-1" />);
 
-    expect(await screen.findByText("No entities from this document are linked into the graph.")).toBeInTheDocument();
+    expect(await screen.findByText("Extraction found no entities in this document.")).toBeInTheDocument();
     expect(screen.getByText("Read from image (OCR)")).toBeInTheDocument();
   });
 });

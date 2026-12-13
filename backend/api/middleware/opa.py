@@ -14,15 +14,14 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
-from api.dependencies import AuthUnavailable, resolve_token
+from api.dependencies import AuthUnavailable, bearer_token, resolve_token
 
 log = structlog.get_logger(__name__)
 
 _SKIP_PREFIXES = ("/health", "/auth", "/docs", "/openapi", "/redoc")
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-# OPTIONS is deliberately absent: this middleware is the outermost one, so it sees the CORS
-# preflight before CORSMiddleware does — and a preflight carries no Authorization header, so
-# enforcing it would 401 every cross-origin request the browser app makes.
+# OPTIONS is deliberately absent: a CORS preflight carries no Authorization header, so enforcing it
+# would 401 every cross-origin request the browser app makes if it ever got past CORSMiddleware.
 _READ_METHODS = frozenset({"GET", "HEAD"})
 
 # Routes mapped to OPA action names from kairos.rego
@@ -112,6 +111,9 @@ def action_for(method: str, path: str, role: str | None = None) -> str | None:
     if (method, path) in _SIGNED_WEBHOOKS:
         return None
     if method in _WRITE_METHODS:
+        # The second PTW signature: the id sits between prefix and verb, so no prefix can name it.
+        if path.startswith("/briefs/") and path.rstrip("/").endswith("/countersign"):
+            return "countersign_brief"
         for prefix, name in _ACTION_MAP:
             if path.startswith(prefix):
                 return name
@@ -188,10 +190,8 @@ class OPAMiddleware(BaseHTTPMiddleware):
         `resolve_token` delegates to Supabase (which owns the signing keys) and shares the auth
         cache with `get_current_user`, so this costs no extra round-trip.
         """
-        auth = request.headers.get("Authorization", "")
-        if not auth.startswith("Bearer "):
-            return None
-        return await resolve_token(auth[7:], self.settings)
+        token = bearer_token(request)
+        return await resolve_token(token, self.settings) if token else None
 
     async def _ask_opa(self, user: dict, action: str, resource: str) -> bool:
         try:

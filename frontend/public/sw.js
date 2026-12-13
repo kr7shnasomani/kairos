@@ -3,12 +3,25 @@
 // cache is offline fallback only). Static assets: stale-while-revalidate.
 // API GETs: network-first; the cache is an offline fallback only, and is keyed per signed-in user
 // (the Bearer token's `sub`) so one user's data is never served to another. Write queue lives in idb.ts.
-// Sign-out posts {type:"LOGOUT"}, which deletes every cache.
+// A saved copy carries the time it was saved, and the page is told when it was given one, so the shell
+// can say the data may be out of date. Sign-out posts {type:"LOGOUT"}, which deletes every cache.
 // Registered in production only (app-shell.tsx) — in dev a cached shell fights HMR.
 
-const SHELL = "kairos-shell-v2";
-// v2: v1 held unkeyed, cache-first entries that any user could be served.
-const DATA = "kairos-data-v2";
+// v4: entries carry SAVED_AT. v3: v2 also held Next's page-data (RSC) responses.
+const SHELL = "kairos-shell-v4";
+// v3: entries carry SAVED_AT. v2: v1 held unkeyed, cache-first entries that any user could be served.
+const DATA = "kairos-data-v3";
+const SAVED_AT = "x-kairos-saved-at";
+
+/** The response to store, stamped with the time. Call it before the page reads the body. */
+function savedCopy(res) {
+  const headers = new Headers(res.headers);
+  headers.set(SAVED_AT, new Date().toISOString());
+  return new Response(res.clone().body, { status: res.status, statusText: res.statusText, headers });
+}
+
+// Shown for a page that was never saved here. It used to be the saved Briefs page under the wrong URL.
+const OFFLINE_HTML = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Kairos: Offline</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:32rem;margin:20vh auto;padding:0 20px}</style><h1>You Are Offline</h1><p>This page is not saved on this device. Connect and reload it, or open your <a href="/briefs">saved briefs</a>.</p></html>`;
 
 // API paths worth caching offline (GET only)
 // /auth/me too: the shell will not render a page without the profile, so offline the cached briefs
@@ -72,14 +85,18 @@ self.addEventListener("fetch", (e) => {
       fetch(request)
         .then((res) => {
           if (res.ok) {
-            const copy = res.clone();
+            const copy = savedCopy(res);
             caches.open(DATA).then((cache) => cache.put(key, copy));
           }
           return res;
         })
-        .catch(() =>
-          caches.open(DATA).then((cache) => cache.match(key)).then((cached) => cached ?? Response.error()),
-        ),
+        .catch(async () => {
+          const cached = await (await caches.open(DATA)).match(key);
+          if (!cached) return Response.error();
+          const client = await self.clients.get(e.clientId);
+          client?.postMessage({ type: "SAVED_COPY", at: cached.headers.get(SAVED_AT) });
+          return cached;
+        }),
     );
     return;
   }
@@ -95,15 +112,25 @@ self.addEventListener("fetch", (e) => {
           // Clone now, before the page takes the body: cloned inside caches.open().then, the
           // body was usually already read, clone() threw and the offline shell never filled.
           if (res.ok) {
-            const copy = res.clone();
+            const copy = savedCopy(res);
             caches.open(SHELL).then((cache) => cache.put(request, copy));
           }
           return res;
         })
-        .catch(() => caches.match(request).then((cached) => cached ?? caches.match("/briefs"))),
+        .catch(async () => {
+          const cached = await (await caches.open(SHELL)).match(request);
+          if (!cached) return new Response(OFFLINE_HTML, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
+          // The page is not listening yet, so the time goes into the document itself.
+          const html = (await cached.text()).replace("<html", `<html data-saved-at="${cached.headers.get(SAVED_AT)}"`);
+          return new Response(html, { headers: cached.headers });
+        }),
     );
     return;
   }
+
+  // Page data for in-app navigation (React Server Components) is rendered for the signed-in user
+  // and keyed by URL alone, so caching it served one user's data to the next on a shared device.
+  if (request.headers.get("RSC") || url.searchParams.has("_rsc")) return;
 
   // Static assets (hashed, immutable): stale-while-revalidate
   e.respondWith(

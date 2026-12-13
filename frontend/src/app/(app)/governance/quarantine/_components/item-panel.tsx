@@ -9,6 +9,7 @@ import { STATUS_META, SlaChip, formatContent, isRaisedDeviation, kindLabel, subm
 import type { ActionMode } from "./actions";
 
 import { Icon } from "@/components/icon";
+import { useIsDemo } from "@/components/use-role";
 const Meta = ({ label, children }: { label: string; children: React.ReactNode }) => (
   <div className="min-w-0">
     <dt className="text-micro font-medium uppercase tracking-[0.06em] text-muted">{label}</dt>
@@ -108,6 +109,8 @@ export function ItemPanel({
   onClose: () => void;
   onAction: (mode: ActionMode) => void;
 }) {
+  // A NULL asset means real (`services/tenant.py`).
+  const fenced = useIsDemo() && !item.asset_id?.startsWith("DEMO-");
   const panelRef = useRef<HTMLElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
 
@@ -178,7 +181,7 @@ export function ItemPanel({
               <dl className="grid grid-cols-2 gap-x-4 gap-y-5">
                 <Meta label="Asset">
                   {item.asset_id ? (
-                    <Link href={`/assets/${encodeURIComponent(item.asset_id)}`} className="font-mono text-accent hover:underline">
+                    <Link href={`/assets/${encodeURIComponent(item.asset_id)}`} className="font-mono text-link hover:underline">
                       {item.asset_id}
                     </Link>
                   ) : "None"}
@@ -198,7 +201,10 @@ export function ItemPanel({
         </div>
 
         <footer className="absolute bottom-0 left-0 right-0 border-t border-line bg-surface/90 px-6 py-4 pb-safe backdrop-blur-md">
-          {pending ? (
+          {pending && fenced ? (
+            // The API fences demo writes to the showcase plant; say so instead of offering actions it refuses.
+            <p className="py-2 text-center text-sm text-muted">The demo account can review only showcase items. This one is from a real site.</p>
+          ) : pending ? (
             <div className="flex flex-col gap-3">
               {/* A raised deviation is decided with Resolve deviation, which also releases the asset's
                   briefs; the API refuses Promote and Dispute on it (409). */}

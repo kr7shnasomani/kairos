@@ -20,11 +20,13 @@ on:
     branches: [ main, develop ]
     paths:
       - 'backend/**'
+      - 'infra/lambda/Dockerfile'
       - '.github/workflows/lint.yml'
   pull_request:
     branches: [ main ]
     paths:
       - 'backend/**'
+      - 'infra/lambda/Dockerfile'
       - '.github/workflows/lint.yml'
 
 jobs:
@@ -50,6 +52,7 @@ jobs:
             dockerfiles:
               - 'backend/Dockerfile'
               - 'backend/connectors/Dockerfile'
+              - 'infra/lambda/Dockerfile'
 
   python-lint:
     needs: changes
@@ -78,7 +81,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # Must match backend/connectors/go.mod (1.26 since 2026-10: the net/http advisories
           # GO-2026-6611 to 6617 are fixed only from go1.26.9).
@@ -115,3 +118,7 @@ jobs:
         uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
         with:
           dockerfile: backend/connectors/Dockerfile
+      - name: Lint Lambda package Dockerfile
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: infra/lambda/Dockerfile

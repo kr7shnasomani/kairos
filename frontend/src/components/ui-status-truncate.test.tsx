@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { StatusBadge, statusTone, Truncate } from "./ui";
 import { ShapeSkeleton, shapeFor } from "./route-skeleton";
 
-describe("statusTone — colour tracks severity (DESIGN.md 2.3)", () => {
+describe("statusTone — colour tracks severity", () => {
   it("maps faults and overdue to danger", () => {
     for (const s of ["open", "overdue", "critical", "disputed", "rejected", "safety_critical"]) {
       expect(statusTone(s), s).toBe("danger");

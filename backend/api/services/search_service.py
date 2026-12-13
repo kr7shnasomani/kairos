@@ -12,7 +12,7 @@ from typing import Any
 import structlog
 
 from api.models.document import SearchResult
-from api.services.corpus import document_rows, partition_test_artifacts
+from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts, vault_authority
 from api.services.graph import GraphService
 from api.services.llm import LLMService
 from api.services.search_engine import SearchEngineService
@@ -157,8 +157,24 @@ class SearchService:
                 + [h.get("edge", {}).get("document_id") for h in graph_raw]
                 + [h.get("payload", {}).get("document_id") for h in quarantine_raw]
             )
-            rows = await document_rows(self.supabase, all_ids, columns="document_id, file_name, occurred_at")
+            rows = await document_rows(self.supabase, all_ids, columns="document_id, file_name, occurred_at, authority_level")
             file_names = {r["document_id"]: r["file_name"] for r in rows if r.get("file_name")}
+            # The level that ranks a hit and clears the safety gate is the vault's, never the index copy's;
+            # a hit with no row is unverified. Graph hits keep their edge's own level (Neo4j, not an index).
+            levels = vault_authority(rows)
+            es_raw = [
+                {**h, "authority_level": lvl}
+                for h in es_raw
+                if (lvl := levels.get(h.get("document_id"), UNVERIFIED_AUTHORITY)) <= authority_min
+            ]
+            qdrant_raw, quarantine_raw = (
+                [
+                    {**h, "payload": {**(h.get("payload") or {}), "authority_level": lvl}}
+                    for h in hits
+                    if (lvl := levels.get((h.get("payload") or {}).get("document_id"), UNVERIFIED_AUTHORITY)) <= authority_min
+                ]
+                for hits in (qdrant_raw, quarantine_raw)
+            )
             artifact_ids = partition_test_artifacts(rows)
             # Review C8: the text searches ignore `as_of`, so a question "as of 2024" could cite a 2025
             # bulletin. Time-travel drops documents whose own date (`documents.occurred_at`) is after

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAllDocuments, getAllEvents } from "@/lib/api";
 import ProjectsPage from "./page";
+import { ClassSection } from "./_components/class-section";
 
 const nav = vi.hoisted(() => ({ search: "", replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
@@ -68,6 +69,7 @@ describe("ProjectsPage", () => {
     expect(screen.getByRole("link", { name: "P-101" })).toHaveAttribute("href", "/assets/P-101");
     expect(screen.getByRole("link", { name: "DOC-PUMP-R2" })).toHaveAttribute("href", "/documents/DOC-PUMP-R2");
     expect(screen.getByRole("button", { name: /All classes/ })).toHaveTextContent("3 assets");
+    expect(screen.getByRole("button", { name: /Control Valve/ })).toHaveTextContent(/1 asset$/); // not "1 assets"
   });
 
   it("keeps the chosen class in the URL and reads it back", async () => {
@@ -103,5 +105,15 @@ describe("ProjectsPage", () => {
     render(<ProjectsPage />);
     expect(await screen.findByTitle("seal_series_MS44_service_bulletin_r3.pdf")).toBeInTheDocument();
     expect(screen.getAllByTestId("evidence-id")[0]).toHaveClass("text-link");
+  });
+
+  it("caps a long asset list and opens it on request", () => {
+    const assets = Array.from({ length: 13 }, (_, i) => ({ asset_id: `P-${100 + i}`, name: "Pump", equipment_class: "centrifugal_pump", criticality: "critical" }));
+    render(<ClassSection group={{ equipment_class: "centrifugal_pump", assets, documents: [], events: [] } as never} title="Centrifugal Pump" id="centrifugal-pump" />);
+    const list = screen.getByRole("list", { name: "Centrifugal Pump assets" });
+    expect(list.querySelectorAll("li")).toHaveLength(12);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 13" }));
+    expect(list.querySelectorAll("li")).toHaveLength(13);
+    expect(screen.getByRole("button", { name: "Show the first 12 only" })).toHaveAttribute("aria-expanded", "true");
   });
 });

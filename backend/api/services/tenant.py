@@ -27,6 +27,7 @@ WHAT THIS DELIBERATELY DOES NOT DO
 
 import asyncio
 import time
+import uuid
 from collections.abc import Mapping
 
 import structlog
@@ -115,6 +116,49 @@ def guard_site(user: Mapping | None, site_id: str | None) -> None:
         _deny()
 
 
+def guard_recipient(user: Mapping | None, recipient_id: str | None) -> None:
+    """A demo event may address a brief only to the caller or to a showcase person, never to a real
+    account: a demo brief to a real operator lands in their inbox and spends their hourly budget."""
+    if is_demo_user(user) and recipient_id and not is_demo_id(recipient_id) and recipient_id != user.get("user_id"):
+        _deny()
+
+
+def own_event_id(user: Mapping | None, event) -> None:
+    """A demo event always gets a server-made id. The caller's choice would be the primary key, so a
+    visitor could file an event under the id a plant system is about to send, which then gets a 409."""
+    if is_demo_user(user):
+        event.event_id = str(uuid.uuid4())
+
+
+async def guard_work_order(supabase, user: Mapping | None, work_order_id: str | None) -> None:
+    """A demo action may name only a showcase work order. A real work-order id on a showcase asset
+    made the real id resolve to the showcase (`work_order_asset`) and, through elicitation, took over
+    the real technician's micro-interview. An id nobody has used yet must carry the DEMO mark
+    (`WO-DEMO-0042`): the plant may still issue an unmarked one."""
+    if not (is_demo_user(user) and work_order_id):
+        return
+
+    def assets() -> list:
+        events = (
+            supabase.table("operational_events").select("asset_id")
+            .filter("payload->>work_order_id", "eq", work_order_id).limit(50).execute()
+        )
+        sessions = (
+            supabase.table("elicitation_sessions").select("asset_id")
+            .eq("work_order_id", work_order_id).limit(50).execute()
+        )
+        return [r.get("asset_id") for r in (events.data or []) + (sessions.data or [])]
+
+    found = await asyncio.to_thread(assets)
+    if any(not is_demo_id(a) for a in found):
+        _deny()
+    if not found and not (is_demo_id(work_order_id) or f"-{DEMO_PREFIX}" in work_order_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A new work order from the demo account needs DEMO in its id, for example WO-DEMO-0042.",
+        )
+
+
 def guard_document(user: Mapping | None, row: Mapping | None) -> None:
     if is_demo_user(user) and not is_demo_document(row):
         _deny()
@@ -132,14 +176,17 @@ def guard_person(user: Mapping | None, personnel_id: str | None) -> None:
         _deny()
 
 
-async def work_order_asset(supabase, work_order_id: str) -> str | None:
-    """The asset a work-order id or tag resolves to (work-order event, then asset id, then confirmed alias)."""
+async def work_order_asset(supabase, work_order_id: str, writer: Mapping | None = None) -> str | None:
+    """The asset a work-order id or tag resolves to (work-order event, then asset id, then confirmed alias).
+    With the `writer` of a note, a showcase alias does not capture a real tag (`takes_real_tag`)."""
     tag = (work_order_id or "").strip()
 
     def lookup() -> str | None:
         wo = (
+            # The work order's first event decides: with no order, two screens resolved one
+            # work order to different assets.
             supabase.table("operational_events").select("asset_id")
-            .filter("payload->>work_order_id", "eq", tag).limit(1).execute()
+            .filter("payload->>work_order_id", "eq", tag).order("occurred_at").limit(1).execute()
         )
         if wo.data and wo.data[0].get("asset_id"):
             return wo.data[0]["asset_id"]
@@ -150,7 +197,8 @@ async def work_order_asset(supabase, work_order_id: str) -> str | None:
             supabase.table("asset_alias_map").select("canonical_asset_id")
             .eq("alias", tag).eq("confirmed", True).limit(1).execute()
         )
-        return alias.data[0]["canonical_asset_id"] if alias.data else None
+        target = alias.data[0]["canonical_asset_id"] if alias.data else None
+        return None if writer is not None and takes_real_tag(writer, tag, target) else target
 
     return await asyncio.to_thread(lookup)
 
@@ -217,7 +265,8 @@ async def names_showcase_record(supabase, path_params: Mapping) -> bool:
 
 
 # Routes the demo role may call with a write method. Each handler guards its own target
-# (`guard_*`), except the ones in DEMO_UNGUARDED, which only append to the audit log.
+# (`guard_*`), except the ones in DEMO_UNGUARDED: they only append to the audit log, or hand out a link
+# to the caller's own holding folder (the upload that follows is guarded).
 DEMO_UNGUARDED = frozenset({
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
@@ -226,13 +275,15 @@ DEMO_UNGUARDED = frozenset({
     ("POST", "/search/feedback"),
     ("POST", "/search/rca-pack"),
     ("POST", "/audit-log/export"),
+    ("POST", "/documents/upload-link"),
+    ("POST", "/elicitation/upload-link"),
 })
 DEMO_GUARDED = frozenset({
     ("POST", "/annotations/"),
     ("POST", "/assets/"),
     ("POST", "/assets/bulk"),
-    ("POST", "/assets/{asset_id}/aliases/{alias}/confirm"),
-    ("POST", "/assets/{asset_id}/aliases/{alias}/reject"),
+    ("POST", "/assets/{asset_id}/aliases/{alias:path}/confirm"),
+    ("POST", "/assets/{asset_id}/aliases/{alias:path}/reject"),
     ("POST", "/briefs/{brief_id}/ack"),
     ("POST", "/briefs/{brief_id}/countersign"),
     ("POST", "/briefs/{brief_id}/feedback"),
@@ -348,6 +399,14 @@ def link_allowed(document_is_showcase: bool, asset_id: str | None) -> bool:
     return not (document_is_showcase and asset_id and not is_demo_id(asset_id))
 
 
+def takes_real_tag(user: Mapping | None, tag: str, asset_id: str | None) -> bool:
+    """Whether a tag reached a showcase asset only through an alias, for a caller who is not the demo role.
+
+    The showcase plant has its own aliases ("P-1101A" for DEMO-P-1101A), and the demo role can confirm
+    more, so a real event or note carrying that tag was filed on the showcase asset and lost to its own."""
+    return asset_id != tag and is_demo_id(asset_id) and not is_demo_user(user)
+
+
 def hides_demo(user: Mapping | None) -> bool:
     """Value for the `hide_demo` Cypher parameter: true unless this caller's reads include the showcase."""
     return not sees_showcase(user)
@@ -413,8 +472,13 @@ async def demo_user_ids(supabase) -> list[str]:
     try:
         users = await asyncio.to_thread(lambda: supabase.auth.admin.list_users())
         ids = [u.id for u in users if auth_metadata(u).get("role") == "demo"]
-    except Exception as exc:  # noqa: BLE001 — fail closed: keep the last good list, else hide nothing extra
-        log.warning("tenant.demo_users_lookup_failed", error=str(exc))
+    except Exception as exc:  # noqa: BLE001
+        # Keeps the last good list. Before any lookup has succeeded that list is empty, so the demo
+        # identity's own rows show to a real caller until one does (the entity and `details.tenant`
+        # filters in `scope_audit` still apply). Deliberate: a failed lookup never fails the read
+        # (tests/test_tenant_isolation.py). Nothing is cached, so the next read tries again. Only
+        # reachable with SHOWCASE_VISIBLE_TO_ALL off.
+        log.warning("tenant.demo_users_lookup_failed", error=str(exc), have_last_good=bool(_demo_ids[1]))
         return _demo_ids[1]
     _demo_ids = (time.monotonic(), ids)
     return ids

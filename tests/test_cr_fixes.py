@@ -1,4 +1,4 @@
-"""Regression tests for the cheap fixes from the 2026-10 code review (docs/code-review.md, now in git history) (B8, B11, B12, B13 and four Low items).
+"""Regression tests for the cheap fixes from the 2026-10 code review (B8, B11, B12, B13 and four Low items).
 
 Service-free: fakes only. No stack, no secrets, no network.
 """
@@ -128,7 +128,6 @@ def test_brief_vector_search_uses_the_documents_collection():
     hits = asyncio.run(engine._vector_search("failure SEAL-FAIL", "EQ-1"))
 
     assert hits and calls == [engine.settings.QDRANT_COLLECTION_DOCUMENTS]
-    assert calls[0] != engine.settings.QDRANT_COLLECTION_KNOWLEDGE
 
 
 # --- B8: recurrence uses one mapping on both sides ----------------------------------------------
@@ -259,36 +258,25 @@ def test_search_rejects_a_bad_as_of_with_422():
     assert exc.value.status_code == 422
 
 
-# --- Low: the feedback recheck task is referenced until it is done -------------------------------
+# --- Low: the feedback recheck is written before the reply ----------------------------------------
 
 
-def test_feedback_recheck_task_is_kept_alive_until_done(monkeypatch):
+async def test_the_feedback_recheck_is_written_before_the_reply(monkeypatch):
+    """It ran after the reply, which loses it on a host that freezes the process between requests."""
     from api.models.brief import BriefFeedback
     from api.routers import briefs
 
-    started, release = asyncio.Event(), asyncio.Event()
+    written = []
 
-    async def slow_recheck(*_a):
-        started.set()
-        await release.wait()
+    async def slow_recheck(brief_id, *_a):
+        await asyncio.sleep(0.01)
+        written.append(brief_id)
 
     monkeypatch.setattr(briefs, "_recheck_brief_sources", slow_recheck)
     monkeypatch.setattr(briefs, "_may_read", lambda *_a: True)
     supabase = SimpleNamespace(table=lambda _n: _Table([{"brief_id": "B-1"}]))
-
-    async def run():
-        out = await briefs.submit_feedback(
-            "B-1", BriefFeedback(rating="incorrect"), {"user_id": "u1"}, supabase
-        )
-        assert out["status"] == "received"
-        await started.wait()
-        assert len(briefs._background_tasks) == 1, "the loop only holds a weak reference to a task"
-        release.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        assert not briefs._background_tasks, "a finished task must be discarded"
-
-    asyncio.run(run())
+    out = await briefs.submit_feedback("B-1", BriefFeedback(rating="incorrect"), {"user_id": "u1"}, supabase)
+    assert out["status"] == "received" and written == ["B-1"]
 
 
 # --- Low: the Event-node comment no longer claims none is written --------------------------------
@@ -679,3 +667,442 @@ def test_a_moc_traces_the_document_its_approval_retires():
     assert _supersession(swap) == {"old": "DOC-OLD", "new": "DOC-NEW"}
     assert _moc_blast_document(swap, None) == "DOC-OLD"
     assert _moc_blast_document({"conflicting_sources": []}, None) is None
+
+
+# ---------------------------------------------------------------------------
+# Round 3: governance writes that can be finished and cannot be done twice
+# ---------------------------------------------------------------------------
+
+class _Scripted:
+    """Supabase stand-in: selects return `rows[table]`; an update filtered on a status that no longer
+    holds (`claim_lost`) returns no rows, as PostgREST does when the conditional update matches nothing."""
+
+    def __init__(self, rows, claim_lost=False):
+        self.rows, self.claim_lost, self.writes = rows, claim_lost, []
+        self._table, self._op, self._payload, self._eqs = None, None, None, []
+
+    def table(self, name):
+        self._table, self._op, self._payload, self._eqs = name, "select", None, []
+        return self
+
+    def select(self, *_a, **_k):
+        return self
+
+    def eq(self, column, value):
+        self._eqs.append((column, value))
+        return self
+
+    def neq(self, column, value):
+        self._eqs.append((column, value))
+        return self
+
+    def order(self, *_a, **_k):
+        return self
+
+    def limit(self, *_a):
+        return self
+
+    def update(self, values):
+        self._op, self._payload = "update", values
+        return self
+
+    def insert(self, values):
+        self._op, self._payload = "insert", values
+        return self
+
+    def delete(self):
+        self._op, self._payload = "delete", {}
+        return self
+
+    def execute(self):
+        if self._op == "select":
+            rows = self.rows.get(self._table, [])
+            return SimpleNamespace(data=rows, count=len(rows))
+        conditional = any(c in ("review_status", "status", "review_pending", "confirmed") for c, _ in self._eqs)
+        if self._op in ("update", "delete") and conditional and self.claim_lost:
+            return SimpleNamespace(data=[])
+        self.writes.append((self._table, self._op, self._payload))
+        return SimpleNamespace(data=[dict(self._payload)])
+
+
+_PENDING = {"item_id": "i-2", "review_status": "pending", "input_type": "field_observation",
+            "submitted_by": "u-tech", "asset_id": "P-1", "session_context": {}}
+
+
+def test_a_promote_that_loses_the_claim_writes_no_edge(monkeypatch):
+    """The pending check is a read: two promotes, or a promote racing a dispute, each wrote an edge."""
+    from api.models.document import PromoteQuarantineRequest
+    from api.routers import governance
+
+    edges = []
+
+    class Graph:
+        def __init__(self, *_a):
+            pass
+
+        async def merge_document_node(self, *_a):
+            pass
+
+        async def create_knowledge_edge(self, **kw):
+            edges.append(kw)
+            return {"edge_id": "e", "conflict": None, "written": True}
+
+    monkeypatch.setattr(governance, "GraphService", Graph)
+    payload = PromoteQuarantineRequest(authority_level=4, relationship_type="DOCUMENTED_BY")
+    sb = _Scripted({"quarantine_items": [dict(_PENDING)]}, claim_lost=True)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.promote_quarantine_item("i-2", payload, sb, None, _ADMIN))
+    assert exc.value.status_code == 409 and edges == []
+
+
+def test_a_promote_with_no_asset_node_goes_back_to_the_queue(monkeypatch):
+    """MATCH found no asset node, so no edge existed, yet the item read promoted."""
+    from api.models.document import PromoteQuarantineRequest
+    from api.routers import governance
+
+    class Graph:
+        def __init__(self, *_a):
+            pass
+
+        async def merge_document_node(self, *_a):
+            pass
+
+        async def create_knowledge_edge(self, **_kw):
+            return {"edge_id": "e", "conflict": None, "written": False}
+
+    monkeypatch.setattr(governance, "GraphService", Graph)
+    payload = PromoteQuarantineRequest(authority_level=4, relationship_type="DOCUMENTED_BY")
+    sb = _Scripted({"quarantine_items": [dict(_PENDING)]})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.promote_quarantine_item("i-2", payload, sb, None, _ADMIN))
+    assert exc.value.status_code == 409
+    statuses = [p.get("review_status") for t, op, p in sb.writes if t == "quarantine_items"]
+    assert statuses == ["promoted", "pending"]
+    assert not [p for t, op, p in sb.writes if t == "audit_log"]
+
+
+@pytest.mark.parametrize("role, kept", [("demo", 4), ("reliability", 1), ("admin", 1)])
+def test_only_a_role_that_may_assert_authority_promotes_above_level_4(monkeypatch, role, kept):
+    """Uploads were capped, promotion was not: the demo account could file a level 1 fact, which clears the
+    safety gate for everyone reading the showcase."""
+    from api.models.document import PromoteQuarantineRequest
+    from api.routers import governance
+
+    levels = []
+
+    class Graph:
+        def __init__(self, *_a):
+            pass
+
+        async def merge_document_node(self, _id, props):
+            levels.append(props["authority_level"])
+
+        async def create_knowledge_edge(self, **kw):
+            levels.append(kw["authority_level"])
+            return {"edge_id": "e", "conflict": None, "written": True}
+
+    monkeypatch.setattr(governance, "GraphService", Graph)
+    sb = _Scripted({"quarantine_items": [{**_PENDING, "asset_id": "DEMO-P-1"}]})
+    payload = PromoteQuarantineRequest(authority_level=1, relationship_type="DOCUMENTED_BY")
+    out = asyncio.run(governance.promote_quarantine_item("i-2", payload, sb, None, {"user_id": "u", "role": role}))
+    audit = next(p for t, _op, p in sb.writes if t == "audit_log")
+    assert levels == [kept, kept] and out["authority_level"] == kept
+    assert audit["details"]["authority_level"] == kept and audit["details"]["requested_authority_level"] == 1
+
+
+def test_a_moc_decided_meanwhile_is_not_overwritten():
+    from api.routers import governance
+
+    moc = {"moc_id": "m-1", "status": "pending_approval"}
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance._decide_moc(_Scripted({}, claim_lost=True), moc, {"status": "approved"}))
+    assert exc.value.status_code == 409
+    asyncio.run(governance._decide_moc(_Scripted({}), moc, {"status": "approved"}))
+
+
+async def test_a_real_event_is_not_filed_on_a_showcase_asset_by_its_alias(monkeypatch):
+    from api.routers import events
+
+    async def canonical(*_a, **_k):
+        return "DEMO-P-1101A"
+
+    monkeypatch.setattr("api.routers.assets.resolve_canonical_asset_id", canonical)
+    with pytest.raises(HTTPException) as exc:
+        await events._canonical_asset("P-1101A", None, _Scripted({}), {"user_id": "e", "role": "engineer"})
+    assert exc.value.status_code == 404
+
+
+def test_a_dispute_that_loses_the_claim_is_refused():
+    from api.routers import governance
+
+    sb = _Scripted({"quarantine_items": [dict(_PENDING)]}, claim_lost=True)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.dispute_quarantine_item("i-2", _ADMIN, sb, {"reason": "x"}))
+    assert exc.value.status_code == 409
+
+
+def test_an_moc_approval_whose_graph_step_fails_stays_open_for_a_retry(monkeypatch):
+    """Approved first, a graph failure left the old edge open and the retry refused as already approved."""
+    from api.routers import governance
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("neo4j unreachable")
+
+    monkeypatch.setattr(governance, "_resolve_moc_conflict", broken)
+    sb = _Scripted({"moc_items": [{"moc_id": "MOC-1", "status": "pending_approval", "conflict_id": "c-1"}]})
+    with pytest.raises(RuntimeError):
+        asyncio.run(governance.approve_moc_item("MOC-1", sb, None, _ADMIN, {}))
+    assert not [p for t, op, p in sb.writes if t == "moc_items"]
+
+
+def test_a_rejected_moc_cannot_be_approved():
+    from api.routers import governance
+
+    sb = _Scripted({"moc_items": [{"moc_id": "MOC-1", "status": "rejected", "conflict_id": None}]})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.approve_moc_item("MOC-1", sb, None, _ADMIN, {}))
+    assert exc.value.status_code == 409 and sb.writes == []
+
+
+def test_a_second_resolve_of_an_administrative_conflict_is_refused():
+    """A second resolve overwrote who resolved it and when, and logged a second resolution."""
+    from api.routers import governance
+
+    cid = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    sb = _Scripted({"knowledge_conflicts": [{"conflict_id": cid, "track": "administrative", "status": "resolved"}]})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.resolve_conflict(cid, _ADMIN, sb, {"note": "x"}))
+    assert exc.value.status_code == 409 and sb.writes == []
+
+
+def test_an_oversized_conflict_resolution_is_refused():
+    from api.routers import governance
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(governance.resolve_conflict("c", _ADMIN, _Scripted({}), {"note": "x" * 5000}))
+    assert exc.value.status_code == 422
+
+
+def test_an_ocr_decision_another_reviewer_took_first_is_refused():
+    """Release and reject each read the job held; a release racing a reject started extraction on a
+    rejected scan."""
+    from api.routers import documents
+
+    held = {"job_id": "j-1", "document_id": "D", "pipeline_stage": "review_required", "review_pending": 1}
+    sb = _Scripted({"extraction_jobs": [held]}, claim_lost=True)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(documents.reject_held_document("D", sb, None, _ADMIN))
+    assert exc.value.status_code == 409
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(documents._claim_held(sb, held))
+    assert exc.value.status_code == 409
+
+
+
+# ---------------------------------------------------------------------------
+# Round 3: elicitation and alias decisions
+# ---------------------------------------------------------------------------
+
+_FIELD = {"user_id": "u-fw", "role": "field_worker"}
+
+
+class _Temporal:
+    def __init__(self, result=None):
+        self.result, self.started = result or {"item_id": "q-1", "status": "quarantined"}, []
+
+    async def execute_workflow(self, *a, **k):
+        self.started.append(a)
+        return self.result
+
+    async def start_workflow(self, *a, **k):
+        self.started.append(a)
+
+    def get_workflow_handle(self, _id):
+        raise AssertionError("no prior submission in these tests")
+
+
+def _interview(monkeypatch, session, result=None):
+    from api.routers import elicitation
+
+    async def found(*_a):
+        return session
+
+    monkeypatch.setattr(elicitation, "_session", found)
+    return elicitation, _Temporal(result)
+
+
+def test_answers_to_an_interview_with_no_questions_yet_are_refused(monkeypatch):
+    """The session row exists before the model writes its questions; answers filed then had no question."""
+    elicitation, temporal = _interview(monkeypatch, {"session_id": "s", "asset_id": "P-1", "status": "pending", "questions": []})
+    body = elicitation.ElicitationResponseRequest(responses=[{"answer": "a"}])
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(elicitation.submit_responses("WO-1", body, _FIELD, None, temporal))
+    assert exc.value.status_code == 409 and temporal.started == []
+
+
+def test_an_answer_to_a_question_that_does_not_exist_is_refused(monkeypatch):
+    elicitation, temporal = _interview(monkeypatch, {"session_id": "s", "asset_id": "P-1", "status": "questions_ready", "questions": ["q1"]})
+    body = elicitation.ElicitationResponseRequest(responses=[{"answer": "a", "question_index": 3}])
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(elicitation.submit_responses("WO-1", body, _FIELD, None, temporal))
+    assert exc.value.status_code == 422 and temporal.started == []
+
+
+def test_a_second_submission_of_an_answered_interview_is_refused(monkeypatch):
+    """Two submissions with different ids each read the interview open and each filed the answers;
+    the store activity now claims the interview, and the loser is told."""
+    session = {"session_id": "s", "asset_id": "P-1", "status": "questions_ready", "questions": ["q1"]}
+    elicitation, temporal = _interview(monkeypatch, session, {"item_id": None, "status": "already_answered"})
+    body = elicitation.ElicitationResponseRequest(responses=[{"answer": "a", "question_index": 0}])
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(elicitation.submit_responses("WO-1", body, _FIELD, None, temporal))
+    assert exc.value.status_code == 409
+    assert temporal.started[0][1]["session_id"] == "s"
+
+
+def test_the_store_activity_files_nothing_when_the_claim_is_lost(monkeypatch):
+    from workflows import elicitation_workflow
+
+    sb = _Scripted({}, claim_lost=True)
+    monkeypatch.setattr(elicitation_workflow, "_get_supabase", lambda: sb)
+    out = asyncio.run(elicitation_workflow.store_elicitation_response(
+        {"work_order_id": "WO-1", "responses": [], "session_id": "s"}))
+    assert out["status"] == "already_answered"
+    assert not [t for t, op, _ in sb.writes if t == "quarantine_items"]
+
+
+def test_a_new_interview_cannot_replace_an_open_one(monkeypatch):
+    from api.routers import elicitation
+
+    async def ok(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(elicitation.tenant, "guard_work_order", ok)
+    body = elicitation.ElicitationTriggerRequest(work_order_id="WO-1", asset_id="P-1", failure_code="F1", equipment_class="PUMP")
+    sb = _Scripted({"elicitation_sessions": [{"session_id": "s"}]})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(elicitation.trigger_elicitation(body, sb, _Temporal(), _ADMIN))
+    assert exc.value.status_code == 409
+
+
+def test_an_alias_decided_by_someone_else_first_is_not_audited(monkeypatch):
+    """Confirm read the alias open, a reject deleted it, and confirm still logged `asset_alias_confirmed`."""
+    from api.routers import assets
+
+    async def ok(*_a, **_k):
+        return {}
+
+    monkeypatch.setattr(assets, "scoped_asset", ok)
+    monkeypatch.setattr(assets, "GraphService", lambda *_a: None)
+    sb = _Scripted({"asset_alias_map": [{"alias": "P/101", "canonical_asset_id": "P-1", "confirmed": False}]}, claim_lost=True)
+    for decide in (assets.confirm_asset_alias, assets.reject_asset_alias):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(decide("P-1", "P/101", None, sb, _ADMIN))
+        assert exc.value.status_code == 409
+    assert not [t for t, op, _ in sb.writes if t == "audit_log"]
+
+
+# --- Round 4: work that stopped without a trace ---------------------------------------------------
+
+def test_a_dead_interview_start_does_not_lock_the_work_order(monkeypatch):
+    """Question generation that failed for good left the session `pending`, and every later attempt on
+    the work order was told it already had an open interview."""
+    from api.routers import elicitation
+
+    async def ok(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(elicitation.tenant, "guard_work_order", ok)
+    body = elicitation.ElicitationTriggerRequest(work_order_id="WO-1", asset_id="P-1", failure_code="F1", equipment_class="PUMP")
+
+    def trigger(session):
+        """Whether the request got past the open-interview check."""
+        sb = _Scripted({"elicitation_sessions": [session]})
+        sb.filter = sb.gte = sb.is_ = sb.or_ = sb.in_ = sb.like = lambda *_a: sb
+        sb.not_ = sb
+        try:
+            asyncio.run(elicitation.trigger_elicitation(body, sb, _Temporal(), _ADMIN))
+        except HTTPException as exc:
+            return exc.status_code != 409
+        return True
+
+    now = datetime.now(UTC)
+    old, fresh = (now - timedelta(hours=1)).isoformat(), now.isoformat()
+    assert trigger({"status": "pending", "created_at": old})
+    assert not trigger({"status": "pending", "created_at": fresh})
+    assert not trigger({"status": "questions_ready", "created_at": old})
+
+
+def _transcribe(monkeypatch, transcript, retries):
+    from api.services import whisper
+    from workers import voice_transcription as voice
+
+    sb = _Scripted({})
+    sb.filter = lambda *_a: sb
+    sb.storage = SimpleNamespace(from_=lambda _b: SimpleNamespace(download=lambda _p: b"audio"))
+    monkeypatch.setattr(voice, "_supabase", lambda: sb)
+    monkeypatch.setattr(voice, "_run_ner", lambda _t: [])
+    monkeypatch.setattr(whisper.WhisperService, "__init__", lambda self: None)
+    monkeypatch.setattr(whisper.WhisperService, "transcribe", lambda self, *_a: transcript)
+    task = voice.transcribe_voice_note
+    task.push_request(retries=retries, called_directly=False, is_eager=True)
+    try:
+        sha = __import__("hashlib").sha256(b"audio").hexdigest()
+        return task.run("WO-1", "p", sha, "u", "a.webm"), [p for t, op, p in sb.writes if t == "quarantine_items"]
+    finally:
+        task.pop_request()
+
+
+_OUTAGE = {"text": "", "error": "503", "language": "unknown", "confidence": 0.0}
+
+
+def test_a_voice_note_survives_a_transcription_outage(monkeypatch):
+    """The technician was told "accepted"; one failed call to the provider then dropped the note."""
+    from celery.exceptions import Retry
+
+    from workers import voice_transcription as voice
+
+    monkeypatch.setattr(voice.transcribe_voice_note, "retry", lambda **_k: Retry("later"))
+    with pytest.raises(Retry):
+        _transcribe(monkeypatch, _OUTAGE, retries=0)
+    out, filed = _transcribe(monkeypatch, _OUTAGE, retries=len(voice._RETRY_WAITS_S))
+    assert out["status"] == "failed"
+    assert len(filed) == 1 and "not transcribed" in filed[0]["content"] and filed[0]["review_status"] == "pending"
+
+
+def test_a_voice_note_is_filed_with_what_was_said(monkeypatch):
+    out, filed = _transcribe(monkeypatch, {"text": "Seal weeps", "language": "en", "confidence": 0.9}, retries=0)
+    assert out["status"] == "complete" and filed[0]["content"] == "Seal weeps"
+
+
+def test_far_off_boarding_sessions_wait_in_the_database_not_the_broker():
+    """Redis hands a message held past its visibility timeout (one hour) to a worker again, every hour,
+    for as long as the session is days away."""
+    import inspect
+
+    from api.routers import elicitation
+    from workers.celery_app import celery_app
+
+    assert 'if row["session_number"] == 1:\n            generate_offboarding_questions' in inspect.getsource(elicitation)
+    due = celery_app.conf.beat_schedule["offboarding-due"]
+    import workers.offboarding  # noqa: F401 - registers the task
+
+    assert due["task"] in celery_app.tasks
+
+
+async def test_a_confirmed_alias_is_not_registered_as_a_second_asset():
+    from api.routers.assets import confirmed_alias_targets
+
+    class Aliases:
+        def table(self, _n):
+            return self
+
+        def __getattr__(self, _f):
+            return lambda *_a, **_k: self
+
+        def execute(self):
+            return SimpleNamespace(data=[{"alias": "P-101", "canonical_asset_id": "EQ-101"}, {"alias": "EQ-7", "canonical_asset_id": "EQ-7"},
+                                         {"alias": "P-1101A", "canonical_asset_id": "DEMO-P-1101A"}])
+
+    assert await confirmed_alias_targets(Aliases(), ["P-101", "EQ-7"]) == {"P-101": "EQ-101"}
+    assert await confirmed_alias_targets(Aliases(), []) == {}

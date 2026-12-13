@@ -31,6 +31,27 @@ def generate_offboarding_questions(item_id: str) -> dict[str, Any]:
     return run_with_client(_generate(item_id))
 
 
+@celery_app.task(name="workers.offboarding.generate_due_questions")
+def generate_due_questions() -> int:
+    """Queue question generation for every session whose date has come (beat, every 15 minutes)."""
+    from supabase import create_client
+
+    from api.config import Settings
+
+    settings = Settings()
+    due = (
+        create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+        .table("offboarding_session_items").select("id")
+        .eq("status", "pending").lte("scheduled_for", datetime.now(UTC).isoformat())
+        .order("scheduled_for").limit(20).execute()
+    ).data or []
+    for row in due:
+        generate_offboarding_questions.delay(row["id"])
+    if due:
+        log.info("offboarding.due_sessions_queued", count=len(due))
+    return len(due)
+
+
 async def _generate(item_id: str) -> dict[str, Any]:
     from neo4j import AsyncGraphDatabase
     from supabase import create_client
@@ -152,7 +173,7 @@ async def _generate(item_id: str) -> dict[str, Any]:
         lambda: supabase.table("offboarding_session_items").update({
             "questions": questions,
             "status": "questions_ready",
-        }).eq("id", item_id).execute()
+        }).eq("id", item_id).eq("status", "pending").execute()  # a redelivered task never replaces questions already shown
     )
 
     log.info(

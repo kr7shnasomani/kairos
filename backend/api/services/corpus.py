@@ -41,7 +41,7 @@ log = structlog.get_logger(__name__)
 # Documents written by the test suite and by hand during sweeps. Anchored at the start of the
 # file name. `# Kairos` catches scratch files saved straight from a markdown heading.
 #
-# `e2e_` and `kairos_` were added 2026-08-23 (decision D8). Both name a file after *this system*
+# `e2e_` and `kairos_`: both name a file after *this system*
 # or its test harness, never after plant equipment, and both were verified against the whole
 # vault to match exactly their two targets — `e2e_shift_log.txt` and `kairos_ingest_test.pdf` —
 # neither of which appears in `dataset/00_Reference/dataset_manifest.csv` or anywhere under
@@ -126,6 +126,20 @@ def partition_test_artifacts(rows: Iterable[dict]) -> set[str]:
         for r in rows
         if r.get("document_id") and is_test_artifact(r.get("file_name"))
     }
+
+
+UNVERIFIED_AUTHORITY = 5
+
+
+def vault_authority(rows: Iterable[dict]) -> dict[str, int]:
+    """Each document's authority level as its `documents` row records it.
+
+    The search indexes (the Qdrant payload, the Elasticsearch source) hold a copy written at ingest,
+    and the level decides what clears the safety gate. A copy in a hosted store is not trusted for that
+    (Qdrant Cloud breach notice, 2026-12): readers of an indexed hit take the level from here, and a hit
+    whose document has no row counts as `UNVERIFIED_AUTHORITY`.
+    """
+    return {r["document_id"]: int(r["authority_level"]) for r in rows if r.get("document_id") and r.get("authority_level")}
 
 
 async def document_rows(

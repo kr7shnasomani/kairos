@@ -46,7 +46,7 @@ const COLUMNS: TableColumn<MocRow>[] = [
   {
     key: "asset_id", label: "Asset", className: "w-[13%]",
     render: (r) => r.asset_id
-      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} onClick={(e) => e.stopPropagation()} className="tabular whitespace-nowrap text-caption font-medium text-accent hover:underline">{r.asset_id}</Link>
+      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} onClick={(e) => e.stopPropagation()} className="tabular whitespace-nowrap text-caption font-medium text-link hover:underline">{r.asset_id}</Link>
       : <span className="text-muted">None</span>,
   },
   {

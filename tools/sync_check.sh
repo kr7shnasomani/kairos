@@ -8,6 +8,7 @@
 # What "in sync" means here:
 #   GitHub    nothing uncommitted, nothing unpushed
 #   EC2       a checksum dry run of the deploy rsync finds zero differing files
+#   Lambda    the hash of the API and connector source equals the one recorded at their last deploy
 #   Vercel    the frontend source hash equals the hash recorded at the last `make deploy-frontend`
 #   Settings  behaviour flags resolve to the same value locally and on the server; names match
 #   Local     every local image is newer than the source it was built from
@@ -48,6 +49,7 @@ fi
 if remote true 2>/dev/null; then
   for pair in "kairos-opa:infra/policies/kairos.rego" "kairos-caddy:infra/caddy/Caddyfile"; do
     c=${pair%%:*}; f=${pair#*:}
+    [ -n "$(remote "docker ps -aq --filter name=$c")" ] || continue # OPA leaves the server with the API
     out=$(remote "s=\$(date -d \"\$(docker inspect -f '{{.State.StartedAt}}' $c)\" +%s); m=\$(stat -c %Y ~/kairos/$f); echo \$s \$m" 2>/dev/null)
     set -- $out
     if [ -n "${1:-}" ] && [ "$1" -ge "${2:-0}" ]; then row "server $c" OK "started after $f last changed"
@@ -56,6 +58,17 @@ if remote true 2>/dev/null; then
 fi
 code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$API_URL/health/"); [ "$code" = "200" ] && row "live API /health" OK "200" || row "live API /health" DRIFT "$code"
 
+code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "https://es.$SERVER_HOST/"); [ "$code" = "401" ] && row "store addresses" OK "locked" || row "store addresses" DRIFT "es.$SERVER_HOST answered $code, not 401"
+
+section "API and connector on AWS Lambda"
+now="source $(lambda_hash)"
+for f in kairos-api kairos-connector; do
+  rec=$(aws lambda get-function-configuration --function-name "$f" --query Description --output text 2>/dev/null || echo "")
+  if [ -z "$rec" ]; then row "$f" UNKNOWN "AWS did not answer"
+  elif [ "$rec" = "$now" ]; then row "$f" OK "$now"
+  else row "$f" DRIFT "deployed '$rec', this tree '$now' (run: make deploy-backend)"; fi
+done
+
 section "Frontend on Vercel"
 now=$(frontend_hash); rec=$(cat .vercel/deployed-frontend.sha 2>/dev/null || echo "")
 if [ -z "$rec" ]; then row "source vs last deploy" UNKNOWN "no record yet (run: make deploy-frontend)"
@@ -63,7 +76,7 @@ elif [ "$now" = "$rec" ]; then row "source vs last deploy" OK "hash $now"
 else row "source vs last deploy" DRIFT "local $now, deployed $rec (run: make deploy-frontend)"; fi
 # The button renders in the browser (inside a Suspense boundary), so the server HTML never holds it;
 # look for the demo email that the build bakes into the login page's scripts instead.
-demo_email=$(grep -E '^NEXT_PUBLIC_DEMO_EMAIL=' .env | cut -d= -f2-)
+demo_email=$(effective NEXT_PUBLIC_DEMO_EMAIL "$(cat .env)")
 login_js=$(curl -s -m 20 "$WEB_URL/login" | grep -oE '/_next/static/chunks/[^"]+\.js' | sort -u |
   while read -r c; do curl -s -m 20 "$WEB_URL$c"; done || true)
 if [ -n "$demo_email" ] && grep -qF "$demo_email" <<<"$login_js"; then
@@ -90,6 +103,7 @@ if remote true 2>/dev/null; then
   done
   req="MOC_WEBHOOK_SECRET CONNECTOR_SHARED_SECRET INTERNAL_API_KEY APP_ENV SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY NEO4J_URI QDRANT_URL CORS_ORIGINS"
   for k in $req; do printf '%s\n' "$srv" | grep -qE "^$k=" || row "server .env $k" DRIFT "missing"; done
+  differ=$(tools/settings.sh diff 2>/dev/null | sed 's/^differ: *//') && { [ -z "$differ" ] && row "server .env" OK "same as Parameter Store" || row "server .env" DRIFT "not as in Parameter Store: $differ"; } || row "server .env" UNKNOWN "Parameter Store did not answer"
   printf '%s\n' "$srv" | grep -qE '^APP_ENV=production' && row "server APP_ENV" OK "production" || row "server APP_ENV" DRIFT "not production"
   row "setting flags" OK "checked $(echo KAIROS_PHASE MODEL_GATE_ENFORCE TIMESTAMP_DRIFT_ENFORCE TIMESTAMP_DRIFT_TOLERANCE_MINUTES PLANT_STATE_DEFAULT MAX_UPLOAD_MB AUTH_CACHE_TTL_SECONDS DEDUP_WINDOW_MINUTES LATE_ARRIVAL_WINDOW_MINUTES NVIDIA_NIM_DISABLE_THINKING NVIDIA_NIM_NER_TIMEOUT NVIDIA_NIM_TIMEOUT | wc -w | tr -d ' ') flags"
 fi
@@ -121,7 +135,7 @@ check_image "frontend" kairos-frontend:local frontend
 check_image "connector" kairos-connector:local backend/connectors
 
 if [ "$DEEP" = "1" ]; then
-  head "Live logins (--deep)"
+  section "Live logins (--deep)"
   pw=$(grep -E '^KAIROS_SEED_PASSWORD_DEMO=' .env | cut -d= -f2-)
   tok=$(curl -s -m 30 -X POST "$API_URL/auth/login" -H 'Content-Type: application/json' -d "{\"email\":\"demo@kairos.local\",\"password\":\"$pw\"}" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null)
   role=$(curl -s -m 30 -H "Authorization: Bearer $tok" "$API_URL/auth/me" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("role",""))' 2>/dev/null)

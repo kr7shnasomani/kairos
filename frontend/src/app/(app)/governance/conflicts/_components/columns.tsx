@@ -20,7 +20,7 @@ const sourceName = (s: ConflictRow["source_a"] | undefined): string | null => {
 };
 
 /** "Accept higher authority" keeps the side with the lower authority level (L1 outranks L4). */
-export function winningSide(c: Pick<ConflictRow, "authority_a" | "authority_b">): "a" | "b" {
+function winningSide(c: Pick<ConflictRow, "authority_a" | "authority_b">): "a" | "b" {
   return (c.authority_b ?? 5) < (c.authority_a ?? 5) ? "b" : "a";
 }
 
@@ -91,8 +91,8 @@ export function buildColumns(
         </Link>
       ),
     },
-    { key: "track", label: "Track", sortable: true, className: "w-[13%]", render: (r) => <StatusBadge tone={r.track === "engineering" ? "danger" : "info"}>{capitalize(r.track)}</StatusBadge> },
-    { key: "severity", label: "Severity", sortable: true, className: "w-[10%]", render: (r) => <StatusBadge tone={SEV_TONE[r.severity] ?? "neutral"}>{capitalize(r.severity)}</StatusBadge> },
+    { key: "track", label: "Track", sortable: true, className: "hidden w-[13%] md:table-cell", render: (r) => <StatusBadge tone={r.track === "engineering" ? "danger" : "info"}>{capitalize(r.track)}</StatusBadge> },
+    { key: "severity", label: "Severity", sortable: true, className: "hidden w-[10%] sm:table-cell", render: (r) => <StatusBadge tone={SEV_TONE[r.severity] ?? "neutral"}>{capitalize(r.severity)}</StatusBadge> },
     {
       key: "parameter", label: "Parameter & sources", className: "w-[27%]",
       render: (r) => {
@@ -115,22 +115,22 @@ export function buildColumns(
       },
     },
     {
-      key: "asset_id", label: "Asset", className: "w-[11%]",
+      key: "asset_id", label: "Asset", className: "hidden w-[11%] md:table-cell",
       render: (r) => r.asset_id
-        ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular whitespace-nowrap text-caption font-medium text-accent hover:underline">{r.asset_id}</Link>
+        ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular whitespace-nowrap text-caption font-medium text-link hover:underline">{r.asset_id}</Link>
         : <span className="text-muted">None</span>,
     },
     {
-      key: "created_at", label: "Age", className: "w-[8%]", sortValue: (r) => Date.parse(r.created_at),
+      key: "created_at", label: "Age", className: "hidden w-[8%] lg:table-cell", sortValue: (r) => Date.parse(r.created_at),
       render: (r) => <span className="tabular whitespace-nowrap text-caption text-muted" title={r.created_at}>{relativeTime(r.created_at)}</span>,
     },
     {
-      key: "sla", label: "SLA", className: "w-[8%]",
+      key: "sla", label: "SLA", className: "hidden w-[8%] md:table-cell",
       sortValue: (r) => (r.status !== "resolved" && r.is_overdue ? 0 : r.sla_due_at ? Date.parse(r.sla_due_at) : Number.MAX_SAFE_INTEGER),
       render: (r) => <SlaChip c={r} nowMs={nowMs} />,
     },
     {
-      key: "resolution", label: "Resolution", className: "w-[12%]",
+      key: "resolution", label: "Resolution", className: "hidden w-[12%] sm:table-cell",
       render: (r) => {
         if (r.status === "resolved") return <span className="whitespace-nowrap text-caption font-semibold text-verified">Resolved</span>;
         if (r.track === "engineering") {

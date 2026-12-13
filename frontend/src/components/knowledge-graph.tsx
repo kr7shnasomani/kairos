@@ -1,5 +1,6 @@
 "use client";
 
+import { FloatingEdge } from "@/components/floating-edge";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { createPortal } from "react-dom";
@@ -12,13 +13,9 @@ import {
   useNodesState,
   useNodesInitialized,
   useReactFlow,
-  useInternalNode,
-  getStraightPath,
-  BaseEdge,
   type Node,
   type Edge,
   type NodeProps,
-  type EdgeProps,
   type NodeMouseHandler,
   type EdgeMouseHandler,
 } from "@xyflow/react";
@@ -79,44 +76,6 @@ function edgeStyle(e: GraphEdgeData, tokens: CanvasTokens): React.CSSProperties 
     strokeDasharray: e.verification_status === "unverified" ? "5,4" : e.verification_status === "superseded" ? "2,8" : undefined,
     opacity: e.verification_status === "superseded" ? 0.3 : 0.7,
   };
-}
-
-// ── Floating edge — draws straight line between node border intersection points ─
-// Computes the exact point where the line between two node centers crosses each
-// node's rectangular border, so edges always attach to the nearest side.
-
-
-function nodeCenter(node: ReturnType<typeof useInternalNode>) {
-  const x = node?.internals.positionAbsolute.x ?? 0;
-  const y = node?.internals.positionAbsolute.y ?? 0;
-  const hw = (node?.measured?.width  ?? 120) / 2;
-  const hh = (node?.measured?.height ??  50) / 2;
-  return { cx: x + hw, cy: y + hh, hw, hh };
-}
-
-function borderIntersect(
-  { cx, cy, hw, hh }: ReturnType<typeof nodeCenter>,
-  other: { cx: number; cy: number },
-) {
-  const dx = other.cx - cx;
-  const dy = other.cy - cy;
-  if (!dx && !dy) return { x: cx, y: cy };
-  const sx = hw / Math.abs(dx || 1e-9);
-  const sy = hh / Math.abs(dy || 1e-9);
-  const s  = Math.min(sx, sy);
-  return { x: cx + dx * s, y: cy + dy * s };
-}
-
-function FloatingEdge({ id, source, target, style, markerEnd, label }: EdgeProps) {
-  const srcNode = useInternalNode(source);
-  const tgtNode = useInternalNode(target);
-  if (!srcNode || !tgtNode) return null;
-  const sc = nodeCenter(srcNode);
-  const tc = nodeCenter(tgtNode);
-  const sp = borderIntersect(sc, tc);
-  const tp = borderIntersect(tc, sc);
-  const [path, lx, ly] = getStraightPath({ sourceX: sp.x, sourceY: sp.y, targetX: tp.x, targetY: tp.y });
-  return <BaseEdge id={id} path={path} style={style} markerEnd={markerEnd} label={label} labelX={lx} labelY={ly} />;
 }
 
 // ── Custom node — MUST be at module scope + wrapped in memo ──────────────────

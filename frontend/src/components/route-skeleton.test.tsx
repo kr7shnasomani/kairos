@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
-import { GENERIC, shapeFor } from "./route-skeleton";
+import { GENERIC, ROUTES, shapeFor } from "./route-skeleton";
 
 const APP = join(__dirname, "..", "app", "(app)");
 
@@ -18,6 +18,11 @@ describe("route skeletons", () => {
     const pages = routes();
     expect(pages.length).toBeGreaterThan(40);
     expect(pages.filter((r) => shapeFor(r) === GENERIC)).toEqual([]);
+  });
+
+  it("keep no entry for a page that no longer exists", () => {
+    const pages = routes();
+    expect(ROUTES.filter(([re]) => !pages.some((r) => re.test(r))).map(([re]) => re.source)).toEqual([]);
   });
 
   it("tell a record from a sub-page of the same section", () => {

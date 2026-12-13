@@ -22,6 +22,12 @@ describe("security headers", () => {
     expect(csp).not.toContain("unsafe-eval");
   });
 
+  it("allows Supabase only when big files upload straight to storage", () => {
+    const csp = (url?: string) => contentSecurityPolicy("https://api.example.com", false, url);
+    expect(csp("https://ref.supabase.co/x")).toContain("connect-src 'self' https://api.example.com https://ref.supabase.co;");
+    expect(csp("")).toContain("connect-src 'self' https://api.example.com;");
+  });
+
   it("allows eval only in development and survives a bad API url", () => {
     expect(contentSecurityPolicy("::nope", true)).toContain("'unsafe-eval'");
     expect(contentSecurityPolicy(undefined, false)).toContain("http://localhost:8000");

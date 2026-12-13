@@ -13,6 +13,8 @@ export const FAILURE_TYPES = new Set(["work_order_created", "recurring_failure_d
 const HISTORY_ROWS = 8;
 /** Per document type. A class with dozens of records ran the page several screens long. */
 const EVIDENCE_ROWS = 5;
+/** Asset chips before "Show all": a 33-asset class ran about 17 rows on a phone. */
+const ASSET_CHIPS = 12;
 
 export interface ClassGroup {
   equipment_class: string;
@@ -26,6 +28,7 @@ export function classSlug(equipmentClass: string) {
 }
 
 export function ClassSection({ group, title, id }: { group: ClassGroup; title: string; id: string }) {
+  const [allAssets, setAllAssets] = useState(false);
   const failures = group.events
     .filter((e) => FAILURE_TYPES.has(e.event_type))
     .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
@@ -54,7 +57,7 @@ export function ClassSection({ group, title, id }: { group: ClassGroup; title: s
         </div>
         {group.assets.length > 0 && (
           <ul className="mt-3 flex flex-wrap gap-1.5" aria-label={`${title} assets`}>
-            {group.assets.map((asset) => (
+            {(allAssets ? group.assets : group.assets.slice(0, ASSET_CHIPS)).map((asset) => (
               <li key={asset.asset_id}>
                 <Link
                   href={`/assets/${encodeURIComponent(asset.asset_id)}`}
@@ -65,6 +68,9 @@ export function ClassSection({ group, title, id }: { group: ClassGroup; title: s
               </li>
             ))}
           </ul>
+        )}
+        {group.assets.length > ASSET_CHIPS && (
+          <ShowAll open={allAssets} onToggle={() => setAllAssets((o) => !o)} first={ASSET_CHIPS} total={group.assets.length} />
         )}
       </div>
 
@@ -135,15 +141,21 @@ function EvidenceGroup({ type, docs }: { type: string; docs: VaultDocument[] }) 
         ))}
       </ul>
       {docs.length > EVIDENCE_ROWS && (
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((o) => !o)}
-          className="mt-1 min-h-11 text-label font-semibold text-link hover:underline sm:min-h-8"
-        >
-          {open ? `Show the first ${EVIDENCE_ROWS} only` : `Show all ${docs.length}`}
-        </button>
+        <ShowAll open={open} onToggle={() => setOpen((o) => !o)} first={EVIDENCE_ROWS} total={docs.length} />
       )}
     </div>
+  );
+}
+
+function ShowAll({ open, onToggle, first, total }: { open: boolean; onToggle: () => void; first: number; total: number }) {
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className="mt-1 min-h-11 text-label font-semibold text-link hover:underline sm:min-h-8"
+    >
+      {open ? `Show the first ${first} only` : `Show all ${total}`}
+    </button>
   );
 }

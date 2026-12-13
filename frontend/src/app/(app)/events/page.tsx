@@ -235,7 +235,7 @@ function EventsView() {
             loading={summary.status === "loading"}
             empty={series.length === 0 && "No events in the last 14 days"}
           >
-            <BarChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} barCategoryGap="22%">
+            <BarChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} barCategoryGap="22%" accessibilityLayer title={`Events per day by priority, last ${CHART_DAYS} days`}>
               <CartesianGrid {...GRID} />
               <XAxis dataKey="day" {...AXIS} interval="preserveStartEnd" minTickGap={28} />
               <YAxis {...AXIS} width={32} allowDecimals={false} tickCount={5} interval={0} />

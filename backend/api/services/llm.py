@@ -505,8 +505,6 @@ class LLMService:
 
     def __init__(self, settings: Settings):
         self.settings = settings
-        self._nim_client: httpx.AsyncClient | None = None
-        self._ollama_client: httpx.AsyncClient | None = None
 
     @staticmethod
     def classify_query_category(query: str) -> str | None:
@@ -588,7 +586,7 @@ class LLMService:
         #
         # So the gate is applied twice: once to the evidence, once to the result.
         # ---------------------------------------------------------------------
-        post_refusal = self.result_gate(result, retrieved_context, query_category, confidence_threshold)
+        post_refusal = self.result_gate(result, retrieved_context, query_category, confidence_threshold, query, aliases)
         if post_refusal is not None:
             return post_refusal
 
@@ -651,7 +649,7 @@ class LLMService:
             # Non-streamed on purpose. Reuses the full cascade so a safety answer keeps every
             # provider fallback the non-streaming endpoint has.
             result = await self._synthesize_cascade(prompt, retrieved_context)
-            post = self.result_gate(result, retrieved_context, query_category, confidence_threshold)
+            post = self.result_gate(result, retrieved_context, query_category, confidence_threshold, query, aliases)
             yield "done", post if post is not None else result
             return
 
@@ -682,7 +680,7 @@ class LLMService:
             # `restart` tells the client to discard any deltas already painted: the fallback answer
             # came from a different call and concatenating the two would fabricate a hybrid answer.
             yield "restart", {"reason": "stream unavailable — answer re-synthesized via the provider cascade"}
-            post = self.result_gate(result, retrieved_context, query_category, confidence_threshold)
+            post = self.result_gate(result, retrieved_context, query_category, confidence_threshold, query, aliases)
             yield "done", post if post is not None else result
             return
 
@@ -697,7 +695,7 @@ class LLMService:
         # Runs even for non-safety categories: `result_gate` no-ops unless the category is
         # safety-critical, and calling it unconditionally means a category added to
         # SAFETY_CRITICAL_CATEGORIES later is covered here without a second edit.
-        post = self.result_gate(result, retrieved_context, query_category, confidence_threshold)
+        post = self.result_gate(result, retrieved_context, query_category, confidence_threshold, query, aliases)
         yield "done", post if post is not None else result
 
     async def _stream(self, provider: Provider, prompt: str) -> AsyncIterator[str]:
@@ -792,6 +790,8 @@ class LLMService:
         retrieved_context: list[dict[str, Any]],
         query_category: str | None,
         confidence_threshold: float = 0.7,
+        query: str = "",
+        aliases: list[dict[str, str]] | None = None,
     ) -> dict[str, Any] | None:
         """Post-synthesis gate: judges the *result*. Returns a refusal, or None to keep it.
 
@@ -822,7 +822,19 @@ class LLMService:
         # number the context does not have is likewise the model (or a forged header) inventing
         # provenance.
         phantom = [n for n in cited if n not in valid_citations(cited, len(retrieved_context))]
-        if answer_confidence is not None and answer_confidence >= confidence_threshold and not phantom:
+        # The answer must rest on evidence that may vouch, not merely sit beside it: an authoritative
+        # bulletin cleared the evidence gate while the model answered from (and cited only) an
+        # uploaded L4 note that told it to. The same rule `rca_refusal` applies to a hypothesis.
+        vouching = _authority_candidates(retrieved_context, query_asset_tags(query, aliases))
+        vouched = any(
+            retrieved_context[n - 1] in vouching
+            and (
+                (retrieved_context[n - 1].get("authority_level") or 5) <= AUTHORITATIVE_LEVEL
+                or (retrieved_context[n - 1].get("confidence") or 0.0) >= confidence_threshold
+            )
+            for n in cited if not phantom
+        )
+        if answer_confidence is not None and answer_confidence >= confidence_threshold and not phantom and vouched:
             return None
 
         log.info(
@@ -922,8 +934,7 @@ class LLMService:
             answer_text = data["choices"][0]["message"]["content"]
             # ARCHITECTURE.md §8 mitigation 1, in the form that applies to a hosted model: verify
             # the provider ran the model that was pinned. Nothing checked this before, yet every
-            # benchmark figure is attributed to a named model and status.md's "a fallthrough does
-            # not change which model answered" rests on it being true.
+            # benchmark figure is attributed to a named model.
             mismatch = verify_served_model(provider.model, data)
             return {
                 "answer": answer_text,

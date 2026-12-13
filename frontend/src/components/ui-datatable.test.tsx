@@ -9,7 +9,7 @@ const rows: Row[] = [
 ];
 const keyFn = (r: Row) => r.id;
 
-describe("DataTable — review items 7 and 10", () => {
+describe("DataTable", () => {
   it("marks only the active column with aria-sort", () => {
     render(
       <DataTable

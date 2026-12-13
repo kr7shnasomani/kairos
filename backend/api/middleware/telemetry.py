@@ -13,6 +13,7 @@ from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.instrumentation.redis import RedisInstrumentor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics.view import DropAggregation, View
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -58,7 +59,12 @@ def setup_telemetry(app: FastAPI | None = None) -> None:
         traces_endpoint = endpoint.rstrip("/") + "/v1/traces"
         metrics_endpoint = endpoint.rstrip("/") + "/v1/metrics"
 
+        # Each Lambda copy counts from zero, so under one name their counters overwrite each other. The copy's
+        # log stream tells them apart. Request metrics would then be some 300 series per copy, against Grafana
+        # Cloud Free's 10,000 in all, so there the traces carry them (infra/grafana).
+        copy_id = os.environ.get("AWS_LAMBDA_LOG_STREAM_NAME")
         resource = Resource.create({
+            **({"service.instance.id": copy_id} if copy_id else {}),
             "service.name": settings.OTEL_SERVICE_NAME,
             "service.version": settings.OTEL_SERVICE_VERSION,
             "deployment.environment": settings.APP_ENV,
@@ -83,7 +89,10 @@ def setup_telemetry(app: FastAPI | None = None) -> None:
             # Grafana Cloud Free includes 1 data point per series per minute; 15 s billed every series 4x.
             export_interval_millis=60_000,
         )
-        meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
+        meter_provider = MeterProvider(
+            resource=resource, metric_readers=[metric_reader],
+            views=[View(instrument_name="http.*", aggregation=DropAggregation())] if copy_id else [],
+        )
         metrics.set_meter_provider(meter_provider)
 
         # --- Auto-instrumentors ---

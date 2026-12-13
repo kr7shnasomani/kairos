@@ -12,5 +12,5 @@
     "edgeLabelBackground": "hsl(-120, 0%, 80%)",
     "titleColor": "#28253D"
   },
-  "flowchart": { "htmlLabels": true }
+  "flowchart": { "htmlLabels": true, "wrappingWidth": 200 }
 }

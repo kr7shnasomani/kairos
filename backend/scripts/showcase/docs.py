@@ -112,7 +112,6 @@ CHAINS = (
     ("E-1107B", ("HIGH-TEMP",), (74, 40)),
     ("P-1102A", ("SEAL-FAIL", "LEAK-MECH"), (50, 17)),
 )
-CHAIN_BY_TAG = {c[0]: c for c in CHAINS}
 
 DESC = {
     "SEAL-FAIL": "Mechanical seal leaking at the gland, product visible on the baseplate",

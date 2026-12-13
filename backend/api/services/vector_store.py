@@ -25,9 +25,7 @@ log = structlog.get_logger(__name__)
 class VectorStoreService:
     """
     Qdrant vector store — semantic search over extracted knowledge fragments.
-    Two collections:
-    - kairos_knowledge: extracted facts and graph-linked knowledge fragments
-    - kairos_documents: full document chunks for RAG-style retrieval
+    One collection, kairos_documents: document chunks for retrieval.
     """
 
     def __init__(self, client: AsyncQdrantClient, settings: Settings, include_demo: bool = False):
@@ -38,22 +36,19 @@ class VectorStoreService:
         self.include_demo = include_demo
 
     async def ensure_collections(self) -> None:
-        """Creates Qdrant collections if they don't exist. Called at startup."""
+        """Creates the Qdrant collection if it doesn't exist. Called at startup."""
         existing = await self.client.get_collections()
         collection_names = {c.name for c in existing.collections}
-        for collection_name in [
-            self.settings.QDRANT_COLLECTION_KNOWLEDGE,
-            self.settings.QDRANT_COLLECTION_DOCUMENTS,
-        ]:
-            if collection_name not in collection_names:
-                await self.client.create_collection(
-                    collection_name=collection_name,
-                    vectors_config=VectorParams(
-                        size=self.settings.EMBEDDING_DIMENSION,
-                        distance=Distance.COSINE,
-                    ),
-                )
-                log.info("qdrant.collection_created", name=collection_name)
+        collection_name = self.settings.QDRANT_COLLECTION_DOCUMENTS
+        if collection_name not in collection_names:
+            await self.client.create_collection(
+                collection_name=collection_name,
+                vectors_config=VectorParams(
+                    size=self.settings.EMBEDDING_DIMENSION,
+                    distance=Distance.COSINE,
+                ),
+            )
+            log.info("qdrant.collection_created", name=collection_name)
 
     async def upsert(
         self,
@@ -164,13 +159,14 @@ class VectorStoreService:
         # top-`limit` window dropped authoritative chunks ranked just below it, so over-fetch first.
         # shortcut: 4x over-fetch, until an authority_level payload index exists to filter in-query.
         fetch = limit if authority_min >= 5 else limit * 4
-        results = await self.client.search(
+        # qdrant-client 1.20 removed `search`; `query_points` returns the same scored points.
+        results = (await self.client.query_points(
             collection_name=collection,
-            query_vector=query_vector,
+            query=query_vector,
             query_filter=query_filter,
             limit=fetch,
             with_payload=True,
-        )
+        )).points
 
         return [
             {

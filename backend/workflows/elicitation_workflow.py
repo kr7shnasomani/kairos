@@ -53,15 +53,21 @@ async def generate_interview_questions(params: dict[str, Any]) -> dict[str, Any]
     supabase = _get_supabase()
     now = datetime.now(UTC).isoformat()
 
+    # A retry carries on with the session an earlier attempt opened; each attempt used to add one.
     session_row = await asyncio.to_thread(
-        lambda: supabase.table("elicitation_sessions").insert({
-            "work_order_id": work_order_id,
-            "asset_id": asset_id,
-            "triggered_by": triggered_by,
-            "status": "pending",
-            "questions": [],
-        }).execute()
+        lambda: supabase.table("elicitation_sessions").select("session_id")
+        .eq("work_order_id", work_order_id).eq("status", "pending").limit(1).execute()
     )
+    if not session_row.data:
+        session_row = await asyncio.to_thread(
+            lambda: supabase.table("elicitation_sessions").insert({
+                "work_order_id": work_order_id,
+                "asset_id": asset_id,
+                "triggered_by": triggered_by,
+                "status": "pending",
+                "questions": [],
+            }).execute()
+        )
     session_id = session_row.data[0]["session_id"]
 
     # Query Neo4j for known vs unknown failure modes on this asset
@@ -148,12 +154,16 @@ async def generate_interview_questions(params: dict[str, Any]) -> dict[str, Any]
                 break
 
     if not questions:
+        # Plain questions rather than none, as off-boarding does: raising left the session `pending`,
+        # which answered "already has an open interview" to every later attempt on this work order.
         log.warning("elicitation.llm_no_questions",
                     session_id=session_id, answer_preview=answer_text[:200])
-        raise RuntimeError(
-            f"LLM returned no parseable questions for {asset_id}. "
-            f"Response: {answer_text[:300]}"
-        )
+        questions = [
+            f"What did you find when you opened up {asset_id}?",
+            "What did you change or replace, and why?",
+            "What made this job harder or longer than the procedure suggests?",
+            "What should the next person check first if it happens again?",
+        ]
 
     await asyncio.to_thread(
         lambda: supabase.table("elicitation_sessions").update({
@@ -175,31 +185,53 @@ async def store_elicitation_response(params: dict[str, Any]) -> dict[str, Any]:
     asset_id = params.get("asset_id") or None
     submitted_by = params.get("submitted_by", "system")
     questions = params.get("questions", [])
+    session_id = params.get("session_id")
 
     supabase = _get_supabase()
 
-    row = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items").insert({
-            "asset_id": asset_id,
-            "content": json.dumps(responses),
-            "input_type": "elicitation_response",
-            "submitted_by": submitted_by,
-            "work_order_id": work_order_id,
-            "session_context": {
-                "questions": questions,
+    # Claim the interview before filing: two submissions with different ids each read it open and
+    # each filed the answers. The claim is undone if the filing fails, so a retry can still file them.
+    if session_id:
+        claim = await asyncio.to_thread(
+            lambda: supabase.table("elicitation_sessions").update({
+                "status": "completed", "updated_at": datetime.now(UTC).isoformat(),
+            }).eq("session_id", session_id).eq("status", "questions_ready").execute()
+        )
+        if not claim.data:
+            return {"item_id": None, "status": "already_answered"}
+
+    try:
+        row = await asyncio.to_thread(
+            lambda: supabase.table("quarantine_items").insert({
+                "asset_id": asset_id,
+                "content": json.dumps(responses),
+                "input_type": "elicitation_response",
+                "submitted_by": submitted_by,
                 "work_order_id": work_order_id,
-                "response_count": len(responses),
-            },
-        }).execute()
-    )
+                "session_context": {
+                    "questions": questions,
+                    "work_order_id": work_order_id,
+                    "response_count": len(responses),
+                },
+            }).execute()
+        )
+    except Exception:
+        if session_id:
+            await asyncio.to_thread(
+                lambda: supabase.table("elicitation_sessions").update({"status": "questions_ready"})
+                .eq("session_id", session_id).execute()
+            )
+        raise
     item_id = row.data[0]["item_id"]
 
-    await asyncio.to_thread(
-        lambda: supabase.table("elicitation_sessions").update({
-            "status": "completed",
-            "updated_at": datetime.now(UTC).isoformat(),
-        }).eq("work_order_id", work_order_id).execute()
-    )
+    if not session_id:
+        # A run started before the session id was passed closes the work order's interview as before.
+        await asyncio.to_thread(
+            lambda: supabase.table("elicitation_sessions").update({
+                "status": "completed",
+                "updated_at": datetime.now(UTC).isoformat(),
+            }).eq("work_order_id", work_order_id).execute()
+        )
 
     log.info("elicitation.response_stored", item_id=item_id, work_order_id=work_order_id)
     return {"item_id": item_id, "status": "quarantined"}

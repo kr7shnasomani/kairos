@@ -52,7 +52,7 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
     es = AsyncElasticsearch(**es_kwargs)
 
     # Wrapped so the run can report whether it actually reached the model — a gate that cannot
-    # distinguish a model score from a regex-fallback score is not a gate. See status.md #15.
+    # distinguish a model score from a regex-fallback score is not a gate.
     ner = FallbackCountingNER(NERService(model=model_name))  # the gate must score the model it was asked about
     try:
         corpus_result = await asyncio.to_thread(
@@ -216,7 +216,12 @@ def _latest_valid_baseline(rows: list[dict[str, Any]] | None) -> list[dict[str, 
     Returning an empty list means "no baseline", which the caller already handles by leaving
     `passed = True` — the same thing it did on a fresh install.
     """
-    return [r for r in (rows or []) if ((r.get("details") or {}).get("validity") == "VALID")][:1]
+    # A run that regressed is not a baseline either: adopting it absorbed the regression, and the
+    # next run passed against the lowered scores.
+    return [
+        r for r in (rows or [])
+        if (d := r.get("details") or {}).get("validity") == "VALID" and d.get("passed") is not False
+    ][:1]
 
 
 async def evaluate(

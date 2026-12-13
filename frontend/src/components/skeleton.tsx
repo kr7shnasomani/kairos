@@ -6,13 +6,15 @@ export function Skeleton({ className, style }: { className?: string; style?: Rea
   return <div className={cn("animate-pulse rounded-md bg-line", className)} style={style} aria-hidden="true" />;
 }
 
-/** Matches MetricCard geometry exactly (min-h, padding, bars) — zero layout
+/** Matches KpiCard geometry exactly (min-h, padding, bars) — zero layout
  *  shift when the real value replaces it. */
-export function MetricCardSkeleton() {
+export function KpiCardSkeleton() {
   return (
     <div className="flex min-h-[96px] w-full flex-col gap-2 border border-line bg-surface px-5 py-4" aria-hidden="true">
       <Skeleton className="h-3 w-24" />
-      <Skeleton className="mt-2 h-10 w-20" />
+      {/* Value at the foot with the sub line under it, as KpiCard lays them out. */}
+      <Skeleton className="mt-auto h-10 w-20" />
+      <Skeleton className="h-3 w-28" />
     </div>
   );
 }

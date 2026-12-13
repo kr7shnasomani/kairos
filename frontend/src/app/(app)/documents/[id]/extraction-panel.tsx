@@ -40,7 +40,7 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
                 <span className="tabular">{x.entities.length} entities, {x.graph_edges_created} graph edges written at extraction</span>
               </div>
               {x.entities.length === 0 ? (
-                <p className="mt-3 text-caption text-muted">No entities from this document are linked into the graph.</p>
+                <p className="mt-3 text-caption text-muted">Extraction found no entities in this document.</p>
               ) : (
                 <div className="mt-3 overflow-x-auto">
                   <table className="w-full text-left text-caption">

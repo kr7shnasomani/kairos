@@ -17,8 +17,8 @@ export const STATUS_META: Record<QuarantineStatus, { tone: "caution" | "verified
 };
 
 /** Rows the extraction pipeline files (`input_type` deviation_flag, but no person raised them). */
-export const PIPELINE_SUBMITTER = "extraction_pipeline";
-export const isExtraction = (i: Pick<QuarantineItem, "submitted_by">) => i.submitted_by === PIPELINE_SUBMITTER;
+const PIPELINE_SUBMITTER = "extraction_pipeline";
+const isExtraction = (i: Pick<QuarantineItem, "submitted_by">) => i.submitted_by === PIPELINE_SUBMITTER;
 
 /** A deviation a person raised: it is resolved with Resolve deviation, never promoted or disputed. */
 export const isRaisedDeviation = (i: Pick<QuarantineItem, "submitted_by" | "input_type">) =>
@@ -92,7 +92,7 @@ export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void
     {
       key: "asset_id",
       label: "Asset",
-      className: "w-[12%]",
+      className: "hidden w-[12%] md:table-cell",
       render: (r) =>
         r.asset_id ? (
           <Link
@@ -109,27 +109,27 @@ export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void
     {
       key: "input_type",
       label: "Type",
-      className: "w-[15%]",
+      className: "hidden w-[15%] lg:table-cell",
       sortValue: (r) => kindLabel(r),
       render: (r) => <span className="text-muted">{kindLabel(r)}</span>,
     },
     {
       key: "submitted_by",
       label: "Submitted by",
-      className: "w-[16%]",
+      className: "hidden w-[16%] lg:table-cell",
       render: (r) => <span className="block truncate text-muted">{submitterLabel(r)}</span>,
     },
     {
       key: "age",
       label: "Age",
-      className: "w-[8%]",
+      className: "hidden w-[8%] md:table-cell",
       sortValue: (r) => Date.parse(r.submitted_at),
       render: (r) => <span className="tabular whitespace-nowrap text-muted">{relativeTime(r.submitted_at)}</span>,
     },
     {
       key: "sla",
       label: "SLA",
-      className: "w-[10%]",
+      className: "hidden w-[10%] md:table-cell",
       sortValue: (r) =>
         r.sla_due_at && r.review_status === "pending" ? Date.parse(r.sla_due_at) : Number.MAX_SAFE_INTEGER,
       render: (r) => <SlaChip item={r} nowMs={nowMs} />,

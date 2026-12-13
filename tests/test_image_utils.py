@@ -1,4 +1,4 @@
-"""Service-free: the one shared downscale helper for NIM inline images (Backlog #16).
+"""Service-free: the one shared downscale helper for NIM inline images.
 
 OCR and P&ID used to carry separate copies. They now share `services/image_utils`, and these tests pin
 the two behaviours the merge had to preserve: an image is never resized when re-encoding alone fits,
@@ -68,3 +68,9 @@ def test_ocr_and_pid_share_the_helper_and_keep_their_return_shapes():
 
     assert isinstance(ocr_bytes, bytes)
     assert base64.b64decode(pid_b64) == ocr_bytes
+
+
+def test_an_image_too_large_to_decode_safely_is_refused_from_its_header():
+    """A uniform 13,000 px square PNG is half a megabyte on disk and about 0.7 GB once decoded."""
+    img = Image.new("1", (5000, 4000))  # 20 M pixels, over the 16 M page cap, tiny as a 1-bit PNG
+    assert shrink_image_for_nim(_encode(img, "PNG")) is None

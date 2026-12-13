@@ -4,6 +4,7 @@ Pure logic: fake ES / Qdrant clients capture the query that would be sent, so no
 are required. What is asserted is the *shape of the filter*, which is the thing that breaks.
 """
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,9 +31,9 @@ class _FakeQdrant:
         self.query_filter: Any = None
         self.set_payload_args: dict[str, Any] = {}
 
-    async def search(self, collection_name, query_vector, query_filter, limit, with_payload):
+    async def query_points(self, collection_name, query, query_filter, limit, with_payload):
         self.query_filter = query_filter
-        return []
+        return SimpleNamespace(points=[])
 
     async def set_payload(self, collection_name, payload, points):
         self.set_payload_args = {"collection": collection_name, "payload": payload, "points": points}

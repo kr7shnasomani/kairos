@@ -3,19 +3,30 @@ Kairos — FastAPI Application Entry Point
 """
 
 import asyncio
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import httpx
 import structlog
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.config import settings
-from api.dependencies import demo_write_fence, get_es_client, get_qdrant_client, showcase_read_fence
+from api.dependencies import (
+    close_clients,
+    demo_write_fence,
+    get_es_client,
+    get_qdrant_client,
+    showcase_read_fence,
+    take_store_clients,
+)
+from api.middleware.errors import ErrorMiddleware
 from api.middleware.opa import OPAMiddleware
 from api.middleware.ratelimit import RateLimitMiddleware
 from api.middleware.telemetry import setup_telemetry
+from api.middleware.wake import WakeMiddleware
 from api.routers import (
     annotations,
     assets,
@@ -37,24 +48,6 @@ from api.services.vector_store import VectorStoreService
 log = structlog.get_logger(__name__)
 
 
-async def _showcase_redate_loop() -> None:
-    """Shift the showcase plant's dates forward about once a day (`SHOWCASE_AUTO_REDATE`).
-
-    The same code as `scripts/redate_showcase.py`, so what runs here is what the dry run showed. A
-    failure is logged and retried at the next tick; it never stops the API.
-    """
-    from scripts.redate_showcase import run
-
-    await asyncio.sleep(120)
-    while True:
-        try:
-            summary = await asyncio.to_thread(run, settings, apply=True)
-            log.info("showcase.redate", **{k: v for k, v in summary.items() if k != "rows"}, rows=sum(summary["rows"].values()))
-        except Exception as exc:  # noqa: BLE001 — a failed tick must not take the API down
-            log.warning("showcase.redate_failed", error=repr(exc))
-        await asyncio.sleep(6 * 3600)
-
-
 _NEO4J_KEEP_WARM_SECONDS = 20
 
 
@@ -70,24 +63,40 @@ async def _neo4j_keep_warm_loop() -> None:
     from api.dependencies import get_neo4j_driver
 
     while True:
-        await asyncio.sleep(_NEO4J_KEEP_WARM_SECONDS)
         try:
             driver = await get_neo4j_driver(settings)
             async with driver.session(database=settings.NEO4J_DATABASE) as session:
                 await (await session.run("RETURN 1")).consume()
         except Exception as exc:  # noqa: BLE001 - a failed tick must not take the API down
             log.debug("neo4j.keep_warm_failed", error=repr(exc))
+        await asyncio.sleep(_NEO4J_KEEP_WARM_SECONDS)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Application lifecycle: startup and shutdown."""
-    log.info("kairos.startup", env=settings.APP_ENV, version=settings.APP_VERSION)
-    tenant.VISIBLE_TO_ALL = settings.SHOWCASE_VISIBLE_TO_ALL
+async def _wait_for_opa() -> None:
+    """Hold the port closed until OPA answers.
 
-    # Ensure collections/indices exist. A cloud store blip must not stop the API from booting: they
-    # already exist after `make init-all`, a failure here used to exit the process on every hot reload,
-    # and /health/detailed reports a store that is actually down.
+    On Lambda both start together and a copy is sent its first request as soon as it listens; one that
+    arrived before OPA was up would be refused, because authorization fails closed. Lambda's own
+    start-up limit is the deadline.
+    """
+    from api.services.http import shared_client
+
+    while True:
+        try:
+            if (await shared_client().get(f"{settings.OPA_URL}/health", timeout=1)).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        await asyncio.sleep(0.05)
+
+
+async def _ensure_stores() -> None:
+    """Create the search collections and indices when they are missing.
+
+    A cloud store blip must not stop the API from booting: they already exist after `make init-all`, a
+    failure here used to exit the process on every hot reload, and /health/detailed reports a store
+    that is actually down.
+    """
     try:
         qdrant_client = await get_qdrant_client(settings)
         await VectorStoreService(qdrant_client, settings).ensure_collections()
@@ -100,23 +109,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:  # noqa: BLE001 — startup must survive a transient store outage
         log.error("startup.elasticsearch_ensure_failed", error=repr(exc))
 
-    redate_task = asyncio.create_task(_showcase_redate_loop()) if settings.SHOWCASE_AUTO_REDATE else None
-    keep_warm_task = asyncio.create_task(_neo4j_keep_warm_loop())
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Application lifecycle: startup and shutdown."""
+    log.info("kairos.startup", env=settings.APP_ENV, version=settings.APP_VERSION)
+    tenant.VISIBLE_TO_ALL = settings.SHOWCASE_VISIBLE_TO_ALL
+
+    # On Lambda a page load can start several copies, so the store checks would delay each of them.
+    if "AWS_LAMBDA_FUNCTION_NAME" in os.environ:
+        await _wait_for_opa()
+    else:
+        await _ensure_stores()
+
+    # Nor does a copy keep Neo4j warm: frozen between requests, the loop woke beside the next one and both
+    # took the same dead connection (api/middleware/wake.py).
+    keep_warm_task = None if "AWS_LAMBDA_FUNCTION_NAME" in os.environ else asyncio.create_task(_neo4j_keep_warm_loop())
 
     yield
 
-    keep_warm_task.cancel()
-    if redate_task is not None:
-        redate_task.cancel()
-
-    # Drain the pooled outbound HTTP client so in-flight provider connections close
-    # cleanly instead of being dropped when the loop stops.
-    from api.services.http import close_shared_client
-
-    await close_shared_client()
-    from api.dependencies import close_store_clients
-
-    await close_store_clients()
+    if keep_warm_task:
+        keep_warm_task.cancel()
+    await close_clients(take_store_clients())
     log.info("kairos.shutdown")
 
 
@@ -151,15 +165,16 @@ def create_app() -> FastAPI:
     # -------------------------------------------------------------------------
     app.add_middleware(
         RateLimitMiddleware,
-        redis_url=settings.REDIS_URL,
+        settings=settings,
         # Off only in development (0 = pass-through) so dev + the test suite, which burst many
         # requests from one IP, never trip it. Any other APP_ENV is treated as public-facing.
         limit_per_minute=0 if settings.is_development else settings.RATE_LIMIT_PER_MINUTE,
     )
 
     # -------------------------------------------------------------------------
-    # CORS (added last = outermost → ensures 429/403/401 have CORS headers)
+    # CORS (added after the rest → ensures 500/429/403/401 have CORS headers)
     # -------------------------------------------------------------------------
+    app.add_middleware(ErrorMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
@@ -167,6 +182,9 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    if "AWS_LAMBDA_FUNCTION_NAME" in os.environ:
+        app.add_middleware(WakeMiddleware)
 
     # -------------------------------------------------------------------------
     # OpenTelemetry (no-op when OTEL endpoint is not configured)
@@ -191,10 +209,8 @@ def create_app() -> FastAPI:
     app.include_router(audit_log.router, prefix="/audit-log", tags=["Audit Log"])
 
     # -------------------------------------------------------------------------
-    # Global exception handler
+    # Supabase errors with a meaning of their own; everything else is ErrorMiddleware's 500
     # -------------------------------------------------------------------------
-    # A specific handler runs inside CORS; the catch-all `Exception` handler below runs outside it, so
-    # a Supabase constraint error reached the browser as an opaque "Failed to fetch" with no status.
     from postgrest.exceptions import APIError
 
     @app.exception_handler(APIError)
@@ -208,14 +224,6 @@ def create_app() -> FastAPI:
         if code == "22P02":  # invalid input syntax, e.g. a malformed uuid in a by-id path: no such record
             return JSONResponse(status_code=404, content={"detail": "Not found."})
         return JSONResponse(status_code=500, content={"detail": "Database request failed. Check logs for details."})
-
-    @app.exception_handler(Exception)
-    async def global_exception_handler(request, exc: Exception) -> JSONResponse:
-        log.error("unhandled_exception", exc=str(exc), path=str(request.url))
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Internal server error. Check logs for details."},
-        )
 
     return app
 

@@ -1,11 +1,12 @@
 import type { NextConfig } from "next";
 
-// The one cross-origin host the browser talks to is the API (NEXT_PUBLIC_API_URL, baked in at build).
-function apiOrigin(apiUrl: string | undefined): string {
+// The browser talks to the API (NEXT_PUBLIC_API_URL, baked in at build) and, when big files upload straight
+// to storage, to Supabase (NEXT_PUBLIC_SUPABASE_URL).
+function origin(url: string | undefined): string | null {
   try {
-    return new URL(apiUrl ?? "http://localhost:8000").origin;
+    return new URL(url ?? "").origin;
   } catch {
-    return "http://localhost:8000";
+    return null;
   }
 }
 
@@ -13,9 +14,9 @@ function apiOrigin(apiUrl: string | undefined): string {
  *  bootstrap and RSC-payload scripts on every page, so a hash cannot cover them, and a nonce would
  *  need per-request rendering, which turns the static landing page and every cached shell dynamic.
  *  The rest is tight: no plugins, no foreign frames, no off-site form posts, and only the API,
- *  YouTube's cookie-less embed and self-hosted fonts are reachable. */
-export function contentSecurityPolicy(apiUrl: string | undefined, dev = false): string {
-  const api = apiOrigin(apiUrl);
+ *  Supabase (when set), YouTube's cookie-less embed and self-hosted fonts are reachable. */
+export function contentSecurityPolicy(apiUrl: string | undefined, dev = false, supabaseUrl?: string): string {
+  const storage = origin(supabaseUrl);
   return [
     "default-src 'self'",
     `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
@@ -23,7 +24,7 @@ export function contentSecurityPolicy(apiUrl: string | undefined, dev = false): 
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "media-src 'self' blob:",
-    `connect-src 'self' ${api}`,
+    `connect-src 'self' ${origin(apiUrl) ?? "http://localhost:8000"}${storage ? ` ${storage}` : ""}`,
     "frame-src https://www.youtube-nocookie.com",
     "worker-src 'self'",
     "manifest-src 'self'",
@@ -56,7 +57,11 @@ const nextConfig: NextConfig = {
         headers: [
           {
             key: "Content-Security-Policy",
-            value: contentSecurityPolicy(process.env.NEXT_PUBLIC_API_URL, process.env.NODE_ENV !== "production"),
+            value: contentSecurityPolicy(
+              process.env.NEXT_PUBLIC_API_URL,
+              process.env.NODE_ENV !== "production",
+              process.env.NEXT_PUBLIC_SUPABASE_URL,
+            ),
           },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

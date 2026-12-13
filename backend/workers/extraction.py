@@ -2,11 +2,7 @@
 Extraction workers.
 
 Entity linking is not a Celery task: it runs as the `link_to_graph` Temporal activity inside
-`DocumentIngestionWorkflow`.
-
-`run_form_extraction` is live as of 2026-08-23. Its previous stub claimed "form extraction is
-handled by Temporal activities", which was **not true** — nothing in `document_pipeline.py`
-touched forms, so the docstring was hiding a gap rather than pointing at an implementation.
+`DocumentIngestionWorkflow`. `run_form_extraction` sends a form's fields to the review queue.
 """
 
 import asyncio
@@ -48,6 +44,7 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
 
     from api.config import Settings
     from api.services.forms import combine_fields, parse_form_fields, parse_form_tables, quarantine_items_for
+    from api.services.tenant import demo_store
 
     settings = Settings()
     supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
@@ -58,8 +55,11 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
     es = AsyncElasticsearch(**es_kwargs)
     try:
         # Document text lives in Elasticsearch; `documents` holds provenance only.
+        # Both the real index and its showcase sibling: a showcase document is indexed only in the
+        # sibling, so reading the base alone answered `no_text` for every one of them.
+        base = settings.ELASTICSEARCH_INDEX_DOCUMENTS
         resp = await es.search(
-            index=settings.ELASTICSEARCH_INDEX_DOCUMENTS,
+            index=f"{base},{demo_store(base)}", ignore_unavailable=True,
             body={"query": {"term": {"document_id": document_id}},
                   "_source": ["content", "text"], "size": 1},
         )
@@ -75,7 +75,7 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
 
     # A digital form is a ruled table: read its cells, then add what the line parser finds outside them.
     tables = await _form_tables(supabase, settings, document_id)
-    fields = combine_fields(parse_form_tables(tables), parse_form_fields(text), tables)
+    fields = await asyncio.to_thread(lambda: combine_fields(parse_form_tables(tables), parse_form_fields(text), tables))
     if not fields:
         log.info("form_extraction.no_fields", document_id=document_id)
         return {"document_id": document_id, "fields": 0, "status": "no_fields"}

@@ -47,11 +47,13 @@ from api.services.tenant import PIPELINE_SUBMITTER
 #
 # The label is bounded to 60 chars so a wrapped prose sentence containing a colon does not
 # register as a field — a sentence is not a form field.
-_FIELD_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9 ._/()#-]{1,59}?)\s*(?::|\s[-—]\s)\s*(\S.*?)\s*$")
+_FIELD_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9 ._/()#-]{1,59}?)\s*(?::|\s[-—]\s)\s*(\S(?:.*\S)?)\s*$")
 
+# Values are `\S(?:.*\S)?`, not a lazy `.*?` before `\s*$`: the lazy form re-scanned a run of
+# spaces at every step, so one crafted line took quadratic time on the event loop.
 # Ticked: [x] [X] [✓] (•) . Unticked: [] [ ] ( ).
-_CHECKED_RE = re.compile(r"^\s*[\[(]\s*([xX✓✔])\s*[\])]\s*(.+?)\s*$")
-_UNCHECKED_RE = re.compile(r"^\s*[\[(]\s{0,3}[\])]\s*(.+?)\s*$")
+_CHECKED_RE = re.compile(r"^\s*[\[(]\s*([xX✓✔])\s*[\])]\s*(\S(?:.*\S)?)\s*$")
+_UNCHECKED_RE = re.compile(r"^\s*[\[(]\s{0,3}[\])]\s*(\S(?:.*\S)?)\s*$")
 
 # Lines that look like fields but are structure, not content.
 _NOISE_PREFIXES = ("page ", "figure ", "table ", "note:", "notes:", "http://", "https://")
@@ -152,7 +154,11 @@ def extract_tables(pdf_bytes: bytes) -> list[list[list[str | None]]]:
     import fitz  # lazy: the Celery worker imports this module per task
 
     try:
+        from api.services.ocr import MAX_PDF_PAGES
+
         with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+            if doc.page_count > MAX_PDF_PAGES:  # the OCR path refuses these; table reading did not
+                return []
             return [t.extract() for page in doc for t in page.find_tables().tables]
     except Exception:  # noqa: BLE001 — a PDF the library cannot read falls back to the line parser
         return []

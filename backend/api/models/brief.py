@@ -3,6 +3,7 @@ Pydantic models — Brief (Layer 8: Proactive Delivery)
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -53,6 +54,6 @@ class Brief(BaseModel):
 
 
 class BriefFeedback(BaseModel):
-    rating: str = Field(..., description="accurate, missing_context, incorrect")
-    notes: str | None = None
-    submitted_at: datetime = Field(default_factory=datetime.utcnow)
+    # A free string reached the table's CHECK and answered 500; the time is the server's, not the client's.
+    rating: Literal["accurate", "missing_context", "incorrect"]
+    notes: str | None = Field(default=None, max_length=2000)

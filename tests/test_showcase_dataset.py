@@ -418,14 +418,26 @@ def test_redate_finds_the_loader_rows_by_id_and_no_visitor_row(sc):
     assert len(ids["briefs"]) == len({*ids["briefs"]})
 
 
-def test_redate_is_off_by_default_and_only_runs_from_the_flag():
+def test_redate_is_off_by_default_and_only_runs_from_the_flag(monkeypatch):
     from api.config import Settings
-    from api.main import _showcase_redate_loop, lifespan
+    from scripts import redate_showcase
+    from workers.celery_app import celery_app
+    from workers.showcase_redate import shift_dates
 
+    ran = []
+
+    def run(_settings, *, apply):
+        ran.append(apply)
+        return {"days": 1, "rows": {"briefs": 2}, "applied": True}
+
+    monkeypatch.setattr(redate_showcase, "run", run)
+    monkeypatch.delenv("SHOWCASE_AUTO_REDATE", raising=False)
     assert Settings().SHOWCASE_AUTO_REDATE is False
-    src = inspect.getsource(lifespan)
-    assert "SHOWCASE_AUTO_REDATE" in src and "_showcase_redate_loop" in src
-    assert inspect.iscoroutinefunction(_showcase_redate_loop)
+    assert shift_dates() == {"status": "off"} and ran == []
+    monkeypatch.setenv("SHOWCASE_AUTO_REDATE", "true")
+    assert shift_dates()["applied"] and ran == [True]
+    # Scheduled under the name the worker registered, or beat would queue a task nobody runs.
+    assert celery_app.conf.beat_schedule["showcase-redate"]["task"] == shift_dates.name
 
 
 # --- the reset: the only delete, and it cannot reach a real row --------------------------------------

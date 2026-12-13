@@ -3,10 +3,10 @@ Pydantic models — Events (Layer 8: Operational Event Subscription)
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def _gen_event_id() -> str:
@@ -18,12 +18,16 @@ FreeText = Annotated[str, Field(max_length=4000)]
 OptionalFreeText = Annotated[str | None, Field(max_length=4000)]
 
 
+# An id from a source system. Bounded: it goes into a Redis key, a graph node and the brief.
+EventRef = Annotated[str, Field(min_length=1, max_length=200)]
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
 class BaseEvent(BaseModel):
-    event_id: str = Field(default_factory=_gen_event_id)
+    event_id: EventRef = Field(default_factory=_gen_event_id)
     source_system: str = Field(..., description="SAP_PM, Maximo, DCS, PTW_system, manual")
     site_id: str
     occurred_at: datetime = Field(default_factory=_utc_now)
@@ -34,45 +38,57 @@ class BaseEvent(BaseModel):
     def _assume_utc(cls, value: datetime) -> datetime:
         # A naive timestamp was stored as-is in the Event node while Postgres read it as UTC, so the
         # RCA timeline showed one work order at two different times. Naive input is UTC by contract.
-        return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+        value = value.replace(tzinfo=UTC) if value.tzinfo is None else value
+        # A wild clock value overflowed the correlation window after the event was stored, so every
+        # retry failed again; a far-future one sat at the top of every timeline.
+        if not datetime(2000, 1, 1, tzinfo=UTC) <= value <= _utc_now() + timedelta(days=1):
+            raise ValueError("must be between the year 2000 and one day from now")
+        return value
+
+    @model_validator(mode="after")
+    def _undated_event_happened_on_arrival(self):
+        # The same instant, so `_store_event` can tell "no time was sent" from a real one.
+        if "occurred_at" not in self.model_fields_set:
+            self.occurred_at = self.received_at
+        return self
 
 
 class WorkOrderEvent(BaseEvent):
-    work_order_id: str
-    asset_id: str
-    failure_code: str
+    work_order_id: EventRef
+    asset_id: EventRef
+    failure_code: Annotated[str, Field(max_length=200)]
     description: FreeText
     assigned_technician_id: str | None = None
     priority: str = Field(default="normal", description="critical, high, normal, low")
     planned_start: datetime | None = None
     close_notes: OptionalFreeText = None  # CMMS work order closeout notes — used by attribution worker
-    event_type: str = "work_order_created"
+    event_type: Literal["work_order_created"] = "work_order_created"
 
 
 class PTWEvent(BaseEvent):
-    ptw_id: str
+    ptw_id: EventRef
     work_area: FreeText
-    asset_ids: list[str] = Field(..., description="All assets within the isolation boundary")
+    asset_ids: list[EventRef] = Field(..., max_length=200, description="All assets within the isolation boundary")
     ptw_type: str = Field(..., description="isolation, hot_work, confined_space, high_pressure_line")
     issuing_engineer_id: str
-    event_type: str = "ptw_generated"
+    event_type: Literal["ptw_generated"] = "ptw_generated"
 
 
 class ShiftHandoverEvent(BaseEvent):
-    outgoing_shift_lead_id: str
-    incoming_shift_lead_id: str
+    outgoing_shift_lead_id: EventRef
+    incoming_shift_lead_id: EventRef
     handover_time: datetime
-    event_type: str = "shift_handover"
+    event_type: Literal["shift_handover"] = "shift_handover"
 
 
 class AlarmEvent(BaseEvent):
-    alarm_id: str
-    asset_id: str
+    alarm_id: EventRef
+    asset_id: EventRef
     alarm_tag: str
     alarm_description: FreeText
     severity: str = Field(..., description="critical, high, medium, low")
     acknowledged_by: str
-    event_type: str = "alarm_acknowledged"
+    event_type: Literal["alarm_acknowledged"] = "alarm_acknowledged"
 
 
 class EventAck(BaseModel):
@@ -106,16 +122,16 @@ class PlantStateEvent(BaseModel):
 
 
 class TagOutEvent(BaseEvent):
-    asset_id: str
+    asset_id: EventRef
     tag_out_reason: FreeText
     performed_by: str | None = None  # source-system claim only; the audit actor is the token's user
     expected_return_date: datetime | None = None
-    event_type: str = "equipment_tag_out"
+    event_type: Literal["equipment_tag_out"] = "equipment_tag_out"
 
 
 class InspectionCompleteEvent(BaseEvent):
-    asset_id: str
-    inspection_type: str
+    asset_id: EventRef
+    inspection_type: EventRef
     result: str = Field(..., description="passed, failed, conditional")
     performed_by: str | None = None  # source-system claim only; the audit actor is the token's user
     findings: FreeText = ""
@@ -123,4 +139,4 @@ class InspectionCompleteEvent(BaseEvent):
     # A reporter may lower this (below 0.7 routes the finding to quarantine) but cannot raise the
     # evidence edge above INSPECTION_EVIDENCE_CONFIDENCE (routers/events.py).
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
-    event_type: str = "inspection_complete"
+    event_type: Literal["inspection_complete"] = "inspection_complete"

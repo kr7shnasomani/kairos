@@ -32,11 +32,6 @@ PAYLOAD_INDEXES = {
 }
 
 COLLECTIONS = {
-    settings.QDRANT_COLLECTION_KNOWLEDGE: {
-        "description": "Extracted knowledge fragments — facts, parameters, relationships",
-        "size": settings.EMBEDDING_DIMENSION,
-        "distance": Distance.COSINE,
-    },
     settings.QDRANT_COLLECTION_DOCUMENTS: {
         "description": "Full document chunks for RAG-style retrieval",
         "size": settings.EMBEDDING_DIMENSION,

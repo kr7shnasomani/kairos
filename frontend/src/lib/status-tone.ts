@@ -3,7 +3,7 @@
 export type Tone = "danger" | "caution" | "verified" | "info" | "validation" | "neutral";
 
 /**
- * status string -> Tone. DESIGN.md 2.3, review items 13 and 26.
+ * status string -> Tone.
  *
  * Callers used to hand-pick a tone per call site, which is how `low` ended
  * up rendered in black — giving the least-severe level the most visual

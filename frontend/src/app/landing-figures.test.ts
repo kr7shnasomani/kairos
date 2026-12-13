@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 /**
  * The landing's eval bars carry a code comment saying they come from
  * benchmark/RESULTS.md. This proves it, so the constants cannot drift
- * from the benchmark of record unnoticed. DESIGN.md §4a.
+ * from the benchmark of record unnoticed.
  */
 describe("landing eval figures match the benchmark of record", () => {
   const results = readFileSync(join(process.cwd(), "..", "benchmark", "RESULTS.md"), "utf8");
@@ -35,7 +35,7 @@ describe("landing eval figures match the benchmark of record", () => {
 });
 
 /** A hand-exported mermaid SVG carries width="100%" and no height, so the landing's
- *  <img> collapses to 0x0 and the System panel renders blank (P66). */
+ *  <img> collapses to 0x0 and the System panel renders blank. */
 describe("system-design diagrams carry an intrinsic size", () => {
   const page = readFileSync(join(process.cwd(), "src", "app", "page.tsx"), "utf8");
   const srcs = [...page.matchAll(/src: "(\/diagrams\/[a-z]+\.svg)"/g)].map((m) => m[1]);

@@ -244,3 +244,14 @@ def test_a_showcase_document_with_no_asset_gets_the_showcase_placeholder_never_n
     assert calls[0][1] == tenant.DEMO_GENERAL_ASSET
     _, real = _extract(monkeypatch, _FormSupabase({"document_id": "DOC-1", "access_tags": {}}))
     assert real[0][1] is None
+
+
+def test_field_parsing_is_linear_on_a_crafted_line():
+    """`(\\S.*?)\\s*$` re-scanned a run of spaces at every step: 16 KB took 0.55 s and 1 MB would
+    have held the event loop for about 40 minutes."""
+    import time
+
+    start = time.perf_counter()
+    parse_form_fields("ab: x" + " " * 200_000 + "y\n[x] a" + " " * 200_000 + "y")
+    assert time.perf_counter() - start < 1.0
+    assert parse_form_fields("Inspector: R. Rao   ")[0]["value"] == "R. Rao"

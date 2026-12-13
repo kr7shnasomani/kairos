@@ -15,9 +15,9 @@ vi.mock("@/lib/api", () => ({ ...mocks, getToken: () => null }));
 
 const accepted = { status: "accepted", event_id: "ev-1" };
 
-function renderPanel() {
+function renderPanel({ demo = false } = {}) {
   const onEmitted = vi.fn();
-  render(<EmitPanel siteId="SITE-A" userId="user-42" onEmitted={onEmitted} />);
+  render(<EmitPanel siteId="SITE-A" userId="user-42" demo={demo} onEmitted={onEmitted} />);
   return onEmitted;
 }
 
@@ -45,6 +45,16 @@ describe("EmitPanel", () => {
     expect(onEmitted).toHaveBeenCalled();
   });
 
+  // The API refuses a new work order from the demo account unless its id is marked as showcase.
+  it("marks a demo work order's id as showcase", async () => {
+    renderPanel({ demo: true });
+    fireEvent.change(screen.getByLabelText(/^Asset/), { target: { value: "DEMO-P-101" } });
+    fireEvent.change(screen.getByLabelText("Failure code"), { target: { value: "LEAK" } });
+    fireEvent.click(screen.getByRole("button", { name: "Emit" }));
+    await waitFor(() => expect(mocks.postWorkOrder).toHaveBeenCalledTimes(1));
+    expect(mocks.postWorkOrder.mock.calls[0][0].work_order_id).toMatch(/^WO-DEMO-MANUAL-/);
+  });
+
   // Regression: the handover went to the literal id "shift-B", which is no one.
   it("addresses a shift handover to the signed-in user, not a placeholder id", async () => {
     renderPanel();
@@ -63,7 +73,7 @@ describe("EmitPanel", () => {
   it("starts the demo account on a showcase asset, the only kind the API lets it change", () => {
     render(<EmitPanel siteId="SITE_DEMO" userId="demo-1" demo onEmitted={vi.fn()} />);
     expect(screen.getByLabelText(/Asset/)).toHaveValue("DEMO-P-1101A");
-    expect(screen.getByText(/showcase DEMO- ids/)).toBeInTheDocument();
+    expect(screen.getByText(/showcase only/)).toBeInTheDocument();
   });
 
   it("emits a permit to work over every boundary asset, issued by the signed-in user", async () => {

@@ -52,24 +52,20 @@ def shared_client(default_timeout: float = 30.0) -> httpx.AsyncClient:
     return client
 
 
-async def close_shared_client() -> None:
-    """
-    Closes the client for the running loop. Called from the FastAPI shutdown hook so the
-    API drains its pool cleanly; short-lived Celery loops are left to process teardown.
-    """
-    loop: asyncio.AbstractEventLoop | None
+def forget_shared_client() -> httpx.AsyncClient | None:
+    """Detach and return the running loop's client, so the next call opens a new one."""
     try:
-        loop = asyncio.get_running_loop()
+        return _clients.pop(id(asyncio.get_running_loop()), (None, None))[1]
     except RuntimeError:
-        return
+        return None
 
-    entry = _clients.pop(id(loop), None)
-    if entry is None:
-        return
-    _, client = entry
-    if not client.is_closed:
+
+async def close_shared_client() -> None:
+    """Closes the client for the running loop, so a short-lived loop (Celery) drains its pool cleanly."""
+    client = forget_shared_client()
+    if client is not None and not client.is_closed:
         await client.aclose()
-        log.debug("http.pool_closed", loop_id=id(loop))
+        log.debug("http.pool_closed")
 
 
 def run_with_client(coro):

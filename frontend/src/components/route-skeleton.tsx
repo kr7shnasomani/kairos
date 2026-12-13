@@ -2,7 +2,8 @@
 
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-import { Skeleton, SpinnerPanel, TableSkeleton } from "./skeleton";
+import { CardSkeleton, KpiCardSkeleton, Skeleton, SpinnerPanel, TableSkeleton } from "./skeleton";
+import { StatPillsSkeleton } from "./stat-pills";
 
 /* Each page's own outline while it loads, chosen by path. The shell's sign-in check, the route
    fallback and error recovery all showed one generic outline, so every page loaded as the same
@@ -42,7 +43,7 @@ const split = (main: Block[], aside: Block[], wide?: "aside" | "even"): Block =>
 const REVIEW_QUEUE = (n: number, cols: number): Shape => ({ back: true, blocks: [pills(n), filters(2), table(cols, 10)] });
 
 // Most specific first: the first pattern that matches the whole path wins.
-const ROUTES: Array<[RegExp, Shape]> = [
+export const ROUTES: Array<[RegExp, Shape]> = [
   [/^\/overview$/, { actions: 1, lede: 3, blocks: [kpis(), { k: "chart", h: 190 }, split([card(5)], [card(5)], "even")] }],
   [/^\/overview\/coverage$/, { back: true, lede: 3, blocks: [card(2), filters(0, true), table(6, 10)] }],
   [/^\/overview\/cross-site$/, { back: true, lede: 3, blocks: [{ k: "grid", cols: 2, n: 6, lines: 3 }] }],
@@ -95,49 +96,18 @@ export function shapeFor(pathname: string): Shape {
   return ROUTES.find(([re]) => re.test(pathname))?.[1] ?? GENERIC;
 }
 
-function Bars({ lines }: { lines: number }) {
-  return (
-    <>
-      <Skeleton className="h-3 w-32" />
-      {Array.from({ length: lines }).map((_, i) => (
-        <Skeleton key={i} className={cn("mt-4 h-3", i % 3 === 0 ? "w-full" : i % 3 === 1 ? "w-5/6" : "w-2/3")} />
-      ))}
-    </>
-  );
-}
-
-function Panel({ lines, className }: { lines: number; className?: string }) {
-  return (
-    <div className={cn("border border-line bg-surface p-5", className)}>
-      <Bars lines={lines} />
-    </div>
-  );
-}
-
 function BlockView({ block }: { block: Block }) {
   switch (block.k) {
     case "kpis":
       return (
         <div className={cn("mesh", block.n === 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 lg:grid-cols-4")}>
           {Array.from({ length: block.n }).map((_, i) => (
-            <div key={i} className="flex min-h-[96px] flex-col gap-2 border-line bg-surface px-5 py-4">
-              <Skeleton className="h-3 w-24" />
-              <Skeleton className="mt-auto h-9 w-16" />
-            </div>
+            <KpiCardSkeleton key={i} />
           ))}
         </div>
       );
     case "pills":
-      return (
-        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-          {Array.from({ length: block.n }).map((_, i) => (
-            <div key={i} className="rounded-md border border-line bg-surface px-3 py-2 sm:w-28">
-              <Skeleton className="h-3 w-16" />
-              <Skeleton className="mt-2 h-5 w-10" />
-            </div>
-          ))}
-        </div>
-      );
+      return <StatPillsSkeleton n={block.n} />;
     case "filters":
       return (
         <div className="flex flex-wrap items-center gap-3">
@@ -155,7 +125,7 @@ function BlockView({ block }: { block: Block }) {
         </div>
       );
     case "card":
-      return <Panel lines={block.lines} />;
+      return <CardSkeleton lines={block.lines} />;
     case "canvas":
       return <SpinnerPanel label="Loading" style={{ height: block.h }} />;
     case "form":
@@ -177,7 +147,7 @@ function BlockView({ block }: { block: Block }) {
       return (
         <div className={cn("grid gap-4", block.cols === 2 ? "md:grid-cols-2" : "md:grid-cols-2 lg:grid-cols-3")}>
           {Array.from({ length: block.n }).map((_, i) => (
-            <Panel key={i} lines={block.lines} />
+            <CardSkeleton key={i} lines={block.lines} />
           ))}
         </div>
       );

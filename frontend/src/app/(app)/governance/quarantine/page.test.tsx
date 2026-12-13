@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const search = vi.hoisted(() => ({ value: "" }));
+const demo = vi.hoisted(() => ({ on: false }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search.value) }));
 vi.mock("@/lib/api", () => ({
   getQuarantine: mocks.getQuarantine,
@@ -17,7 +18,7 @@ vi.mock("@/lib/api", () => ({
   requestQuarantineInfo: vi.fn(),
 }));
 vi.mock("@/components/use-role", () => ({
-  useIsDemo: () => false,
+  useIsDemo: () => demo.on,
   visibleTo: (roles: string[], role: string) => role === "demo" || roles.includes(role),
   useRole: () => "engineer",
   PROMOTE_ROLES: ["engineer"],
@@ -72,6 +73,22 @@ describe("QuarantinePage", () => {
     await waitFor(() => expect(screen.getByText("Quarantine is clear.")).toBeInTheDocument());
     expect(screen.getByTestId("quarantine-workspace")).toHaveClass("max-w-[1400px]");
     expect(screen.getByTestId("quarantine-summary")).toHaveTextContent("Pending0");
+  });
+
+  it("offers the demo account no actions on a real item, and its own on a showcase one", async () => {
+    demo.on = true;
+    respond([item(0), item(1, { asset_id: "DEMO-P-101", content: "Showcase 1" })]);
+
+    render(<QuarantinePage />);
+
+    await waitFor(() => expect(screen.getByText("Observation 0")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Observation 0"));
+    expect(screen.queryByRole("button", { name: "Promote" })).not.toBeInTheDocument();
+    expect(screen.getByText(/can review only showcase items/)).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(screen.getByText("Showcase 1"));
+    expect(screen.getByRole("button", { name: "Promote" })).toBeInTheDocument();
+    demo.on = false;
   });
 
   it("opens the item panel on row click and closes it on Escape", async () => {

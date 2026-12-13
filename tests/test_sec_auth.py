@@ -6,6 +6,7 @@ move into the environment.
 """
 
 import asyncio
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,7 +70,7 @@ def test_self_edited_user_metadata_cannot_grant_a_role(monkeypatch):
 
 
 def test_a_token_supabase_calls_invalid_is_not_reverified_for_a_while(monkeypatch):
-    from gotrue.errors import AuthInvalidJwtError
+    from supabase_auth.errors import AuthInvalidJwtError
 
     deps._auth_cache.clear()
     deps._rejected_tokens.clear()
@@ -176,7 +177,7 @@ def test_internal_key_uses_compare_digest(monkeypatch):
 
 def test_internal_key_mismatch_and_non_ascii_do_not_authenticate(monkeypatch):
     def _no_supabase(*a, **k):
-        from gotrue.errors import AuthInvalidJwtError
+        from supabase_auth.errors import AuthInvalidJwtError
         raise AuthInvalidJwtError("rejected")
 
     monkeypatch.setattr(deps, "create_client", _no_supabase)
@@ -252,7 +253,7 @@ def _raising_client(message):
 
 def _rejecting_client():
     """Supabase's answer to a wrong password: AuthApiError, status 400."""
-    from gotrue.errors import AuthApiError
+    from supabase_auth.errors import AuthApiError
 
     def _reject(*a, **k):
         raise AuthApiError("Invalid login credentials", 400, "invalid_credentials")
@@ -403,12 +404,51 @@ def test_a_give_back_after_the_window_ended_never_goes_negative():
     assert set(redis.ttl) == set(redis.store)
 
 
+def _refresh_raising(exc):
+    def _raise(*a, **k):
+        raise exc
+
+    return lambda *a, **k: SimpleNamespace(auth=SimpleNamespace(refresh_session=_raise))
+
+
 def test_refresh_does_not_echo_upstream_error(monkeypatch):
-    monkeypatch.setattr(auth_router, "create_client", _raising_client("refresh_token_not_found"))
+    from supabase_auth.errors import AuthApiError
+
+    monkeypatch.setattr(auth_router, "create_client", _refresh_raising(AuthApiError("refresh_token_not_found", 400, "refresh_token_not_found")))
     with pytest.raises(HTTPException) as exc:
         asyncio.run(auth_router.refresh(auth_router.RefreshRequest(refresh_token="r"), _settings()))
     assert exc.value.status_code == 401
     assert exc.value.detail == "Invalid refresh token"
+
+
+@pytest.mark.parametrize("failure", ["outage", "rate_limit"])
+def test_a_refresh_supabase_could_not_answer_is_unavailable_not_a_sign_out(monkeypatch, failure):
+    """Any refresh failure was a 401, and the frontend signs out on that: a Supabase blip ended
+    every session that refreshed during it."""
+    from supabase_auth.errors import AuthApiError
+
+    exc = ConnectionError("connection reset") if failure == "outage" else AuthApiError("Too many requests", 429, "over_request_rate_limit")
+    monkeypatch.setattr(auth_router, "create_client", _refresh_raising(exc))
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(auth_router.refresh(auth_router.RefreshRequest(refresh_token="r"), _settings()))
+    assert caught.value.status_code == 503
+
+
+def test_a_rate_limited_token_check_is_unavailable_not_invalid(monkeypatch):
+    from supabase_auth.errors import AuthApiError
+
+    deps._auth_cache.clear()
+    deps._rejected_tokens.clear()
+
+    def _limited(*a, **k):
+        def get_user(_token):
+            raise AuthApiError("Too many requests", 429, "over_request_rate_limit")
+        return SimpleNamespace(auth=SimpleNamespace(get_user=get_user))
+
+    monkeypatch.setattr(deps, "create_client", _limited)
+    with pytest.raises(deps.AuthUnavailable):
+        asyncio.run(resolve_token("good-tok", _settings()))
+    assert not deps._rejected_recently("good-tok")
 
 
 def test_supabase_fk_violation_does_not_echo_row_details():
@@ -447,19 +487,46 @@ def _creds(token="tok-1"):
 def test_logout_revokes_session_and_drops_cache():
     sb = _Sb()
     deps._auth_cache_put("tok-1", {"user_id": "u"}, ttl=60)
-    out = asyncio.run(auth_router.logout(sb, _creds()))
+    out = asyncio.run(auth_router.logout(sb, _settings(), credentials=_creds()))
     assert out == {"status": "ok"}
     assert sb.calls == [("tok-1", "local")]
     assert deps._auth_cache_get("tok-1") is None
 
 
 def test_logout_is_ok_even_when_revoke_fails():
-    assert asyncio.run(auth_router.logout(_Sb(fail=True), _creds())) == {"status": "ok"}
+    assert asyncio.run(auth_router.logout(_Sb(fail=True), _settings(), credentials=_creds())) == {"status": "ok"}
+
+
+def test_logout_with_an_expired_access_token_revokes_through_the_refresh_token(monkeypatch):
+    """Signing out after an idle hour sent an expired token, the revoke failed and the session (and
+    any copy of its refresh token) stayed open."""
+    from supabase_auth.errors import AuthApiError
+
+    revoked, spent = [], []
+
+    def sign_out(jwt, scope):
+        if jwt != "fresh-access":
+            raise AuthApiError("token is expired", 403, None)
+        revoked.append((jwt, scope))
+
+    def refresh_session(token):
+        spent.append(token)
+        return SimpleNamespace(session=SimpleNamespace(access_token="fresh-access"))
+
+    monkeypatch.setattr(auth_router, "create_client",
+                        lambda *_: SimpleNamespace(auth=SimpleNamespace(refresh_session=refresh_session)))
+    sb = SimpleNamespace(auth=SimpleNamespace(admin=SimpleNamespace(sign_out=sign_out)))
+    body = auth_router.LogoutRequest(refresh_token="ref")
+
+    out = asyncio.run(auth_router.logout(sb, _settings(), body, _creds()))
+
+    assert out == {"status": "ok"}
+    assert (spent, revoked) == (["ref"], [("fresh-access", "local")])
 
 
 def test_logout_requires_a_token():
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(auth_router.logout(_Sb(), None))
+        asyncio.run(auth_router.logout(_Sb(), _settings()))
     assert exc.value.status_code == 401
 
 
@@ -602,3 +669,70 @@ def test_display_name_falls_back_to_the_email_local_part_not_user_metadata():
 
     user = _user(app={}, meta={"name": "Someone Else"})
     assert asyncio.run(display_name(_identity_supabase(user), "u-1")) == "u"
+
+
+@pytest.mark.parametrize("header", ["Bearer tok", "bearer tok", "BEARER tok", "Bearer  tok"])
+def test_every_fence_reads_the_bearer_token_the_way_the_route_does(header):
+    """The fences and OPA checked `startswith("Bearer ")`; `bearer tok` reached the route as the real
+    user while every fence saw nobody (showcase records opened with the switch off)."""
+    from starlette.requests import Request
+
+    req = Request({"type": "http", "headers": [(b"authorization", header.encode())]})
+    assert deps.bearer_token(req) == "tok"
+
+
+@pytest.mark.parametrize("header", [None, "", "Basic tok", "Bearer", "Bearer   "])
+def test_no_bearer_token_reads_as_none(header):
+    from starlette.requests import Request
+
+    raw = [] if header is None else [(b"authorization", header.encode())]
+    assert deps.bearer_token(Request({"type": "http", "headers": raw})) is None
+
+
+def test_no_fence_parses_the_header_by_hand():
+    import inspect
+
+    from api.middleware import opa
+
+    for src in (inspect.getsource(deps), inspect.getsource(opa)):
+        assert 'startswith("Bearer ")' not in src
+
+
+def test_an_oversized_token_is_refused_without_asking_supabase(monkeypatch):
+    """Supabase's edge answered a 70 KB token with 520, read as an outage (503) and never remembered."""
+    def _never(*a, **k):
+        raise AssertionError("Supabase was asked")
+
+    monkeypatch.setattr(deps, "create_client", _never)
+    assert asyncio.run(resolve_token("x" * 70_000, _settings())) is None
+
+
+def test_no_route_takes_a_negative_page_size_or_offset():
+    """`?limit=-1` reached Neo4j and PostgREST as a 500; every paging parameter is bounded."""
+    from api.main import create_app
+
+    loose, checked = [], 0
+    for route in create_app().routes:
+        for param in getattr(getattr(route, "dependant", None), "query_params", []):
+            if param.name in ("limit", "offset") and param.field_info.annotation in (int, int | None):
+                checked += 1
+                bounds = {type(m).__name__: m for m in param.field_info.metadata}
+                if "Ge" not in bounds:
+                    loose.append((route.path, param.name))
+    assert checked > 5 and not loose, loose
+
+
+def test_the_visitor_address_cannot_be_faked_on_lambda(monkeypatch):
+    """Measured on a live function URL: X-Forwarded-For arrives as the caller wrote it, the request
+    context does not. Behind Caddy it is the other way round."""
+    from api.middleware.ratelimit import client_ip
+
+    def ip(source, **headers):
+        context = json.dumps({"http": {"sourceIp": source}}) if source else ""
+        return client_ip(SimpleNamespace(client=None, headers={"x-forwarded-for": "9.9.9.9", "x-amzn-request-context": context, **headers}))
+
+    assert ip("203.0.113.9") == "9.9.9.9"  # behind Caddy, which replaces X-Forwarded-For
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "kairos-api")
+    assert ip("203.0.113.9") == "203.0.113.9"
+    assert ip("2001:db8:1:2::1") == ip("2001:db8:1:2:ffff::9") != ip("2001:db8:1:3::1")  # one visitor holds a /64
+    assert {ip(None), ip("junk")} == {"unknown"}  # counted together, never unlimited

@@ -2,11 +2,11 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { getMe, login } from "@/lib/auth";
-import { getToken, safeNext } from "@/lib/api";
+import { getToken, leaveTo, safeNext } from "@/lib/api";
 
 import { Icon } from "@/components/icon";
 import { Button, ButtonLink } from "@/components/ui";
@@ -28,7 +28,6 @@ export default function LoginPage() {
 }
 
 function LoginForm() {
-  const router = useRouter();
   const params = useSearchParams();
   // Where to go back to after signing in, and whether the last session simply ran out.
   const next = safeNext(params.get("next"));
@@ -58,10 +57,11 @@ function LoginForm() {
     try {
       await login(em, pw);
       const user = await getMe();
-      // replace, not push: Back after signing in must not return to the sign-in form.
+      // A full load that replaces this entry: Back must not return to the sign-in form, nor to pages
+      // still in memory from whoever used this tab before.
       // Back to the page the user was on; the shell still sends a role to its own home if that
       // page is not one it may open.
-      router.replace(next ?? (user ? roleHome(user.role) : "/overview"));
+      leaveTo(next ?? (user ? roleHome(user.role) : "/overview"));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed.");
       setBusy(null);

@@ -118,14 +118,14 @@ For the full design, including the 13-layer breakdown, knowledge-graph mechanics
 | Layer | Technology |
 |---|---|
 | **Backend** | FastAPI (Python 3.12), Temporal (durable workflows), Celery (task queues), Go (Gin) OT connectors |
-| **Datastores** | Neo4j Aura (graph, cloud), Qdrant Cloud (vector), Elasticsearch (exact), Redis (streams/cache), Supabase (Postgres · Auth · Storage · Vault) |
+| **Datastores** | Neo4j Aura (graph, cloud), Qdrant Cloud (vector), Elasticsearch (exact), Redis Cloud (streams/cache), Supabase (Postgres · Auth · Storage · Vault) |
 | **AI models** | NVIDIA NIM (LLM · NER · OCR), Groq Whisper (STT), Jina (embeddings). Cloud-only, no local weights. Synthesis runs on Nemotron 3 through a provider cascade (`services/model_providers.py`): Nebius Token Factory serving Super 120B (live since 25 Oct), then NVIDIA NIM serving Ultra 550B, then the fallbacks OpenRouter (Llama 3.1 70B), Gemini and Ollama. A tier with no key is skipped |
 | **Frontend** | Next.js 16, React 19, Tailwind CSS v4, TypeScript (strict) |
-| **Platform** | Docker Compose, OPA (authz), Supabase Vault (secrets), OpenTelemetry → Grafana Cloud (traces + metrics) |
+| **Platform** | Docker Compose, AWS (EC2, moving the API to [Lambda](./docs/DEPLOY.md#18-aws-lambda)), Vercel, OPA (authz), Supabase Vault (secrets), OpenTelemetry → Grafana Cloud (traces + metrics) |
 
 ## Quick Start
 
-The entire stack runs inside Docker — no local Python, Node, or Go required.
+Everything runs in Docker: no local Python, Node or Go.
 
 **Prerequisites:** Docker Desktop · Make
 
@@ -133,27 +133,24 @@ The entire stack runs inside Docker — no local Python, Node, or Go required.
 # 1. Clone and configure
 git clone https://github.com/kr7shnasomani/kairos.git
 cd kairos
-cp .env.example .env          # add cloud keys (Token Factory, NIM, Groq, Supabase) when ready
+cp .env.example .env          # add your Supabase, Neo4j, Qdrant, NVIDIA NIM and Jina keys (Groq for voice notes)
 
 # 2. Boot the full platform
 make dev
 
-# 3. Initialize datastores and seed reference data (first run, or after `make nuke`)
+# 3. Prepare your stores (writes to the ones named in .env)
 make init-all
-make seed                     # regulatory framework + demo users
+make seed                     # regulations and user accounts
 
-# 4. Load the golden demo dataset (optional but recommended)
-make load-dataset             # ingest the sample corpus through the real pipeline
-# make load-dataset ARGS=--fast   # structured backbone + events only (fast)
+# 4. Load the sample documents (ARGS=--fast: records and events only)
+make load-dataset
 ```
 
 Then open the frontend at **[http://localhost:3000](http://localhost:3000)**.
 
-To reset to a clean, deterministic state at any time: `make nuke && make dev && make init-all && make seed && make load-dataset`.
+Before a push, run `make check`: it lints and runs every test that needs no stack. Ports, local stores and every other command are in [`docs/INFRA.md`](./docs/INFRA.md).
 
-> Supabase, Neo4j, Qdrant, and Grafana are **cloud** services (credentials in `.env`). The local Neo4j/Qdrant containers only run with `docker compose --profile local-stores up` (`:7474` / `:6333`). Secrets use Supabase Vault.
-
-**Demo users** (seeded by `make seed`, sign in at `/login`):
+**User accounts** (made by `make seed`, sign in at `/login`):
 
 | Email | Role | Sees |
 |---|---|---|
@@ -162,14 +159,12 @@ To reset to a clean, deterministic state at any time: `make nuke && make dev && 
 | `reliability@kairos.local` | reliability | staff workspace **+ the one-way quarantine gate** — the only non-admin role that may promote unverified knowledge |
 | `compliance@kairos.local` | compliance | read-only: compliance cockpit + audit trail |
 | `field_worker@kairos.local` | field_worker | mobile-first field app (hamburger navigation) |
+| `demo@kairos.local` | demo | the one-click demo: reads everything, changes only the showcase plant |
 
 Passwords are not in the repository. Set one per role in your gitignored `.env`
 (names in `.env.example`) before `make seed`, which refuses to run without them:
 `KAIROS_SEED_PASSWORD_ADMIN`, `KAIROS_SEED_PASSWORD_ENGINEER`, `KAIROS_SEED_PASSWORD_FIELD_WORKER`,
-`KAIROS_SEED_PASSWORD_RELIABILITY`, `KAIROS_SEED_PASSWORD_COMPLIANCE`. The personas are worth walking separately —
-role-based governance is the point of the product, and it only *shows* when you log in as someone
-who cannot do everything: an engineer resolves conflicts but is **refused** quarantine promotion,
-while reliability is allowed.
+`KAIROS_SEED_PASSWORD_RELIABILITY`, `KAIROS_SEED_PASSWORD_COMPLIANCE`, `KAIROS_SEED_PASSWORD_DEMO`.
 
 ## Supply-Chain Security
 
@@ -189,6 +184,7 @@ or the server.
 | Vulnerability gates | `deps-audit.yml` (pip-audit, npm audit, govulncheck), `dependency-review.yml` on pull requests, Dependabot | A known high or critical advisory fails CI or blocks the pull request. |
 | Update cooldown | `.github/dependabot.yml` `cooldown` | Dependabot proposes a version 7 days after release (14 for a major in pip, npm and Go). Security updates skip it. |
 | Pinned base images | `FROM image:tag@sha256:...` in every Dockerfile | A re-pushed tag cannot change what we build on. Dependabot moves the digest. |
+| Pinned service images | `docker-compose.yml` (Caddy, Redis, Postgres) | The server runs the image that was reviewed. Dependabot proposes the next one. |
 | Pinned CI actions | `.github/workflows/*.yml` | Actions are pinned to commit SHAs, checkout does not keep the GitHub token, and every workflow defaults to a read-only token. |
 | Image attestations | `docker-publish.yml`, `release.yml` | Published images carry SLSA provenance and an SBOM. `docker-publish.yml` also signs them with cosign. |
 
@@ -217,7 +213,7 @@ these hold:
 2. It is the smallest bump that contains the fix, from the package's own registry entry.
 3. The override applies to that one command and that one package:
    `npm install <name>@<version> --min-release-age=0`. Never change `.npmrc` for it.
-4. The commit message and `docs/status.md` name the advisory ID.
+4. The commit message names the advisory ID.
 
 Dependabot security updates skip the cooldown on their own, so they need no exception. To report a
 vulnerability in Kairos itself, see [`SECURITY.md`](SECURITY.md).
@@ -231,17 +227,17 @@ kairos/
 ├── backend/            # Python platform (FastAPI API, Temporal workflows, Celery + Go OT workers)
 │   └── scripts/        # In-container Python: init · seed · backfill · verification (`python scripts/X.py`)
 ├── frontend/           # Next.js point-of-action web app (field mobile + desktop)
-├── benchmark/          # Retrieval/answer-quality harness + deterministic grader (results in RESULTS.md)
+├── benchmark/          # Retrieval/answer-quality harness + grader (results in RESULTS.md)
 ├── dataset/            # Golden demo + benchmark corpus (docs · events · telemetry)
 ├── db/                 # Neo4j Cypher schema · consolidated Supabase schema · pending migrations · maintenance SQL
-├── docs/               # Product & technical documentation (this folder)
+├── docs/               # Documentation
 ├── fixtures/           # Backend mock-by-design data (P&ID topology fallback, test audio)
-├── infra/              # Caddy (HTTPS) · OPA policies · Temporal config · Grafana Cloud
-├── tests/              # Integration test suite (self-cleaning)
-├── tools/              # Host-side dev tooling: authz-policy check · diagram + screenshot renderers
+├── infra/              # Caddy (HTTPS) · AWS Lambda · OPA policies · Temporal config · Grafana Cloud
+├── tests/              # Backend tests (`make test-unit`; see docs/TESTS.md)
+├── tools/              # Host-side dev tooling: authz-policy check · deploy scripts · diagram + screenshot renderers
 ├── docker-compose.yml  # Full local infrastructure
 ├── Makefile            # Project lifecycle commands
-├── CLAUDE.md           # Contributor & AI-agent guardrails, conventions, pitfalls
+├── CLAUDE.md           # Rules for contributors and AI agents
 └── README.md
 ```
 

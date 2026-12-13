@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kairos — soak test (backlog #4).
+Kairos soak test.
 
 WHAT THIS IS FOR, AND WHY IT IS NOT THE LOAD TEST
   `run_load_test.py` sweeps *concurrency* — 1→50 VU over a few minutes — and answers "how many

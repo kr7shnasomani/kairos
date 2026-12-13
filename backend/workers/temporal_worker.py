@@ -18,6 +18,7 @@ from workflows.document_pipeline import (
     index_vectors,
     link_to_graph,
     mark_complete,
+    mark_failed,
     run_ner,
     run_ocr,
     store_in_vault,
@@ -46,6 +47,7 @@ async def main():
             index_vectors,
             index_text,
             mark_complete,
+            mark_failed,
         ],
         workflow_runner=UnsandboxedWorkflowRunner(),
     )

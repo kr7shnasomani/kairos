@@ -43,6 +43,22 @@ async def health_check() -> HealthResponse:
     return HealthResponse(status="ok", version=settings.APP_VERSION, service="kairos-api")
 
 
+@router.post("/warm", summary="Scheduled wake-up call", include_in_schema=False)
+async def warm(neo4j: Neo4jDep) -> dict[str, str]:
+    """Keeps a Lambda copy and its Neo4j connection ready (docs/DEPLOY.md § AWS Lambda).
+
+    The answer waits for Neo4j, because Lambda freezes the copy as soon as it has replied. Public like
+    `/health/`, and one `RETURN 1` is all it does. A failure is logged, not raised: the next call
+    comes in a few minutes.
+    """
+    try:
+        await asyncio.wait_for(neo4j.verify_connectivity(), timeout=20)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("health.warm_failed", error=repr(exc))
+        return {"neo4j": "error"}
+    return {"neo4j": "ok"}
+
+
 @router.get("/detailed", summary="Detailed readiness probe")
 async def detailed_health_check(
     response: Response,
@@ -55,9 +71,8 @@ async def detailed_health_check(
     _user: CurrentUserDep,
 ) -> dict:
     """
-    Returns 200 when all downstream dependencies are reachable.
-    Pings Neo4j, Qdrant, ES, Redis, Temporal, Supabase and OPA. Supabase holds every governance and
-    event number on the overview, and OPA decides every request, so "healthy" without them was not.
+    Checks Neo4j, Qdrant, Elasticsearch, Redis, Temporal, Supabase and OPA. Answers 503 with the same
+    body when one of them fails.
 
     Any signed-in user: it makes five store round-trips per call, so it is not a public endpoint
     (`/health/` stays open as the cheap liveness probe). `/health` is outside the OPA map, so the
@@ -169,11 +184,11 @@ async def model_health_check(
     settings: SettingsDep,
     _user: dict = Depends(require_role("admin")),
 ) -> dict:
-    """Minimal liveness probe for a rate-limited model provider (any synthesis tier / Jina / Groq).
+    """Checks one AI provider with the smallest possible request. Each call spends that provider's quota, so
+    nothing calls this on a timer.
 
-    Admin-only and NOT polled by default — each call spends real provider quota. The System Health
-    page fires it at most once/minute per provider, and only when that provider's toggle is on.
-    Uses the smallest possible request (1 token / 1 embedding / a models list).
+    The System Health page fires it at most once a minute per provider, and only when that provider's
+    toggle is on.
     """
     provider = provider.lower()
     t0 = time.perf_counter()
@@ -234,13 +249,8 @@ async def ot_connector_registry(
     current_user: CurrentUserDep,
     settings: SettingsDep,
 ) -> dict:
-    """
-    Which historian connectors this deployment supports, and which are actually configured.
-
-    Layer 5's claim is that "new connector types are added without changing the core layer" — this
-    makes that inspectable rather than asserted. An unconfigured connector says so; it never
-    fabricates a reading and never fails silently, which is precisely what the deleted coverage
-    handler did (hardcoded sensor tags for every asset, labelled `source: "knowledge_graph"`).
+    """Which plant data systems Kairos can read here, and which are set up. One that is not set up says so; it
+    never makes up a reading.
     """
     import os
 

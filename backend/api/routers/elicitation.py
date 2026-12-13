@@ -14,7 +14,7 @@ from typing import Any
 
 import shortuuid
 import structlog
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, Form, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from temporalio.client import WorkflowFailureError
 from temporalio.common import WorkflowIDReusePolicy
@@ -25,14 +25,17 @@ from api.config import get_settings
 from api.dependencies import (
     CurrentUserDep,
     OffboardingSessionIdDep,
+    SettingsDep,
     SupabaseDep,
     TemporalDep,
     demo_answer_cap,
     demo_llm_budget,
     demo_upload_cap,
+    require_role,
     site_scope,
 )
 from api.services import tenant
+from api.services.uploads import ReceivedFileDep, upload_link
 
 log = structlog.get_logger(__name__)
 _AUDIO_TYPES = frozenset({"audio/wav", "audio/x-wav", "audio/wave", "audio/webm", "audio/ogg", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac"})
@@ -94,6 +97,8 @@ async def _prior_result(temporal, workflow_id: str) -> dict | None:
 router = APIRouter()
 
 _ELICITATION_QUEUE = "kairos-elicitation"
+# Three attempts of five minutes each, and their waits (`workflows/elicitation_workflow.py`).
+_INTERVIEW_STALE_AFTER = timedelta(minutes=20)
 
 # Staff who administer off-boarding programmes. Anyone else may see a programme only if they are
 # the person being offboarded (see `_require_staff_or_subject`).
@@ -137,13 +142,14 @@ def _require_staff_or_subject(session: dict, user: dict) -> None:
 
 
 class ElicitationTriggerRequest(BaseModel):
-    work_order_id: str
-    asset_id: str
-    failure_code: str
-    equipment_class: str
-    resolution_time_hours: float = 0.0
+    work_order_id: str = Field(..., min_length=1, max_length=128)
+    asset_id: str = Field(..., min_length=1, max_length=128)
+    failure_code: str = Field(..., min_length=1, max_length=128)
+    equipment_class: str = Field(..., max_length=128)
+    resolution_time_hours: float = Field(0.0, ge=0, le=100_000)
     novel_troubleshooting: bool = False
-    triggered_by: str = "system"
+    # Accepted for older clients and ignored: the interview records the authenticated caller.
+    triggered_by: str | None = Field(None, max_length=128)
 
 
 class ElicitationAnswer(BaseModel):
@@ -157,13 +163,13 @@ class ElicitationAnswer(BaseModel):
     as an alternative for callers that held the position instead.
     """
 
-    answer: str
-    question: str | None = None
-    question_index: int | None = None
+    answer: str = Field(..., max_length=4000)
+    question: str | None = Field(None, max_length=1000)
+    question_index: int | None = Field(None, ge=0)
 
 
 class ElicitationResponseRequest(BaseModel):
-    responses: list[ElicitationAnswer]
+    responses: list[ElicitationAnswer] = Field(..., min_length=1, max_length=50)
     # Accepted for older clients and ignored: the submitter is always the authenticated user.
     submitted_by: str | None = None
     # One id per interview, made by the client. A retry or an offline replay sends the same id, and
@@ -174,12 +180,30 @@ class ElicitationResponseRequest(BaseModel):
 @router.post("/trigger", dependencies=[Depends(demo_llm_budget)], summary="Trigger micro-interview if elicitation conditions are met")
 async def trigger_elicitation(
     payload: ElicitationTriggerRequest,
-    current_user: CurrentUserDep,
     supabase: SupabaseDep,
     temporal: TemporalDep,
+    current_user: dict = Depends(require_role("engineer", "reliability", "admin")),
 ) -> dict:
+    """Starts a short interview about a finished job, if the job was unusual: a rare failure, a repair slower
+    than nine in ten of its kind, or one the technician marked as new.
+    """
     reasons: list[str] = []
     tenant.guard_asset(current_user, payload.asset_id)
+    await tenant.guard_work_order(supabase, current_user, payload.work_order_id)
+    # A new session becomes the work order's latest, so it would replace an interview still waiting
+    # for its answers (the technician's questions changed under them).
+    open_session = await asyncio.to_thread(
+        lambda: supabase.table("elicitation_sessions").select("session_id, status, created_at")
+        .eq("work_order_id", payload.work_order_id).neq("status", "completed").execute()
+    )
+    # Still `pending` long after its workflow's last attempt means that run died: start it again.
+    if any(
+        s.get("status") != "pending"
+        or not s.get("created_at")
+        or datetime.now(UTC) - datetime.fromisoformat(s["created_at"].replace("Z", "+00:00")) < _INTERVIEW_STALE_AFTER
+        for s in open_session.data or []
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This work order already has an open interview.")
 
     # (a) Rare failure code — count occurrences in operational_events for this equipment class
     events_result = await asyncio.to_thread(
@@ -229,7 +253,7 @@ async def trigger_elicitation(
             "work_order_id": payload.work_order_id,
             "asset_id": payload.asset_id,
             "failure_code": payload.failure_code,
-            "triggered_by": payload.triggered_by,
+            "triggered_by": current_user.get("user_id", "unknown"),
         },
         id=workflow_id,
         task_queue=_ELICITATION_QUEUE,
@@ -248,6 +272,7 @@ async def get_questions(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
+    """The questions for a job. `status` is `pending` while they are still being written."""
     session = await _session(supabase, current_user, work_order_id)
     return {
         "session_id": session["session_id"],
@@ -267,12 +292,17 @@ async def submit_responses(
     supabase: SupabaseDep,
     temporal: TemporalDep,
 ) -> dict:
+    """Sends the answers to review. `submission_id` makes a retry safe: the same one is stored once."""
     # Answers belong to an interview: with no session there is no question to answer, and the row
     # would be filed with no asset, which reads as the real plant.
     session = await _session(supabase, current_user, work_order_id)
     asset_id = session.get("asset_id") or ""
     tenant.guard_asset(current_user, asset_id)
     questions = session.get("questions") or []
+    if session.get("status") == "pending" or not questions:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The interview questions are not ready yet.")
+    if any(r.question_index is not None and r.question_index >= len(questions) for r in payload.responses):
+        raise HTTPException(status_code=422, detail=f"question_index must be below {len(questions)}.")
 
     workflow_id = f"elicitation-store-{work_order_id}-{payload.submission_id or shortuuid.uuid()[:6]}"
     if payload.submission_id and (prior := await _prior_result(temporal, workflow_id)) is not None:
@@ -289,6 +319,7 @@ async def submit_responses(
                 "responses": [r.model_dump(exclude_none=True) for r in payload.responses],
                 "submitted_by": current_user.get("user_id", "unknown"),
                 "questions": questions,
+                "session_id": session["session_id"],
             },
             id=workflow_id,
             id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
@@ -297,6 +328,8 @@ async def submit_responses(
     except WorkflowAlreadyStartedError:
         # The same submission is already running (a retry raced the first request): share its result.
         result = await temporal.get_workflow_handle(workflow_id).result()
+    if result.get("status") == "already_answered":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This interview has already been answered.")
 
     log.info("elicitation.responses_submitted",
              work_order_id=work_order_id,
@@ -317,12 +350,18 @@ async def get_voice_target(
 
 async def _voice_asset(supabase, user: dict, work_order_id: str) -> str:
     """The asset a work-order id or tag resolves to on a site the caller can see, else 404."""
-    asset_id = await tenant.work_order_asset(supabase, work_order_id)
+    asset_id = await tenant.work_order_asset(supabase, work_order_id, user)
     missing = f"No work order or asset '{work_order_id}'."
     if not asset_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=missing)
     await _guard_site(supabase, user, asset_id, missing)
     return asset_id
+
+
+@router.post("/upload-link", dependencies=[Depends(demo_upload_cap)], summary="One-time link to send a big voice note straight to storage")
+async def voice_upload_link(current_user: CurrentUserDep, supabase: SupabaseDep, settings: SettingsDep) -> dict:
+    """PUT the audio to `url`, then call `/elicitation/{work_order_id}/voice` with `upload_id` in place of `file`."""
+    return await upload_link(current_user, supabase, settings)
 
 
 @router.post(
@@ -332,11 +371,14 @@ async def _voice_asset(supabase, user: dict, work_order_id: str) -> str:
 )
 async def ingest_voice_note(
     work_order_id: str,
-    file: UploadFile,
+    file: ReceivedFileDep,
     submitted_by: str | None = Form(None),  # ignored: the submitter is the authenticated user
     current_user: CurrentUserDep = None,
     supabase: SupabaseDep = None,
 ) -> dict:
+    """Stores a voice note, turns it into text in the background and sends the text to review. The work order or
+    tag must be one Kairos knows.
+    """
     settings = get_settings()
     submitted_by = current_user.get("user_id", "unknown")
     content_type = _audio_type(file.content_type)
@@ -403,6 +445,7 @@ async def ingest_voice_note(
     from workers.voice_transcription import transcribe_voice_note
     task = transcribe_voice_note.delay(
         work_order_id=work_order_id,
+        asset_id=asset_id,
         storage_path=storage_path,
         sha256=sha256,
         submitted_by=submitted_by,
@@ -429,8 +472,8 @@ async def ingest_voice_note(
 # =============================================================================
 
 class OffboardingCreateRequest(BaseModel):
-    personnel_id: str
-    personnel_email: str
+    personnel_id: str = Field(..., min_length=1, max_length=128)
+    personnel_email: str = Field(..., min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
     retirement_date: date
     session_interval_days: int = Field(12, ge=1, le=90)
 
@@ -484,12 +527,10 @@ async def _guard_session(supabase, session_id: str, user: dict) -> None:
 @router.post("/offboarding", summary="Start off-boarding interview programme", status_code=status.HTTP_201_CREATED)
 async def create_offboarding_programme(
     payload: OffboardingCreateRequest,
-    current_user: CurrentUserDep,
     supabase: SupabaseDep,
+    current_user: dict = Depends(require_role("engineer", "admin")),
 ) -> dict:
-    # Role gate
-    if not tenant.has_role(current_user, "engineer", "admin"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="engineer or admin role required")
+    """Plans a series of interviews for someone who is leaving, about the equipment they worked on most."""
     tenant.guard_person(current_user, payload.personnel_id)
 
     # Identify top equipment classes from this person's WO history
@@ -552,30 +593,34 @@ async def create_offboarding_programme(
     )
     session_id = session_row.data[0]["id"]
 
-    # Create session items and schedule Celery tasks
-    items_created = []
-    for i, family in enumerate(equipment_families):
-        scheduled_for = schedule[i]
-        # Session 1 fires in 10s for demo/test; rest use proper eta
-        if i == 0:
-            scheduled_for = now_utc + timedelta(seconds=10)
-
-        item_row = await asyncio.to_thread(
-            lambda sf=scheduled_for, fam=family, idx=i: supabase.table("offboarding_session_items").insert({
-                "session_id": session_id,
-                "session_number": idx + 1,
-                "equipment_family": fam,
-                "scheduled_for": sf.isoformat(),
-                "status": "pending",
-                "questions": [],
-            }).execute()
+    # Session 1 fires in 10s; the rest on their schedule.
+    schedule[0] = now_utc + timedelta(seconds=10)
+    # One insert for every item, so a failure part-way leaves no programme with some of its sessions.
+    try:
+        item_rows = await asyncio.to_thread(
+            lambda: supabase.table("offboarding_session_items").insert([
+                {"session_id": session_id, "session_number": i + 1, "equipment_family": family,
+                 "scheduled_for": schedule[i].isoformat(), "status": "pending", "questions": []}
+                for i, family in enumerate(equipment_families)
+            ]).execute()
         )
-        item_id = item_row.data[0]["id"]
+    except Exception:
+        await asyncio.to_thread(
+            lambda: supabase.table("offboarding_sessions").update({"status": "cancelled"}).eq("id", session_id).execute()
+        )
+        raise
 
-        from workers.offboarding import generate_offboarding_questions
-        generate_offboarding_questions.apply_async(args=[item_id], eta=scheduled_for)
+    from workers.offboarding import generate_offboarding_questions
 
-        items_created.append({"item_id": item_id, "session_number": i + 1, "equipment_family": family, "scheduled_for": scheduled_for.isoformat()})
+    items_created = []
+    for row in sorted(item_rows.data, key=lambda r: r["session_number"]):
+        when = schedule[row["session_number"] - 1]
+        # Only the first session is queued. The rest are days away and `generate_due_questions` starts
+        # them: Redis hands a message held for longer than an hour to a worker again, every hour.
+        if row["session_number"] == 1:
+            generate_offboarding_questions.apply_async(args=[row["id"]], eta=when)
+        items_created.append({"item_id": row["id"], "session_number": row["session_number"],
+                              "equipment_family": row["equipment_family"], "scheduled_for": when.isoformat()})
 
     await asyncio.to_thread(
         lambda: supabase.table("audit_log").insert({
@@ -596,6 +641,7 @@ async def list_offboarding_programmes(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
+    """Interview programmes. Staff see all of them; anyone else sees only their own."""
     result = await asyncio.to_thread(
         lambda: tenant.scope(
             supabase.table("offboarding_sessions")
@@ -634,6 +680,7 @@ async def get_offboarding_programme(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
+    """One programme and its sessions. Open to staff and to the person it is about."""
     # maybe_single(), not single(): single() raises PGRST116 on zero rows, which made the
     # 404 below unreachable and turned every unknown session into a 500.
     session_result = await asyncio.to_thread(
@@ -659,6 +706,7 @@ async def get_offboarding_questions(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
+    """The questions of every session in a programme."""
     await _guard_session(supabase, session_id, current_user)
     items_result = await asyncio.to_thread(
         lambda: supabase.table("offboarding_session_items")
@@ -687,6 +735,7 @@ async def submit_offboarding_responses(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
+    """Sends the answers of one session to review. Open to staff and to the person the programme is about."""
     # The submitter is the authenticated user; `payload.submitted_by` is accepted and ignored.
     submitter = current_user.get("user_id", "unknown")
     # Only staff or the person being offboarded may answer or complete a programme item.

@@ -2,6 +2,9 @@
 
 ---
 
+This is the design of Kairos and the reasons behind it. Most of it is built. Where the running system differs, a line starting **As built** says so, and
+[`status.md`](./status.md#design-against-code) has the full list. How the code is organised is in [BACKEND.md](./BACKEND.md) and [FRONTEND.md](./FRONTEND.md).
+
 ## 1. Solution Name and Core Innovation
 
 **Kairos** — the first industrial knowledge platform built around operational context awareness rather than query response: a system that continuously monitors the operational pulse of any asset-intensive facility, interprets it against a governed temporal knowledge graph, and delivers the right knowledge to the right person at the precise moment it is needed, without being asked.
@@ -88,9 +91,9 @@ The perception engine operates as a pipeline of specialized models, not a single
 
 **Text extraction:** Two-path approach. Native digital PDFs are parsed directly via PyMuPDF — fast, zero API cost, preserves text fidelity. Scanned documents and images go to NVIDIA NIM Nemotron-OCR-v2 via the NIM cloud API, which handles mixed-script and multilingual documents. This cloud-first design eliminates local model dependencies and heavy infrastructure while maintaining strong accuracy on the document types Kairos ingests.
 
-**Named entity recognition:** NVIDIA NIM `meta/llama-3.2-11b-vision-instruct` via structured JSON prompting as the primary path (was `mistralai/ministral-14b-instruct-2512` until NVIDIA deprecated it — that endpoint now hangs until timeout, which silently degrades extraction to the regex last resort, so the model was swapped 2026-07-25) — no local model, no package dependencies. Entity types extracted: ASSET_TAG, PROCESS_PARAMETER, FAILURE_MODE, REGULATION, ACTION_VERB, MATERIAL, PERSON, LOCATION, DATE, ORGANIZATION. Fallback: Ollama `llama3.1:8b` (local, for air-gapped or offline operation). Last resort: regex patterns for ASSET_TAG format matching. All three paths produce the same output schema. Model names are configured via `.env` (`NVIDIA_NIM_NER_MODEL`, `OLLAMA_NER_MODEL`) — no hardcoding in service code.
+**Named entity recognition:** NVIDIA NIM `meta/llama-3.2-11b-vision-instruct` via structured JSON prompting as the primary path — no local model, no package dependencies. Entity types extracted: ASSET_TAG, PROCESS_PARAMETER, FAILURE_MODE, REGULATION, ACTION_VERB, MATERIAL, PERSON, LOCATION, DATE, ORGANIZATION. Fallback: Ollama `llama3.1:8b` (local, for air-gapped or offline operation; skipped while `OLLAMA_BASE_URL` is empty, the default). Last resort: regex patterns for ASSET_TAG format matching. All three paths produce the same output schema. Model names are configured via `.env` (`NVIDIA_NIM_NER_MODEL`, `OLLAMA_NER_MODEL`) — no hardcoding in service code.
 
-Kairos surfaces low-confidence entity extractions inline in search results through the **Active Learning Annotation Interface**, allowing operators to confirm, correct, or delete proposed entities in one tap. Every correction is stored in `ner_annotations` and linked back to the relevant quarantine item, building a facility-specific labeled dataset over time without imposing a separate annotation task on staff.
+Low-confidence entities are meant to be confirmed or corrected where people meet them, through the **Active Learning Annotation Interface**. Every correction is stored in `ner_annotations`, building a facility-specific labeled dataset over time without a separate annotation project. **As built:** the API (`/annotations`) stores corrections and feeds the validation corpus and the circuit breaker; the website has no screen for it yet.
 
 **Engineering drawing topology:** Standard OCR applied to engineering drawings destroys the spatial relationships that are the actual information content of the drawing — *which* valve isolates *which* pump, *which* loop controls *which* line. The perception engine therefore uses **vision-understanding**, not text extraction, to reconstruct the physical topology (equipment nodes, flow connections, valve positions, instrumentation loops, isolation boundaries, line designations) as structured JSON. Two implementation paths deliver this same "vision, not OCR" principle:
 
@@ -101,7 +104,7 @@ The choice is an accuracy/effort trade-off, not a correctness one: both paths pr
 
 Mandatory requirement regardless of model accuracy: every engineering drawing topology extraction must undergo element-by-element engineer verification before the extracted topology enters the canonical graph. Even purpose-built commercial drawing parsers report 70-80% automation rates with the remainder requiring engineer sign-off. In Kairos, safety-critical topology — isolation boundaries, instrumentation loops, pressure containment circuits, electrical protection zones — cannot be considered canonical until a qualified engineer has confirmed the extraction element by element. The perception engine produces candidate topology; the governance workflow in Layer 7 gates canonical promotion. Automation accelerates the verification process by pre-populating the review interface with highlighted elements requiring confirmation; it does not replace the verification step.
 
-**Form and checklist parsing:** Layout-aware extraction that understands the structure of industrial forms — inspection checklists, work order fields, permit-to-work sections — and maps field contents to their semantic meaning rather than treating them as undifferentiated text blocks.
+**Form and checklist parsing:** Layout-aware extraction that understands the structure of industrial forms — inspection checklists, work order fields, permit-to-work sections — and maps field contents to their semantic meaning rather than treating them as undifferentiated text blocks. **As built:** it runs when a person asks for it on a document, because a model call for every upload is not worth its cost. The fields go to quarantine.
 
 **Handwriting recognition:** Handwritten content is prevalent in field inspection forms and shift logs, and it is handled by routing rather than by a dedicated model. Documents that reach extraction through the image path — the only path on which handwriting occurs, since a native digital PDF carries a text layer instead — are flagged `handwriting_suspect` in the extraction output, and that flag travels with the extraction into review. The OCR and vision models already read the image; a separate handwriting model would add a third specialist to maintain for a gain the confidence-routing gate largely absorbs, because low-confidence extractions go to human review regardless of what produced them. The flag is deliberately not a confidence penalty: downgrading every scanned form on suspicion would push clean typed scans into review queues alongside genuine handwriting. Adopt a dedicated model when measured extraction quality on handwritten field forms is the binding constraint on a deployment — it is a swap behind the same output schema, like the NER paths.
 
@@ -133,9 +136,9 @@ This is the cognitive core of Kairos. Every piece of knowledge stored in the gra
 
 - **Confidence score:** The extraction model's confidence in this specific fact, informed by source document quality, extraction model performance on this document type, and any human corrections applied during review.
 
-- **Verification status:** Unverified (extracted but not reviewed), Verified (confirmed by human authority), Disputed (flagged as potentially incorrect), Superseded (valid_to window closed), Quarantined (from unverified field input, searchable but not canonical).
+- **Verification status:** Unverified (extracted but not reviewed), Verified (confirmed by human authority), Disputed (flagged as potentially incorrect), Superseded (valid_to window closed). Quarantined knowledge is not an edge at all: it waits in its own table until a person promotes it (Layer 6).
 
-**Blast-radius analysis:** When a source document is superseded or a fact's verification status changes, Kairos automatically traverses all downstream facts, recommendations, and relationships that derive from the affected source, marks them for review, and generates a blast-radius report identifying everything potentially contaminated by the change. This prevents the silent propagation of outdated information through the knowledge base — one of the most dangerous failure modes of traditional document management.
+**Blast-radius analysis:** When a source document is superseded or a fact's verification status changes, Kairos traverses the downstream facts and documents that derive from the affected source and reports everything potentially contaminated by the change. This prevents the silent propagation of outdated information through the knowledge base — one of the most dangerous failure modes of traditional document management.
 
 ---
 
@@ -185,9 +188,9 @@ The fundamental mistake of single-track conflict handling is treating a formatti
 
 **Administrative conflict track:** Minor inconsistencies — varying date formats for the same event, different spellings of a location name, minor timestamp discrepancies between linked records, metadata mismatches — route to a lightweight internal data review queue. The assigned data steward resolves these without engineering sign-off. The resolution is logged. No MoC is triggered.
 
-**Structural engineering conflict track:** Conflicts involving safety-critical parameters — pressure limits, temperature thresholds, electrical ratings, inspection intervals, isolation procedures, material specifications — route to a formal Management of Change workflow. Kairos auto-drafts the Engineering Work Request with the conflict description, the conflicting sources with their authority levels, and the blast-radius impact. The draft enters the plant's existing MoC system via webhook. Kairos does not update the canonical graph for the affected fact until the MoC returns a digitally signed resolution webhook. Until then, every query touching that fact displays an explicit warning banner identifying the pending MoC by number.
+**Structural engineering conflict track:** Conflicts involving safety-critical parameters — pressure limits, temperature thresholds, electrical ratings, inspection intervals, isolation procedures, material specifications — route to a formal Management of Change workflow. Kairos auto-drafts the Engineering Work Request with the conflict description, the conflicting sources with their authority levels, and the blast-radius impact. The plant's MoC system answers through a signed webhook. **As built:** Kairos keeps the draft and does not send it out, because no plant system is connected; a person can approve it in Kairos instead. Kairos does not update the canonical graph for the affected fact until the MoC returns a digitally signed resolution webhook. Until then, every query touching that fact displays an explicit warning banner identifying the pending MoC by number.
 
-**Case management operating model:** Both tracks have owners, SLAs, escalation paths, and backlog monitoring. Administrative conflicts: 5-day SLA, automatic escalation to data governance lead at 7 days. Engineering conflicts: SLA based on criticality classification of the affected equipment (24 hours for safety-critical, 5 days for non-critical). Backlog volume is surfaced in the operations dashboard. The governance load is manageable because the dual-track classification prevents trivial issues from consuming engineering time.
+**Case management operating model:** Both tracks have owners, SLAs, escalation paths, and backlog monitoring. Administrative conflicts are due in 5 days and engineering conflicts in 24 hours. Once overdue, either is escalated to the reliability engineer. Backlog volume is surfaced in the operations dashboard. The governance load is manageable because the dual-track classification prevents trivial issues from consuming engineering time.
 
 **SPC-based adaptive circuit breaker:** Rather than a static threshold on human override rate, the circuit breaker uses Statistical Process Control charts with rolling Z-scores calculated per asset class. When override rates for a specific asset class drift outside the control limits derived from that class's own historical baseline, the circuit breaker halts automated extraction for that class and routes new inputs to human-only processing until the model is retrained and passes Layer 0 validation. The breaker also halts on a Layer 0 signal directly: an asset class the model gate has marked as regressed is blocked without waiting for override rates to move.
 
@@ -201,17 +204,17 @@ The per-class rolling baseline is the mechanism that makes this adaptive, and it
 
 This is the layer that does not exist in any prior solution and is the architectural expression of Kairos's fundamental insight.
 
-The event subscription layer maintains persistent connections to the operational systems that produce events signaling that work is about to happen or is happening. When an event arrives, Kairos determines whether it is a knowledge-relevant moment — a moment when a person is about to take an action that organizational knowledge should inform — and if so, assembles and delivers a contextual brief to the right person before they act.
+The event layer receives events from the operational systems: signals that work is about to happen or is happening. When an event arrives, Kairos determines whether it is a knowledge-relevant moment — a moment when a person is about to take an action that organizational knowledge should inform — and if so, assembles and delivers a contextual brief to the right person before they act.
 
 **Canonical Event Normalization**
 
-Before any operational event reaches the trigger governance subsystem, it passes through a canonical event normalization layer. Kairos subscribes to events from multiple source systems — SAP PM, the site CMMS, the DCS alarm management system, the PTW workflow, and manual data entry — each with different schemas, timestamps, event semantics, and propagation delays. Without normalization, the same real-world event (a work order being raised) can arrive as multiple events from multiple systems, producing duplicate briefs. A manually issued PTW may arrive seconds before or after the corresponding DCS event for the same isolation action. A CMMS work order may be created with a 15-minute delay relative to the SAP PM event it mirrors.
+Before any operational event reaches the trigger governance subsystem, it passes through a canonical event normalization layer. Kairos takes events from multiple source systems — SAP PM, the site CMMS, the DCS alarm management system, the PTW workflow, and manual data entry — each with different schemas, timestamps, event semantics, and propagation delays. Without normalization, the same real-world event (a work order being raised) can arrive as multiple events from multiple systems, producing duplicate briefs. A manually issued PTW may arrive seconds before or after the corresponding DCS event for the same isolation action. A CMMS work order may be created with a 15-minute delay relative to the SAP PM event it mirrors.
 
-The normalization layer performs three operations before any event enters the priority queue. First, deduplication: events that share a canonical asset ID and event type within a configurable time window (default 10 minutes) are collapsed to a single authoritative event, with the event from the highest-authority source system taking precedence. Second, correlation: events from different source systems that refer to the same physical action (e.g., a PTW issuance and the associated DCS tag-out confirmation) are linked as a single compound event, enriching the brief content without generating separate deliveries. Third, delay compensation: events that arrive out of sequence due to system propagation delays are buffered and reordered before being committed to the trigger queue. The normalization layer maintains a configurable late-arrival window (default 5 minutes) during which out-of-order events are held before the trigger queue is committed.
+The normalization layer performs three operations before any event enters the priority queue. First, deduplication: the same work order, permit or alarm reported again within a configurable time window (default 10 minutes) is dropped. The key is the event's own number and site; an event without a number is matched on its asset and type. Second, correlation: events from different source systems that refer to the same physical action (e.g., a PTW issuance and the associated DCS tag-out confirmation) are linked as a single compound event, enriching the brief content. Third, delay compensation: a brief waits for a configurable late-arrival window (default 5 minutes), so that events delayed on their way still reach it. Permit briefs do not wait.
 
-**Subscribed event sources (via Redis Streams):**
+**Event sources:**
 
-> As built (2026-10-22): events arrive as HTTP `POST`s to the `/events/*` routes and are processed there. Each is also written to its Redis Stream as an append-only trace, but nothing consumes the streams yet (`DATABASE.md` §Event Streams).
+> **As built:** events arrive as HTTP `POST`s to the `/events/*` routes and are processed there. Each is also written to a Redis Stream as a trace, which nothing reads.
 
 - Work order creation (CMMS/EAM): a technician is about to be assigned to work on specific equipment
 - Permit-to-Work generation: isolation work, hot work, confined space entry, or high-pressure line work is about to begin
@@ -221,7 +224,7 @@ The normalization layer performs three operations before any event enters the pr
 - Inspection completion: a new inspection result has been recorded, potentially triggering graph updates
 - MoC completion: a change has been formally authorized, triggering canonical graph update and blast-radius notification
 - Recurring failure detection: a work order has been opened for equipment that has failed recently in a similar way
-- Recurring non-conformance detection: an inspection or quality record has been raised against a clause that has already been breached on comparable equipment
+- Recurring non-conformance detection (not built): an inspection or quality record has been raised against a clause that has already been breached on comparable equipment
 
 The last two are the same mechanism pointed at the two axes on which a plant degrades. Recurring *failure* detection is asset-scoped and reactive to breakdown; recurring *non-conformance* detection is clause-scoped and is what catches a quality problem while it is still an isolated finding. The escalation the industry cares about is not one deviation growing worse — it is the same deviation appearing on the third asset, at which point it is no longer a maintenance matter but a systemic one: a procedure that reads ambiguously, a spare from a bad batch, a calibration drifting across a fleet. A per-record view cannot see that; a clause-scoped graph traversal can, because the clause is already a node and the findings already link to it.
 
@@ -243,17 +246,17 @@ The proactive push architecture introduces the most thoroughly documented failur
 
 Kairos implements trigger governance as a named, first-class subsystem within Layer 8, not as an assumed property of good configuration. Its components:
 
-*Per-user push rate ceiling:* A hard limit targeting ≤6 push events per operator per hour in steady-state normal operation, consistent with EEMUA 191's benchmark. The governor maintains a rolling count per user identity and suppresses lower-priority pushes when the ceiling is approached, queuing them for delivery when the rate drops.
+*Per-user push rate ceiling:* A hard limit targeting ≤6 push events per operator per hour in steady-state normal operation, consistent with EEMUA 191's benchmark. The governor maintains a rolling count per user identity and holds further briefs back once the ceiling is reached, until the rate drops.
 
 *Priority queue with explicit suppression logic:* When multiple events fire simultaneously for the same user, the governor applies a defined priority order: PTW-triggered safety briefs are never suppressed; shift handover briefs are delivered once per handover regardless of other activity; work order briefs for safety-critical equipment take precedence over routine equipment; recurring failure detections take precedence over first-occurrence detections. Lower-priority briefs are held, not dropped — they are delivered when the user's push rate allows.
 
-*State-based suppression for known abnormal operating periods:* During turnarounds, planned shutdowns, and declared plant emergencies — conditions where operator cognitive load is highest and event rates are elevated — the push governor automatically raises the suppression threshold, delivering only the highest-priority briefs and holding all others. The operating state is fed from the plant's own DCS or EAM scheduling system.
+*State-based suppression for known abnormal operating periods:* During turnarounds, planned shutdowns, and declared plant emergencies — conditions where operator cognitive load is highest and event rates are elevated — the push governor automatically raises the suppression threshold, delivering only the highest-priority briefs and holding all others. **As built:** a person sets the operating state; a feed from the plant's own DCS or EAM is the intended source.
 
 *Notification state management:* A brief is not re-delivered if the same equipment generates a second triggering event within a configurable cool-down window (default: 4 hours). This prevents a single failing asset from generating a cascade of briefs.
 
-*Pilot monitoring gate:* Before Phase 3 (governed proactive mode) activates, the deployment must demonstrate that push volume in the pilot population has stayed within EEMUA 191 norms for 30 consecutive operating days. If pilot push volume consistently exceeds the ceiling, Phase 3 activation is deferred and the trigger configuration is revised. The push thesis is a hypothesis; this gate tests it against real operational data before it becomes the default operating mode.
+*Pilot monitoring gate:* Before Phase 3 (governed proactive mode) activates, the deployment must demonstrate that push volume in the pilot population has stayed within EEMUA 191 norms for 30 consecutive operating days. If pilot push volume consistently exceeds the ceiling, Phase 3 activation is deferred and the trigger configuration is revised. **As built:** the report exists and blocks nothing. The push thesis is a hypothesis; this gate tests it against real operational data before it becomes the default operating mode.
 
-**Human sign-off requirement:** For safety-critical briefs (PTW-triggered, high-criticality equipment), the brief interface requires explicit digital acknowledgment from the authorized human before it is logged as delivered. The acknowledgment is cryptographically signed with the user's identity and the complete evidence lineage displayed. This creates an audit trail of what knowledge was available, when it was delivered, to whom, and that they confirmed receipt. Legal accountability remains with the human authority. Kairos provides evidence and traceability, not autonomous authorization.
+**Human sign-off requirement:** For permit briefs, the brief interface requires a second signature from someone else. Every brief requires explicit digital acknowledgment. The acknowledgment is cryptographically signed with the user's identity and the complete evidence lineage displayed. This creates an audit trail of what knowledge was available, when it was delivered, to whom, and that they confirmed receipt. Legal accountability remains with the human authority. Kairos provides evidence and traceability, not autonomous authorization.
 
 ---
 
@@ -267,7 +270,7 @@ Kairos captures tacit knowledge through event-triggered, contextually targeted m
 
 **Near-miss capture is the same problem, and it is the one worth solving hardest.** Near-misses appear throughout this architecture as *content* — surfaced in PTW briefs for the work area, held in quarantine when a shift log mentions one informally, promoted cross-site as a pattern. What makes them difficult is capture, not use. A near-miss is the highest-value safety record a plant produces, because it carries the causal sequence of an incident without the consequence, and it is chronically the most under-reported: filing one is a form the reporter fills in on their own time, about something that did not happen, with a non-zero perception of blame attached.
 
-The elicitation engine addresses exactly that asymmetry, so near-miss capture is a trigger condition rather than a separate subsystem. Three signals warrant a prompt: a PTW closed with an isolation deviation from the planned boundary, an alarm acknowledged and cleared without a corresponding work order, and a shift handover whose free text a quarantine-bound extraction flags as describing an unplanned event. The prompt is the same two-minute, three-question form delivered at closeout, and it asks what happened rather than requiring the reporter to classify it — classification is the reviewer's job and demanding it up front is most of the reporting friction.
+The elicitation engine addresses exactly that asymmetry, so near-miss capture is a trigger condition rather than a separate subsystem. It is designed and not built: today's triggers are the three above. Three signals warrant a prompt: a PTW closed with an isolation deviation from the planned boundary, an alarm acknowledged and cleared without a corresponding work order, and a shift handover whose free text a quarantine-bound extraction flags as describing an unplanned event. The prompt is the same two-minute, three-question form delivered at closeout, and it asks what happened rather than requiring the reporter to classify it — classification is the reviewer's job and demanding it up front is most of the reporting friction.
 
 Responses enter quarantine like any other elicitation output, non-canonical until a safety authority reviews them. This matters more here than elsewhere: a near-miss that automatically became canonical fact would be a system inferring an incident that the organisation has not agreed occurred. The reviewer decides whether it is a near-miss, a hazard observation, or nothing — and only then does it become a leading indicator the graph can count.
 
@@ -275,7 +278,7 @@ Responses enter quarantine like any other elicitation output, non-canonical unti
 
 Responses enter the quarantine layer immediately, linked to the specific asset, failure code, and work order. The question context is preserved alongside the answer, so reviewers understand exactly what was being asked. Reliability engineers see quarantine items grouped by equipment class and failure mode, making domain-focused review efficient.
 
-The elicitation engine also supports structured off-boarding interviews for personnel approaching retirement: a scheduled series of 15-minute sessions over 4-6 weeks, each focused on a specific equipment family or failure mode that the system has identified as poorly covered in the knowledge base and heavily dependent on that individual's historical work orders.
+The elicitation engine also supports structured off-boarding interviews for personnel approaching retirement: a scheduled series of sessions (six, twelve days apart, by default), each focused on a specific equipment family or failure mode that the system has identified as poorly covered in the knowledge base and heavily dependent on that individual's historical work orders.
 
 ---
 
@@ -297,7 +300,7 @@ When the system's instrumentation coverage map (derived from the engineering dra
 
 **Execution verification:** Kairos cross-references the recommended action against what was actually documented as completed in the work order. If the recommendation was to replace the mechanical seal but the work order records only a repack (not a replacement), the failure is classified as execution deviation, not recommendation failure. The system flags the deviation for the reliability engineering team rather than penalizing the source knowledge.
 
-Only when all three checks confirm a genuine recommendation failure — telemetry didn't recover, same failure mode recurred, recommended action was executed correctly — does Kairos downgrade the authority ranking of the specific source document and flag it for engineering review. The adjustment is not permanent: engineering review can restore the authority level if they determine the specific case was anomalous.
+Only when all three checks confirm a genuine recommendation failure — telemetry didn't recover, same failure mode recurred, recommended action was executed correctly — does Kairos flag the case for engineering review. **As built:** the flag is all it does. Lowering the authority of the source document, so that engineering can restore it if the case was anomalous, is designed and not built.
 
 This attribution architecture ensures that the learning loop improves the system without corrupting it.
 
@@ -319,13 +322,13 @@ The synthesis layer never originates knowledge. It assembles, organizes, explain
 
 **Retrieval strategy:** Hybrid retrieval using four complementary methods. Exact match retrieval for tag numbers, part numbers, document IDs, and regulatory clause references — structured search where precision matters. Semantic retrieval using vector embeddings over extracted knowledge fragments for conceptual queries ("what causes bearing failure in high-temperature applications"). Graph traversal for relationship queries ("what procedures govern this equipment during this regulatory context") and time-travel queries ("what did we know about this failure mode three years ago"). Authority-ranked re-ranking that adjusts retrieval results by the authority level of their source, ensuring a regulatory requirement outranks a field observation in answer construction.
 
-**Output types:** Query answers (with mandatory source citations, confidence indicators, and explicit uncertainty flagging where evidence is incomplete), RCA packs (timeline of events, failure mode hypotheses ranked by evidence weight, supporting documents; since 2026-10-18 an agent plans up to four further lookups, such as older failure history, the same failure on sister equipment and pending changes, and then checks each hypothesis against the text it cites and drops the unsupported ones, `services/rca_agent.py`), compliance gap reports (regulatory requirement mapped against current procedure or equipment state, evidence of compliance or gap, suggested remediation), maintenance briefings (full equipment context assembled for a specific work order), proactive push briefs (assembled by Layer 8 triggers), and evidence packages (compiled for audit submission).
+**Output types:** Query answers (with mandatory source citations, confidence indicators, and explicit uncertainty flagging where evidence is incomplete), RCA packs (timeline of events, failure mode hypotheses ranked by evidence weight, supporting documents; an agent plans up to four further lookups, such as older failure history, the same failure on sister equipment and pending changes, and then checks each hypothesis against the text it cites and drops the unsupported ones, `services/rca_agent.py`), compliance gap reports (regulatory requirement mapped against current procedure or equipment state, evidence of compliance or gap, suggested remediation), maintenance briefings (full equipment context assembled for a specific work order), proactive push briefs (assembled by Layer 8 triggers), and evidence packages (compiled for audit submission).
 
-**The Copilot — conversational access to the same synthesis path.** Query answers are delivered through a multi-turn conversational surface, not a single-shot search box. Each turn carries its own as-of timestamp, so a conversation can move through time — asking what is true now, then what was true before a procedure was superseded, without restating the question. Every turn is an independent, fully governed synthesis call: the same retrieval, the same authority ranking, the same mandatory citations, and the same safety-critical refusal gate apply per turn. Conversation history is context for interpreting the *question*, never a source for the *answer* — a fact stated in an earlier turn does not become citable evidence in a later one, because that would let the model launder its own output into provenance. A turn that retrieves nothing renders an error with retry, never a fabricated answer or a fallback to a previous turn's content. The surface is available on both the field and desktop interfaces described in Layer 12.
+**The Copilot — conversational access to the same synthesis path.** Query answers are delivered through a multi-turn conversational surface, not a single-shot search box. Each turn carries its own as-of timestamp, so a conversation can move through time — asking what is true now, then what was true before a procedure was superseded, without restating the question. Every turn is an independent, fully governed synthesis call that sees only its own question: the same retrieval, the same authority ranking, the same mandatory citations, and the same safety-critical refusal gate apply per turn. Earlier turns are never a source for the *answer* — a fact stated in an earlier turn does not become citable evidence in a later one, because that would let the model launder its own output into provenance. A turn that retrieves nothing renders an error with retry, never a fabricated answer or a fallback to a previous turn's content. The surface is available on both the field and desktop interfaces described in Layer 12.
 
-**Uncertainty handling:** When evidence is insufficient to answer with confidence, the system does not guess. It states what is known, what is not known, what would be needed to answer confidently, and where the person should escalate. Confidence below a configurable threshold for a specific query type triggers an explicit escalation recommendation rather than a low-confidence answer presented as reliable.
+**Uncertainty handling:** When evidence is insufficient to answer with confidence, the system does not guess. It states what is known, what is not known, what would be needed to answer confidently, and where the person should escalate. A low-confidence answer is shown as low confidence, never as reliable.
 
-For a defined category of safety-critical parameter queries — confirming a maximum allowable operating pressure, verifying an isolation interlock sequence, specifying a torque value for a critical fastener — the system applies a stricter posture than hedged uncertainty: explicit refusal to synthesize an answer when the evidence base does not meet the confidence threshold for that category. The system returns the source documents directly, identifies the specific gap, and directs the user to the appropriate human authority for confirmation. A hedged partial answer in a safety-critical context is more dangerous than no answer, because a technician under time pressure will treat ambiguity as confirmation. Explicit refusal removes that risk. The refusal behavior is configurable per query category and per equipment criticality class, and all refusals are logged for governance review.
+For a defined category of safety-critical parameter queries — confirming a maximum allowable operating pressure, verifying an isolation interlock sequence, specifying a torque value for a critical fastener — the system applies a stricter posture than hedged uncertainty: explicit refusal to synthesize an answer when the evidence base does not meet the confidence threshold for that category. The system returns the source documents directly, identifies the specific gap, and directs the user to the appropriate human authority for confirmation. A hedged partial answer in a safety-critical context is more dangerous than no answer, because a technician under time pressure will treat ambiguity as confirmation. Explicit refusal removes that risk. The categories are fixed in code (`SAFETY_CRITICAL_CATEGORIES`), and all refusals are logged.
 
 ---
 
@@ -349,17 +352,17 @@ The history of failed industrial knowledge platforms is substantially a history 
 
 Both are the same principle the quarantine layer and the synthesis refusal gate enforce elsewhere: the system states what it does not know rather than filling the gap. Applying it at the interface closes the last place where a governed backend could still be misrepresented on its way to a person.
 
-**Field interface — any device, any conditions:** Mobile application built for industrial field conditions. Single-handed operation. Legible in direct sunlight. Functions in offline mode with automatic sync when connectivity is restored. Voice input option for hands-free querying and elicitation responses. Brief format is designed for reading while standing: key finding in the first two lines, detail below for those who need it. No interface that requires navigating menus or formulating a search query to get the answer to an urgent operational question.
+**Field interface — any device, any conditions:** Mobile application built for industrial field conditions. Single-handed operation. Legible in direct sunlight. Pages already opened stay readable offline, and interview answers sync when connectivity is restored. Voice notes can be recorded; they need a connection to send. Brief format is designed for reading while standing: key finding in the first two lines, detail below for those who need it. No interface that requires navigating menus or formulating a search query to get the answer to an urgent operational question.
 
 **Engineer and reliability desktop workspace:** Full graph visualization, timeline view, document comparison, conflict resolution workflow, RCA assembly workspace, and audit trail viewer. This is where the depth of the knowledge graph is accessible in full for maintenance planners, reliability engineers, and process engineers.
 
-**Quality and compliance cockpit:** A dedicated interface for quality managers and regulatory compliance officers. Continuous compliance gap dashboard mapped to the facility's applicable regulatory framework, evidence package assembly for audits, non-conformance tracking linked to root cause history, and inspection record management. Addresses the PS requirement for Quality and Regulatory Compliance Intelligence directly.
+**Quality and compliance cockpit:** A dedicated interface for quality managers and regulatory compliance officers. Continuous compliance gap dashboard mapped to the facility's applicable regulatory framework, evidence package assembly for audits, non-conformance tracking linked to root cause history, and inspection record management. 
 
 **Project and procurement workspace:** Engineering document registry for project teams, drawing revision tracking, vendor document management, and equipment history accessible during procurement decisions. A procurement officer evaluating a replacement asset can see the complete failure and maintenance history of the asset class being replaced.
 
 **Management and cross-functional dashboard:** Executive-level KPI view covering knowledge coverage by asset class, unresolved knowledge conflicts, compliance posture, and cross-site pattern alerts. Designed for Plant Managers and Operations Directors who need situational awareness without operational detail.
 
-**Self-reporting surfaces:** Kairos exposes its own operational posture to the people relying on it — component health and store reachability, the current benchmark figures with the date they were measured, and the deployment's configuration including which model providers and connectors are actually live. A knowledge platform that asks operators to trust it in safety-critical conditions cannot be a black box about its own state: an operator who can see that the historian connector is unreachable reads a telemetry-free brief correctly, and one who cannot will read it as an absence of findings.
+**Self-reporting surfaces:** Kairos exposes its own operational posture to the people relying on it — component health and store reachability, and which model providers and connectors are actually live. A knowledge platform that asks operators to trust it in safety-critical conditions cannot be a black box about its own state: an operator who can see that the historian connector is unreachable reads a telemetry-free brief correctly, and one who cannot will read it as an absence of findings.
 
 **API and integration layer:** Headless API access for any function or system that needs to query the knowledge base programmatically — enabling Kairos knowledge to surface inside ERP screens, CMMS work orders, quality management systems, and third-party applications without requiring users to switch interfaces.
 
@@ -373,13 +376,15 @@ Two directions matter, and only one of them is Kairos writing anything. Inbound:
 
 ## 4. End-to-End Data Flows
 
+These are worked examples with made-up plants and figures. They show how the layers fit together, not a recording of the system.
+
 ### Flow A: Work Order Opens — Proactive Brief Delivery
 
 A work order is created in the facility's CMMS for Asset EQ-101 (a critical rotating asset in a manufacturing plant), assigned to a field technician, failure code: mechanical seal failure.
 
-The event subscription layer detects the work order creation event via Redis Streams within seconds. Layer 8 identifies this as a knowledge-relevant event for the assigned technician. The reasoning engine queries the temporal graph for EQ-101's complete history: 4 prior seal failures in 8 years, OEM recommendation for the current seal variant (last updated 18 months ago — note the update), two similar assets in the same production unit with a combined 3 additional seal failures, a quarantined field observation from 6 months ago noting unusual vibration before the last seal failure, a pending compliance item for seal replacement documentation in the next regulatory audit, and current telemetry from the historian showing thermal cycling that matches the pre-failure signature from the previous incident.
+The plant's system sends the work order to Kairos. Layer 8 identifies it as a knowledge-relevant event for the assigned technician and waits five minutes for related events. The brief engine then queries the temporal graph for EQ-101's complete history: 4 prior seal failures in 8 years, OEM recommendation for the current seal variant (last updated 18 months ago — note the update), two similar assets in the same production unit with a combined 3 additional seal failures, a quarantined field observation from 6 months ago noting unusual vibration before the last seal failure, a pending compliance item for seal replacement documentation in the next regulatory audit, and current telemetry from the historian showing thermal cycling that matches the pre-failure signature from the previous incident.
 
-Layer 11 synthesizes a brief: "EQ-101 has failed on mechanical seal 4 times. The previous failure (14 months ago) was preceded by the same thermal cycling pattern currently visible in telemetry. The OEM updated the seal specification 18 months ago — confirm you have the current seal variant (P/N [current] not the previous P/N [old]). A field technician noted unusual vibration before the last failure; this was not formally investigated. Consider checking bearing housing clearances during this repair. Audit requires seal replacement documentation before [date]." Three source documents are linked. One quarantined observation is flagged as unverified.
+The brief engine writes a brief from these records, without a language model: "EQ-101 has failed on mechanical seal 4 times. The previous failure (14 months ago) was preceded by the same thermal cycling pattern currently visible in telemetry. The OEM updated the seal specification 18 months ago — confirm you have the current seal variant (P/N [current] not the previous P/N [old]). A field technician noted unusual vibration before the last failure; this was not formally investigated. Consider checking bearing housing clearances during this repair. Audit requires seal replacement documentation before [date]." Three source documents are linked. One quarantined observation is flagged as unverified.
 
 The brief arrives on the technician's mobile before they leave the maintenance workshop. They know, before they touch the asset, what the organizational knowledge says about this specific failure on this specific equipment.
 
@@ -391,9 +396,9 @@ An engineer generates a Permit-to-Work for isolation work on Production Line 3, 
 
 Layer 8 detects PTW generation. The engineering drawing topology (Layer 3 outputs, resident in the graph) identifies the complete isolation boundary for this work: the primary isolation is XV-203, with a secondary bleed at XV-204 and a local gauge bypass at PG-18. The graph records that XV-203 was last inspected 14 months ago and is approaching its 18-month inspection interval. XV-204 is a newer device with no failure history. PG-18 is flagged in the quarantine layer — a field observation 3 weeks ago noted this bypass device may not be seating fully.
 
-Layer 11 generates a PTW brief: isolation sequence with exact device positions (from engineering drawing topology), inspection status of each isolation device, the quarantined deviation flag on PG-18 marked explicitly as unverified, the regulatory requirement for double-block-and-bleed isolation at this pressure rating, and a link to the last PTW executed on this line with outcome documentation.
+The brief engine writes a PTW brief at once: isolation sequence with exact device positions (from engineering drawing topology), inspection status of each isolation device, the quarantined deviation flag on PG-18 marked explicitly as unverified, the regulatory requirement for double-block-and-bleed isolation at this pressure rating, and a link to the last PTW executed on this line with outcome documentation.
 
-The brief is delivered to the issuing engineer. Before the PTW is formally issued, the interface requires: (a) the engineer's acknowledgment of the brief content, and (b) the Shift Lead's digital signature confirming the isolation strategy has been reviewed. Both acknowledgments are cryptographically logged with the complete evidence lineage. The engineer makes the call on PG-18 — they may send someone to physically verify the device state before proceeding. Kairos provided the knowledge. The human authority made the decision and retained the accountability.
+The brief is delivered to the issuing engineer. Before the PTW is formally issued, the interface requires: (a) the engineer's acknowledgment of the brief content, and (b) the digital signature of a second person, from reliability or an administrator, confirming the isolation strategy has been reviewed. Both acknowledgments are cryptographically logged with the complete evidence lineage. The engineer makes the call on PG-18 — they may send someone to physically verify the device state before proceeding. Kairos provided the knowledge. The human authority made the decision and retained the accountability.
 
 ---
 
@@ -405,11 +410,11 @@ The document enters the immutable vault unchanged (SHA-256 hashed, timestamped).
 
 The governance layer maps this against the temporal graph. It finds: an existing edge for this equipment class with a pressure limit of [old value] from a previous OEM bulletin (Level 3 authority). The new bulletin is also Level 3 authority, but more recent. Conflict detected: this is a parameter change — structural engineering conflict track.
 
-Blast-radius analysis: which other graph elements reference this pressure limit? The system finds: 4 site operating procedures that specify operating ranges up to the old limit, 2 inspection records that reference the old specification, and 1 maintenance procedure that includes a hydrotest at 110% of operating pressure. All 6 are flagged for review. MoC auto-draft is generated identifying the conflict, both sources, and the blast-radius list. The draft enters the plant's SAP MoC workflow.
+Blast-radius analysis: which other graph elements reference this pressure limit? The system finds: 4 site operating procedures that specify operating ranges up to the old limit, 2 inspection records that reference the old specification, and 1 maintenance procedure that includes a hydrotest at 110% of operating pressure. All 6 are flagged for review. MoC auto-draft is generated identifying the conflict, both sources, and the blast-radius list. The draft waits for approval.
 
 Until the MoC is signed: every query touching the affected equipment's pressure limit displays a warning banner identifying the pending MoC. Both values are shown, authority levels and dates are explicit, and the resolution status is live-linked. Operations continue safely under caution.
 
-When the Chief Engineer signs the MoC, a webhook fires to Kairos. The temporal graph closes the validity window on the old pressure limit edge and promotes the new one to verified canonical status. The warning banners across all 6 affected elements are cleared. The blast-radius review items are marked resolved. The audit trail captures the complete chain from document arrival to canonical update, including who made every decision and when.
+When the Chief Engineer signs the MoC, Kairos is told by webhook, or the approval is given in Kairos itself. The temporal graph closes the validity window on the old pressure limit edge and promotes the new one to verified canonical status. The warning banners across all 6 affected elements are cleared. The blast-radius review items are marked resolved. The audit trail captures the complete chain from document arrival to canonical update, including who made every decision and when.
 
 ---
 
@@ -456,7 +461,7 @@ Historian data is time-series data operating at fundamentally different scales a
 The core feature. Without this, Kairos is a sophisticated retrieval system. With this, it is an operational intelligence platform. The distinction is not incremental — it is categorical.
 
 **PTW-specific safety briefs with mandatory sign-off**
-Permit-to-Work is the highest-leverage safety moment in industrial field operations. Every PTW represents a decision that, if made with incomplete information, has the potential for a serious safety incident. Delivering a knowledge-backed brief at the moment of PTW issuance, with mandatory acknowledgment from both the issuing engineer and the Shift Lead, maximizes the probability that the most relevant organizational knowledge is considered before work begins.
+Permit-to-Work is the highest-leverage safety moment in industrial field operations. Every PTW represents a decision that, if made with incomplete information, has the potential for a serious safety incident. Delivering a knowledge-backed brief at the moment of PTW issuance, with a mandatory acknowledgment and a second person's signature, maximizes the probability that the most relevant organizational knowledge is considered before work begins.
 
 **Shift handover knowledge delivery**
 Shift handovers are the moment when operational awareness transfers between crews. The outgoing shift knows what happened during their watch. The incoming shift needs to inherit that awareness plus the knowledge context for what they're about to face. Kairos delivers this as a structured briefing rather than depending on informal verbal communication.
@@ -493,10 +498,10 @@ The specific design risk in AI compliance intelligence is the false negative: a 
 The proactive push architecture is only valuable if it does not contribute to the very problem it is solving. Notification overload — alarm fatigue — is the most thoroughly documented failure mode in process industry safety operations. Kairos's trigger governance subsystem enforces the EEMUA 191 benchmark of ≤6 push events per operator per hour in normal operation, with a priority queue, state-based suppression during abnormal operating periods, cool-down windows per asset, and a pilot monitoring gate that must be satisfied before Phase 3 activates. This makes proactive delivery safe rather than just possible.
 
 **Active Learning Annotation Interface**
-Kairos converts normal Phase 1 search usage into annotation activity: low-confidence entity extractions surface inline in search results with one-tap correction for operators. Every correction is stored in `ner_annotations` and linked to the relevant quarantine item, accumulating a facility-specific labeled dataset as a byproduct of normal search usage — no separate annotation project required. By the time synthesis activates in Phase 2, the annotation corpus reflects the facility's own document vocabulary and entity patterns.
+Corrections made while people use the system become a facility-specific labeled dataset, with no separate annotation project. By the time synthesis activates in Phase 2, the corpus reflects the facility's own document vocabulary and entity patterns. The state of the build is under Layer 3.
 
 **PII redaction pipeline for cross-site knowledge promotion**
-Cross-site pattern detection requires knowledge to flow from local data planes to the central control plane. Shift handovers, incident reports, and elicitation responses contain personnel data that labor agreements and India's Digital Personal Data Protection Act 2023 prohibit from crossing facility boundaries without anonymization. The PII redaction pipeline strips names, shift identifiers, and personal attributes before any knowledge edge is promoted cross-site, ensuring that only the sanitized technical pattern reaches sister facilities.
+Cross-site pattern detection requires knowledge to flow from local data planes to the central control plane. Shift handovers, incident reports, and elicitation responses contain personnel data that labor agreements and India's Digital Personal Data Protection Act 2023 prohibit from crossing facility boundaries without anonymization. The PII redaction pipeline strips names, shift identifiers, and personal attributes. **As built:** it runs when a document is exported. Text is not promoted between sites; cross-site patterns carry only counts and codes.
 
 ---
 
@@ -508,7 +513,7 @@ Cross-site pattern detection requires knowledge to flow from local data planes t
 |-------|------|-------|
 | Document vault | **Supabase Storage** | S3-compatible, free tier, stores all original files immutably |
 | Relational DB | **Supabase PostgreSQL** | Auth, workflows, review queues, audit logs — all in one |
-| Knowledge graph | **Neo4j 5.20** | Cloud (Neo4j Aura); property graph with Cypher. Local `kairos-neo4j` profile-gated for dev/test |
+| Knowledge graph | **Neo4j** | Cloud (Neo4j Aura); property graph with Cypher. Local `kairos-neo4j` profile-gated for dev/test |
 | Vector search | **Qdrant** | Cloud (Qdrant Cloud); payload filtering handles keyword needs alongside semantic search. Local `kairos-qdrant` profile-gated |
 | Exact search | **Elasticsearch** (Docker) | Tag numbers, clause references, document ID lookup |
 | Cache | **Redis** (Docker) | Hot asset views, brief delivery, event streaming via Redis Streams |
@@ -519,8 +524,8 @@ Cross-site pattern detection requires knowledge to flow from local data planes t
 
 | What | Tool | Notes |
 |------|------|-------|
-| Cloud LLM synthesis | **NVIDIA NIM** | Nemotron 3 Ultra 550B (`nvidia/nemotron-3-ultra-550b-a55b`, since 2026-10-25: Super 120B, used 2026-10-17 to 2026-10-24, answers 404 for this key). Nebius Token Factory is tier 1 since 2026-10-25, serving Nemotron 3 Super 120B, OpenAI-compatible API. Cascade: **Nebius Token Factory → NIM → OpenRouter → Gemini → Ollama**, built by `services/model_providers.py`; a tier with no API key is left out, and Token Factory is unkeyed by default, so the working cascade starts at NIM. The tiers are redundancy across different failure modes (NIM: free, largest token budget; OpenRouter: `llama-3.1-70b`, a different model since NVIDIA retired it as tier 1 in 2026-09; Gemini: fast, different model family). Any fallthrough is a different model, so the benchmark verdict flags it |
-| Local LLM fallback | **Ollama** | Qwen2.5 14B — edge/offline synthesis fallback |
+| Answers | **NVIDIA Nemotron 3** | Nebius Token Factory serves Super 120B (paid, only when its key is set), NVIDIA NIM serves Ultra 550B for free. After those come OpenRouter, Gemini and Ollama. The order is in `services/model_providers.py`, and one without a key is skipped. An answer from outside the Nemotron 3 family marks a benchmark run as suspect |
+| Local LLM fallback | **Ollama** | Qwen2.5 14B, for sites with no connection. Off unless `OLLAMA_BASE_URL` is set |
 | OCR | **NVIDIA NIM Nemotron-OCR-v2** | Cloud API; PyMuPDF fast path for native digital PDFs |
 | Named entity recognition | **NVIDIA NIM llama-3.2-11b-vision** | JSON-prompted NER; Ollama llama3.1:8b local fallback; regex last resort |
 | Embeddings | **Jina AI** (`jina-embeddings-v3`) | Cloud API, 1024-dim; Ollama nomic-embed-text fallback |
@@ -535,10 +540,10 @@ Cross-site pattern detection requires knowledge to flow from local data planes t
 |------|------|-------|
 | Primary API | **FastAPI** (Python) | Async, ML-native, handles retrieval and synthesis orchestration |
 | High-throughput connectors | **Go** | OT federation, ingestion at volume, low-latency APIs |
-| Async task processing | **Celery + Redis** | Document processing pipelines, extraction jobs |
+| Async task processing | **Celery + Redis** | Briefs, voice notes, scheduled jobs |
 | Durable workflow engine | **Temporal.io** (Docker) | Long-running pipelines that survive crashes and resume — critical for ingestion reliability |
 
-Temporal runs as a single Docker container. Worth the setup — document extraction pipelines that fail midway and need to resume cleanly are a real problem, not a hypothetical one.
+Document extraction pipelines that fail midway and need to resume cleanly are a real problem, not a hypothetical one.
 
 ---
 
@@ -546,10 +551,8 @@ Temporal runs as a single Docker container. Worth the setup — document extract
 
 | What | Tool | Notes |
 |------|------|-------|
-| Event streaming | **Redis Streams** | Already in the stack via Redis — handles work order, PTW, shift handover events cleanly at MVP scale |
-| Production event backbone (architecture story) | **Redpanda** | Kafka-compatible, single binary, no JVM — reference in the architecture diagram for enterprise scale |
-
-Redis Streams is the pragmatic choice for the build. Redpanda is the honest story for what this becomes at enterprise scale — show it in the architecture, reference it in the presentation, don't spend time setting it up for the demo.
+| Events | **HTTP routes + Celery** | Work order, permit and shift events are posted to the API, and the briefs are written in the background. Redis Streams keeps a trace |
+| At enterprise scale | **Redpanda** | Kafka-compatible, single binary, no JVM. A design choice for later, not part of the build |
 
 ---
 
@@ -557,12 +560,10 @@ Redis Streams is the pragmatic choice for the build. Redpanda is the honest stor
 
 | What | Tool | Notes |
 |------|------|-------|
-| Auth and row-level security | **Supabase Auth** | Built-in JWT (**ES256**, asymmetric — one verifier, `dependencies.resolve_token`; a hand-rolled HS256 decode silently rejects every real token and degrades authz to the dev bypass). Role and site are read from `app_metadata` (users cannot edit it; `user_metadata` is editable by the user and is never trusted). Site scope is derived from the verified token, never a query parameter, and a blank site resolves to *no* rows rather than all rows. RLS is enabled on all 19 `public` tables (no policies on the 14 added by migration 017, so the public anon key sees nothing; the backend's service-role key bypasses it) |
-| Policy enforcement | **Open Policy Agent** (Docker) | Governance rules in Rego. **Fails closed** — an unreachable OPA denies rather than allows. Reads are gated as well as writes, so every sensitive `read_*` action must also be registered in the sensitive-action list or the catch-all re-grants it to every role. `OPTIONS` is never gated: this middleware is outermost and a CORS preflight carries no token. Read grants mirror the frontend's role map — a role that can open a page but cannot call its API is a broken page, not a closed boundary |
-| Secrets management | **Supabase Vault** (cloud) | Encrypted secrets in Supabase; no local Vault container |
+| Auth and row-level security | **Supabase Auth** | Built-in JWT (**ES256**, asymmetric — one verifier, `dependencies.resolve_token`; a hand-rolled HS256 decode silently rejects every real token and degrades authz to the dev bypass). Role and site are read from `app_metadata` (users cannot edit it; `user_metadata` is editable by the user and is never trusted). Site scope is derived from the verified token, never a query parameter, and a blank site resolves to *no* rows rather than all rows. Row-level security is on for every table with no policies, so only the backend's service key can read them |
+| Policy enforcement | **Open Policy Agent** (Docker) | Governance rules in Rego. **Fails closed** — an unreachable OPA denies rather than allows. Reads are gated as well as writes, so every sensitive `read_*` action must also be registered in the sensitive-action list or the catch-all re-grants it to every role. `OPTIONS` is never gated, because a CORS preflight carries no token. Read grants mirror the frontend's role map — a role that can open a page but cannot call its API is a broken page, not a closed boundary |
+| Secrets management | **AWS Parameter Store** | Holds the live settings. On a developer's machine they are in `.env`, which is never committed |
 | Observability | **OpenTelemetry → Grafana Cloud** | Backend exports traces/metrics directly to Grafana Cloud; no local otel-collector/Tempo/Grafana containers |
-
-OPA runs as a single Docker container and makes the governance story credible. Secrets live in Supabase Vault (cloud) and observability ships to Grafana Cloud — the former local Vault / Grafana / OTEL-collector containers were removed.
 
 ---
 
@@ -588,32 +589,29 @@ services (default, 12): frontend, backend-api, backend-go,
 
 --profile local-stores: neo4j, qdrant   # cloud by default; local only for offline dev / tests
 --profile prod:         caddy           # TLS reverse proxy, not started in dev
-# neo4j + qdrant   → cloud by default; local containers are profile-gated (--profile local-stores)
-# vault / grafana / tempo / otel-collector → removed (Supabase Vault + Grafana Cloud)
 ```
 
 One command starts the entire local stack.
 
+**In production** the website is on Vercel and the stores are hosted services. The backend runs on one EC2 server, and its API, OPA and Go connector are
+moving to AWS Lambda. The status, the layout and the reasons are in [`DEPLOY.md`](./DEPLOY.md).
+
 ---
 
-### What to Build vs What to Mock
+### What is simulated
 
-**Build fully:**
-- Document upload → NIM OCR (PyMuPDF fast path for digital PDFs) → NIM NER → Neo4j graph → Qdrant vectors
-- Hybrid retrieval + NVIDIA NIM synthesis with source citations
-- Work order event → proactive brief → mobile delivery
-- Supabase auth with role-based access
-- Compliance gap detection against a configured regulatory framework
+No plant system is connected, so these are stand-ins. [FIXTURES.md](./FIXTURES.md) says how to connect the real ones.
 
-**Simulated, because no plant system is connected:**
-- YOLOv9 custom drawing parser (show architecture, use simplified pre-processed topology)
-- EEMUA 191 governor (implement rate limiting logic, mock the DCS state feed)
-- Cross-site control plane (one deployment for MVP; cross-site pattern alerts run inside it across the sites a token covers, the separate control plane is shown in the architecture diagram)
-- MoC webhook loop (manual approval UI stands in for the full webhook cycle; the webhook itself is built and HMAC-signed, `X-Webhook-Timestamp` plus `X-Webhook-Signature`, but no plant MoC system is connected)
+- **Sensor history and the equipment list** come from sample data.
+- **The state of the plant** (shutdown, turnaround) is set by a person.
+- **Change approval** is given in Kairos. The signed webhook for a plant's own system is built and has nothing to talk to.
+- **Several sites** run inside one deployment. The separate control plane of §7 is design only.
 
 ---
 
 ## 7. Scalability: Day One to Enterprise Scale
+
+This section is the plan for a real plant. The running deployment is one server for a handful of users, with no Kubernetes.
 
 ### Days 1 to 30: Brownfield Entry and Immediate Value
 
@@ -657,9 +655,9 @@ What blocks it is not architecture. It is licensing and redistribution terms, pe
 
 **Data Sanitization and PII Redaction Pipeline — mandatory for cross-site promotion.** Shift handover notes, incident reports, elicitation interview responses, and work order closeout records routinely contain personally identifiable information: technician names, shift identifiers, contractor details, and performance-related observations ("operator over-torqued the valve"). India's Digital Personal Data Protection Act 2023, corporate labor agreements, and standard union contracts prohibit transferring this class of information across facility boundaries or corporate networks without explicit anonymization. Any knowledge edge promoted from a local data plane to the control plane for cross-site sharing must first pass through a redaction pipeline that strips all PII before the pattern is transmitted.
 
-The redaction pipeline operates as follows: before any cross-site promotion, a PII detection classifier identifies spans containing names, role identifiers, shift codes, and other personal attributes in the knowledge fragment to be shared. Identified spans are replaced with role-generalized tokens ("Maintenance Technician [REDACTED]", "Shift [REDACTED]"). Only the technical failure pattern — the equipment class, failure mode, operational conditions, and corrective action — crosses the site boundary. The originating facility retains the full unredacted record locally. The receiving site's control plane receives only the sanitized technical pattern. This architecture means that cross-site knowledge transfer is institutionally useful without creating a cross-facility surveillance system or privacy compliance liability. All redaction operations are logged and auditable.
+The design is as follows: before any cross-site promotion, a PII detection classifier identifies spans containing names, role identifiers, shift codes, and other personal attributes in the knowledge fragment to be shared. Identified spans are replaced with role-generalized tokens ("Maintenance Technician [REDACTED]", "Shift [REDACTED]"). Only the technical failure pattern — the equipment class, failure mode, operational conditions, and corrective action — crosses the site boundary. The originating facility retains the full unredacted record locally. The receiving site's control plane receives only the sanitized technical pattern. This architecture means that cross-site knowledge transfer is institutionally useful without creating a cross-facility surveillance system or privacy compliance liability. All redaction operations are logged and auditable.
 
-**The primary scaling engineering challenge: temporal graph query performance.** Production experience with Neo4j temporal graphs at enterprise scale has demonstrated that naive validity-window versioning, without deliberate query optimization, can produce catastrophic performance degradation. Time-bounded queries with authority-level filtering and multi-hop traversal on a graph with tens of millions of nodes are expensive operations. The performance engineering workstream for the temporal graph is not optional and must begin in the Days 31-60 phase, not as a late-stage hardening activity. Specific requirements: composite indices on (asset_id, valid_from, valid_to) for all high-frequency query patterns; traversal depth limits enforced by query policy; authority-level pre-filtering applied before relationship traversal, not after; hot asset view precomputation via Redis for the most frequently queried equipment; and query performance regression testing as part of the Layer 0 validation gate for graph schema changes.
+**The primary scaling engineering challenge: temporal graph query performance.** Production experience with Neo4j temporal graphs at enterprise scale has demonstrated that naive validity-window versioning, without deliberate query optimization, can produce catastrophic performance degradation. Time-bounded queries with authority-level filtering and multi-hop traversal on a graph with tens of millions of nodes are expensive operations. The performance engineering workstream for the temporal graph is not optional and must begin in the Days 31-60 phase, not as a late-stage hardening activity. Specific requirements: an index on the asset and on each edge date (Neo4j cannot index the two together, because one is on a node and the other on an edge); traversal depth limits enforced by query policy; authority-level pre-filtering applied before relationship traversal, not after; hot asset view precomputation via Redis for the most frequently queried equipment, once measurements call for it; and query performance regression testing for graph schema changes (`make graph-perf`).
 
 ### Air-Gapped and Edge Deployment
 
@@ -684,25 +682,25 @@ Every document's status (active, superseded, archived) is a first-class graph pr
 The perception engine routes low-confidence extractions to human review before they touch the canonical graph. The original artifact remains in the vault regardless of extraction quality. Query interfaces can surface the original artifact directly when extraction quality is insufficient for structured retrieval. A human reviewer can manually confirm or correct extractions, and those confirmations are logged with the reviewer's identity.
 
 **LLM synthesis layer is unavailable**
-The retrieval layer — exact match, semantic vector, and graph traversal — continues operating independently of the synthesis layer. Users receive retrieval results with source documents rather than synthesized answers. The proactive brief delivery layer switches to a simplified mode: raw retrieval results for the queried asset context are delivered rather than synthesized briefs. Plant operations are never completely blinded.
+The retrieval layer — exact match, semantic vector, and graph traversal — continues operating independently of the synthesis layer. Users receive retrieval results with source documents rather than synthesized answers. Briefs are not affected, because they are written from stored records without a model. Plant operations are never completely blinded.
 
 **OT historian is unavailable**
-Document-based answers continue without the telemetry context. Every query or brief that would normally include OT data displays an explicit notice: "Live telemetry is unavailable — the following analysis is based on documented history only." The outcome attribution system pauses telemetry-grounded attribution for the affected equipment during the outage and resumes automatically when historian connectivity restores.
+Document-based answers continue without the telemetry context. The outcome attribution system pauses telemetry-grounded attribution for the affected equipment during the outage and resumes automatically when historian connectivity restores.
 
 **MoC backlog grows faster than it is resolved**
 Warning banners persist on all affected facts until resolution. Operations continue safely with explicit acknowledgment that certain facts are under pending review. The governance dashboard surfaces backlog volume, aging, and overdue cases to the appropriate escalation authority. The system does not silently allow contested facts to be treated as canonical simply because the MoC queue is full.
 
 **A physically undocumented modification is discovered in the field**
-A field technician discovers that a valve was replaced with a different type than what the P&ID shows. They raise a Physical Deviation flag through the mobile app. This immediately freezes all downstream automated workflows that depend on the topological path through that valve — PTW briefs that reference that isolation point, compliance checks that depend on that valve's specification, and maintenance briefs that reference adjacent equipment through that topology. The freeze persists until a site engineer surveys the actual plant state and either confirms the P&ID or raises a formal MoC to update it.
+A field technician discovers that a valve was replaced with a different type than what the P&ID shows. They raise a Physical Deviation flag through the mobile app. This immediately holds back the unread briefs for that equipment, and any new ones, until a site engineer has checked the actual plant state and either confirms the drawing or raises a formal MoC to update it.
 
 **Senior expert refuses to participate in elicitation**
-Elicitation is not mandatory. The system tracks participation rates by department and individual as an organizational metric reported to operations leadership — not to coerce individuals but to identify where the knowledge transfer program needs support or incentive design. The knowledge gap for non-participating experts is explicitly surfaced in the knowledge coverage dashboard rather than hidden.
+Elicitation is not mandatory. The gap stays visible: the knowledge coverage page shows which equipment has little behind it, whoever did not take part. Tracking participation by department is an idea, not a feature.
 
-**Multi-site cross-site knowledge conflict (Plant A's procedure contradicts Plant B's for the same equipment class)**
+**Multi-site cross-site knowledge conflict (Plant A's procedure contradicts Plant B's for the same equipment class; design only)**
 Cross-site conflicts do not trigger a single MoC. Each site's knowledge governance is independent. The control plane flags the cross-site discrepancy to both sites' engineering authorities for independent review. Either site may update their procedure, or both may confirm that site-specific conditions justify the difference. The cross-site discrepancy is documented in both sites' knowledge bases regardless of resolution outcome.
 
 **Attempted injection of false knowledge through field elicitation**
-Elicitation responses enter the quarantine layer. They do not become canonical without human domain expert review. Quarantined items are searchable with explicit non-canonical labeling. A deliberately false elicitation response can cause confusion at the quarantine layer — it cannot corrupt the canonical graph without human promotion. The review workflow ensures that elicitation outputs from the same individual that are repeatedly inconsistent with canonical facts are flagged for the reviewer's attention.
+Elicitation responses enter the quarantine layer. They do not become canonical without human domain expert review. Quarantined items are searchable with explicit non-canonical labeling. A deliberately false elicitation response can cause confusion at the quarantine layer — it cannot corrupt the canonical graph without human promotion. The reviewer sees who gave the answer and which question was asked.
 
 **Gradual model drift as the extraction LLM's performance degrades on new document types**
 The SPC circuit breaker per asset class catches this before it propagates widely. Layer 0 rolling validation catches it at the model update gate. The combination means drift is detected and contained: either at the point of a model update (prevented from deploying) or during production operation (circuit breaker halts extraction for the drifting class and routes to human review).
@@ -710,7 +708,7 @@ The SPC circuit breaker per asset class catches this before it propagates widely
 **Adversarial data poisoning through document ingestion or model supply-chain**
 A sophisticated attacker targeting a high-value industrial facility could attempt to corrupt the knowledge base by submitting documents containing subtly falsified parameters — a revised operating procedure with an incorrect pressure limit, an OEM bulletin with a modified inspection interval — designed to pass human review and enter the canonical graph. A second vector is model supply-chain compromise: a maliciously modified extraction model or LLM weight file introduced during an update.
 
-The architecture's existing safeguards address much of this: the immutable vault preserves originals so falsified parameters can be identified if the underlying document is inspected, the human promotion workflow requires engineering sign-off for safety-critical parameters, and Layer 0 validates model updates against the rolling corpus before deployment. Additional mitigations that should be implemented: cryptographic signing of all model weight files at source, anomaly detection over extraction outputs flagging parameters that deviate significantly from historical distributions for a given equipment class (a pressure limit that is 40% above or below the existing canonical value should trigger automatic review regardless of source authority), and audit monitoring for unusual patterns of document submission from specific source accounts. The system cannot guarantee immunity from a sophisticated insider threat with engineering authority, but it can ensure that any successful poisoning leaves a complete audit trail that enables detection and rollback.
+The architecture's existing safeguards address much of this: the immutable vault preserves originals so falsified parameters can be identified if the underlying document is inspected, the human promotion workflow requires engineering sign-off for safety-critical parameters, and Layer 0 validates model updates against the rolling corpus before deployment. Two more checks are built. The model that answers is compared with the one that was asked for (`services/supply_chain.py`), since Kairos holds no model files of its own to sign. And `scripts/audit_submission_patterns.py` lists accounts that upload far more than others. Flagging a value that is far from what the equipment class normally shows is not built: there is too little data to know what is normal. The system cannot guarantee immunity from a sophisticated insider threat with engineering authority, but it can ensure that any successful poisoning leaves a complete audit trail that enables detection and rollback.
 
 ---
 
@@ -739,15 +737,14 @@ correctness.
 | `run_soak_test.py` | Memory and connection-pool behaviour over hours, including idle-connection recovery |
 | `run_ocr_gate.py` | OCR recall of operationally salient tokens — asset tags, measurements with units, standards references, dates — against the clean sibling documents the dataset manifest pairs them with |
 | `run_kg_completeness.py` | Linkage completeness: the fraction of active vault documents whose knowledge is reachable in the graph, with the unlinked remainder classified rather than left as a percentage |
-| `run_cross_functional.py` | Cross-functional discovery as a counterfactual — full-corpus retrieval against retrieval restricted to one function's documents, over the golden question set in `benchmark/questions.json` (37 when last measured; 46 since 2026-09-13) |
+| `run_cross_functional.py` | Cross-functional discovery as a counterfactual — full-corpus retrieval against retrieval restricted to one function's documents, over the golden question set in `benchmark/questions.json` |
 
 Three conventions make the numbers readable rather than decorative. Every run states a **validity
 verdict** — a run that fell through to a different model tier is marked suspect rather than reported as
 clean, so an exhausted quota can never be read as poor answer quality. Every proportion carries a
-**Wilson confidence interval**, because 33 of 37 is not a percentage, it is a small sample. And
-**regressions are published, not re-baselined**: the measured time-to-answer advantage fell from 25.6%
-to 9.5% across two runs, and the file records the fall and its two causes rather than quietly restating
-the better figure (on all 46 questions it reads 19.9% since 2026-10-17).
+**Wilson confidence interval**, because a score on a few dozen questions is a small sample, not a
+percentage. And **regressions are published, not re-baselined**: when a figure falls, the results file
+records the fall and its cause.
 
 The binding limit on all of it is corpus size. These figures characterise the golden dataset, not a
 production archive: on a 20-document corpus BM25 already finds the answer at rank 1.35, which caps how

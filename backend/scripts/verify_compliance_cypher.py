@@ -1,5 +1,6 @@
 """
-Validates the compliance gap/dashboard/audit Cypher against a live Neo4j.
+Validates the compliance gap/dashboard/audit Cypher against a local Neo4j, which it EMPTIES first and
+last. It refuses a hosted one.
 
 Runs inside the API container against the local-stores Neo4j:
   docker compose run --rm --no-deps \
@@ -28,6 +29,7 @@ from neo4j import AsyncGraphDatabase
 
 from api.config import settings
 from api.routers.compliance import _AUDIT_CYPHER, _DASHBOARD_CYPHER, _GAP_CYPHER
+from scripts.wipe_local_stores import hosted
 
 FAR = "9999-12-31T23:59:59+00:00"
 
@@ -58,6 +60,8 @@ QUERIES = {
 
 
 async def main() -> int:
+    if remote := hosted(settings.NEO4J_URI):
+        raise SystemExit(f"Refusing to run: this empties the graph, and {remote} is hosted.")
     driver = AsyncGraphDatabase.driver(
         settings.NEO4J_URI, auth=(settings.NEO4J_USERNAME, settings.NEO4J_PASSWORD)
     )

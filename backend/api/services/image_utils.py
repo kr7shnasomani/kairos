@@ -51,7 +51,14 @@ def shrink_image_for_nim(img_bytes: bytes) -> tuple[bytes, str] | None:
         return None
 
     try:
+        from api.services.ocr import MAX_RASTER_PIXELS  # call time: ocr imports this module
+
         img = Image.open(io.BytesIO(img_bytes))
+        # Checked from the header, before decoding: a uniform 13,000 px square PNG is half a megabyte
+        # on disk and about 0.7 GB once decoded. PDF pages already have this cap; images did not.
+        if img.width * img.height > MAX_RASTER_PIXELS:
+            log.warning("image_utils.too_many_pixels", width=img.width, height=img.height, limit=MAX_RASTER_PIXELS)
+            return None
         img.load()
         img = img.convert("RGB")  # JPEG has no alpha channel
 

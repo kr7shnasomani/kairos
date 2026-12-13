@@ -28,7 +28,7 @@ from typing import Any
 import structlog
 
 from api.services import tenant
-from api.services.corpus import document_rows, partition_test_artifacts
+from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts, vault_authority
 from api.services.llm import _prompt, _untrusted
 from api.services.timeline import merge_timeline, rca_window_end
 from api.services.topology import fixture_document_ids, fixture_exclusions
@@ -297,7 +297,8 @@ class RcaAgent:
         )
         added = await self._add_documents(inv, [
             {"document_id": h["payload"].get("document_id", ""), "text": h["payload"].get("text") or h["payload"].get("content", ""),
-             "authority_level": h["payload"].get("authority_level", 5), "confidence": h.get("score", 0.5),
+             # Unverified until `_add_documents` reads the vault's level; the payload's copy is not trusted.
+             "authority_level": UNVERIFIED_AUTHORITY, "confidence": h.get("score", 0.5),
              "is_quarantine": bool(h["payload"].get("is_quarantine"))}
             for h in hits
         ])
@@ -318,9 +319,14 @@ class RcaAgent:
         fresh = [i for i in items if i.get("document_id") and i["document_id"] not in known]
         if not fresh:
             return 0
-        rows = await document_rows(self.supabase, [i["document_id"] for i in fresh], "document_id, file_name, document_type")
+        rows = await document_rows(self.supabase, [i["document_id"] for i in fresh], "document_id, file_name, document_type, authority_level")
         artifacts = partition_test_artifacts(rows) | fixture_exclusions(await fixture_document_ids(self.supabase), rows)
         names = {r["document_id"]: r.get("file_name") for r in rows}
-        fresh = [{**i, "title": names.get(i["document_id"]) or i["document_id"]} for i in fresh if i["document_id"] not in artifacts]
+        # The vault's level wins; with no row an item keeps what its caller set (a graph edge's, or unverified).
+        levels = vault_authority(rows)
+        fresh = [
+            {**i, "title": names.get(i["document_id"]) or i["document_id"], "authority_level": levels.get(i["document_id"], i["authority_level"])}
+            for i in fresh if i["document_id"] not in artifacts
+        ]
         inv.evidence.extend(fresh)
         return len(fresh)

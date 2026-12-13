@@ -20,7 +20,7 @@ class SynthesizeRequest(BaseModel):
     context: list[dict[str, Any]] = Field(
         default_factory=list, max_length=50, description="Ignored. Evidence is retrieved server-side."
     )
-    query_category: str | None = Field(None, description="Ignored. The category is derived server-side.")
+    query_category: str | None = Field(None, max_length=64, description="Ignored. The category is derived server-side.")
     as_of: str | None = Field(None, max_length=64, description="ISO8601 time-travel point for retrieval")
 
 
@@ -50,11 +50,12 @@ class SynthesizeResponse(BaseModel):
 class AnswerFeedbackRequest(BaseModel):
     """Phase-2 single-tap rating on a synthesized answer (Layer 12 trust loop)."""
 
-    query: str
+    # Bounded: each lands whole in a permanent audit row, and the demo account may post it.
+    query: str = Field(..., max_length=2000)
     rating: str = Field(..., pattern="^(accurate|missing_context|incorrect)$")
-    note: str | None = None
-    sources_used: list[int] = Field(default_factory=list)
-    model: str | None = None
+    note: str | None = Field(None, max_length=2000)
+    sources_used: list[int] = Field(default_factory=list, max_length=50)
+    model: str | None = Field(None, max_length=128)
 
 
 class RCAPackRequest(BaseModel):
@@ -104,6 +105,9 @@ class VaultDocument(BaseModel):
     # `list[str]` before it was ever populated, which could not carry the structured tags the
     # spec describes: {site_id, required_action, classification, ingested_by, derived_from}.
     access_tags: dict[str, Any] = Field(default_factory=dict)
+    # The same test `tenant.guard_document` applies to a demo write, so the page offers the demo
+    # account only the actions the API will take.
+    showcase: bool = False
 
     @computed_field
     @property

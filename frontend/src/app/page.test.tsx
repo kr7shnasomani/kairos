@@ -139,7 +139,7 @@ describe("Home", () => {
     expect(screen.getByText("42/46")).toBeInTheDocument();
     // Two: the provenance bar (retrieval read 45/46 on the 2026-10-18 run) and the
     // document-centric KG linkage row (21/21 since the 2026-10-18 OCR release and SOP restore). The
-    // asset-centric cut is not published — see status.md on why.
+    // asset-centric cut is not published: that query counts test assets too.
     expect(screen.getAllByText("100%")).toHaveLength(2);
     expect(screen.getByText("45/46")).toBeInTheDocument();
     expect(screen.getByText("21 / 21")).toBeInTheDocument();

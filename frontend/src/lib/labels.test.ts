@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { label, labelOf, plural } from "./labels";
+import { label, plural } from "./labels";
 
 describe("label", () => {
   it("humanises snake_case", () => {
@@ -38,17 +38,6 @@ describe("label", () => {
     for (const v of raw) {
       expect(label(v), `${v} still contains an underscore`).not.toContain("_");
     }
-  });
-});
-
-describe("labelOf", () => {
-  it("delegates to label for known values", () => {
-    expect(labelOf("criticality", "non_critical")).toBe("Non-critical");
-    expect(labelOf("document_status", "superseded")).toBe("Superseded");
-  });
-
-  it("falls back to the generic humaniser for unknown values", () => {
-    expect(labelOf("equipment_class", "brand_new_class")).toBe("Brand new class");
   });
 });
 

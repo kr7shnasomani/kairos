@@ -18,13 +18,13 @@ from api.config import Settings
 from api.models.brief import Brief, SourceCitation
 from api.models.event import PTWEvent, ShiftHandoverEvent, WorkOrderEvent
 from api.services import tenant
-from api.services.corpus import document_rows, partition_test_artifacts
+from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts
 from api.services.event_bus import EventBusService
 from api.services.graph import GraphService
 from api.services.identity import display_names
 from api.services.llm import LLMService
 from api.services.metrics import briefs_delivered
-from api.services.topology import fixture_document_ids
+from api.services.topology import trusted_topology
 from api.services.vector_store import VectorStoreService
 
 log = structlog.get_logger(__name__)
@@ -73,9 +73,9 @@ class BriefEngine:
             graph_task, vector_task, quarantine_task, conflicts_task, procedures_task,
             return_exceptions=True,
         )
-        graph_edges, vector_hits, quarantine_items, conflicts, procedures = [
-            r if not isinstance(r, Exception) else [] for r in results
-        ]
+        (graph_edges, vector_hits, quarantine_items, conflicts, procedures), unchecked = _settle(
+            results, ["knowledge records", "related records", "quarantine items", "open conflicts", "procedures"]
+        )
 
         sources = await _resolve_source_documents(
             self.supabase, _sources_from_graph(graph_edges) + _sources_from_vector(vector_hits)
@@ -182,7 +182,7 @@ class BriefEngine:
             headline=headline,
             body="\n".join(body_lines),
             action_items=action_items,
-            warnings=warnings,
+            warnings=_unchecked_warning(unchecked) + warnings,
             quarantine_flags=quarantine_flags,
             sources=sources,
             confidence=confidence,
@@ -195,21 +195,16 @@ class BriefEngine:
     async def assemble_ptw_brief(self, event: PTWEvent) -> Brief:
         topology_task = self._isolation_topology(event.asset_ids)
         reqs_task = self._ptw_regulatory_requirements(event.asset_ids)
-        quarantine_task = asyncio.gather(
-            *[self._get_quarantine(aid) for aid in event.asset_ids],
-            return_exceptions=True,
-        )
+        # One failed asset fails the whole lookup: a partial list would read as "none on the others".
+        quarantine_task = asyncio.gather(*[self._get_quarantine(aid) for aid in event.asset_ids])
 
         results = await asyncio.gather(topology_task, reqs_task, quarantine_task, return_exceptions=True)
-        topology, regulations, per_asset_quarantine = [
-            r if not isinstance(r, Exception) else [] for r in results
-        ]
+        (topology, regulations, per_asset_quarantine), unchecked = _settle(
+            results, ["isolation boundary records", "regulatory requirements", "quarantine items"]
+        )
 
         # Flatten quarantine flags across all assets in boundary
-        quarantine_flags: list[str] = []
-        for q_list in (per_asset_quarantine or []):
-            if isinstance(q_list, list):
-                quarantine_flags += [q["item_id"] for q in q_list if isinstance(q, dict)]
+        quarantine_flags = [q["item_id"] for q_list in per_asset_quarantine for q in q_list]
 
         sources = await _resolve_source_documents(self.supabase, _sources_from_graph(topology))
         warnings = []
@@ -231,8 +226,12 @@ class BriefEngine:
             body_lines.append(f"\nRegulatory requirements ({len(regulations)}):")
             for r in regulations[:3]:
                 body_lines.append(f"  • [{r.get('clause_id', '?')}] {r.get('requirement_text', '')}")
+            if len(regulations) > 3:  # the count above is the total, so say where the rest went
+                body_lines.append(f"  and {len(regulations) - 3} more in the compliance register")
 
-        primary_asset = event.asset_ids[0] if event.asset_ids else None
+        # A NULL asset means real, so a showcase permit with no assets hangs off the showcase placeholder.
+        fallback = tenant.DEMO_GENERAL_ASSET if tenant.is_demo_site(event.site_id) else None
+        primary_asset = event.asset_ids[0] if event.asset_ids else fallback
         return Brief(
             brief_id=str(uuid.uuid4()),
             trigger_event_id=event.event_id,
@@ -248,7 +247,7 @@ class BriefEngine:
                 "Confirm no active quarantine deviations in boundary",
                 "Sign and countersign before work commences",
             ],
-            warnings=warnings,
+            warnings=_unchecked_warning(unchecked) + warnings,
             quarantine_flags=quarantine_flags,
             sources=sources,
             confidence=_calc_confidence(topology, []),
@@ -267,9 +266,7 @@ class BriefEngine:
         results = await asyncio.gather(
             open_wo_task, active_alarms_task, conflicts_task, return_exceptions=True
         )
-        open_wos, alarms, conflicts = [
-            r if not isinstance(r, Exception) else [] for r in results
-        ]
+        (open_wos, alarms, conflicts), unchecked = _settle(results, ["open work orders", "active alarms", "open conflicts"])
 
         # The count below is the full figure; the warnings list is capped so a plant with hundreds of
         # open conflicts still produces a readable brief.
@@ -302,6 +299,9 @@ class BriefEngine:
             trigger_event_id=event.event_id,
             trigger_event_type=event.event_type,
             recipient_user_id=event.incoming_shift_lead_id,
+            # A handover has no equipment. NULL means real, so a showcase-site handover carries the
+            # showcase placeholder asset and stays out of real lists and statistics.
+            asset_id=tenant.DEMO_GENERAL_ASSET if tenant.is_demo_site(event.site_id) else None,
             priority="high",
             headline=(
                 f"Shift handover: {_count(len(open_wos), 'open work order')}, {_count(len(alarms), 'alarm')}, "
@@ -309,7 +309,7 @@ class BriefEngine:
             ),
             body="\n".join(body_lines),
             action_items=["Review open work orders", "Acknowledge active alarms", "Resolve open knowledge conflicts"],
-            warnings=warnings,
+            warnings=_unchecked_warning(unchecked) + warnings,
             quarantine_flags=[],
             sources=[],
             confidence=0.9,
@@ -335,9 +335,9 @@ class BriefEngine:
             graph_task, vector_task, timeline_task, quarantine_task,
             return_exceptions=True,
         )
-        graph_edges, vector_hits, timeline, quarantine_items = [
-            r if not isinstance(r, Exception) else [] for r in results
-        ]
+        (graph_edges, vector_hits, timeline, quarantine_items), unchecked = _settle(
+            results, ["knowledge records", "related records", "failure history", "quarantine items"]
+        )
 
         sources = await _resolve_source_documents(
             self.supabase, _sources_from_graph(graph_edges) + _sources_from_vector(vector_hits)
@@ -394,7 +394,7 @@ class BriefEngine:
                 "Review the failure interval trend and check for accelerating degradation",
                 "Raise reliability review if interval between failures is decreasing",
             ],
-            warnings=[f"Recurring {failure_family} failure: the pattern suggests a systematic issue"],
+            warnings=_unchecked_warning(unchecked) + [f"Recurring {failure_family} failure: the pattern suggests a systematic issue"],
             quarantine_flags=quarantine_flags,
             sources=sources,
             confidence=_calc_confidence(graph_edges, vector_hits),
@@ -420,14 +420,17 @@ class BriefEngine:
             topology_task, ptw_task, moc_task, compliance_task, graph_task,
             return_exceptions=True,
         )
-        topology, ptw_items, moc_items, compliance_reqs, graph_edges = [
-            r if not isinstance(r, Exception) else [] for r in results
-        ]
+        (topology, ptw_items, moc_items, compliance_reqs, graph_edges), unchecked = _settle(
+            results, ["P&ID isolation topology", "active permits", "open MoC items", "compliance obligations", "knowledge records"]
+        )
         sources = await _resolve_source_documents(self.supabase, _sources_from_graph(graph_edges))
 
         dep_count = len(topology) + len(ptw_items) + len(moc_items)
+        dependency_check_failed = bool({"P&ID isolation topology", "active permits", "open MoC items"} & set(unchecked))
         headline = (
-            f"{asset_id} is being tagged out: "
+            f"{asset_id} is being tagged out: dependency check incomplete"
+            if dependency_check_failed
+            else f"{asset_id} is being tagged out: "
             f"{_count(dep_count, 'downstream dependency', 'downstream dependencies')} found"
         )
 
@@ -461,11 +464,13 @@ class BriefEngine:
             headline=headline,
             body="\n".join(body_lines),
             action_items=[
-                f"Verify {_count(len(topology), 'downstream element')} {'is' if len(topology) == 1 else 'are'} safely isolated",
+                "Identify the downstream elements from the P&ID by hand and verify they are safely isolated"
+                if "P&ID isolation topology" in unchecked
+                else f"Verify {_count(len(topology), 'downstream element')} {'is' if len(topology) == 1 else 'are'} safely isolated",
                 "Confirm no active PTW items conflict with tag-out scope",
                 "Update CMMS with expected return date before work commences",
             ],
-            warnings=["Open MoC items exist for this asset"] if moc_items else [],
+            warnings=_unchecked_warning(unchecked) + (["Open MoC items exist for this asset"] if moc_items else []),
             quarantine_flags=[],
             sources=sources,
             confidence=0.85,
@@ -492,9 +497,9 @@ class BriefEngine:
             timeline_task, last_inspection_task, compliance_task, graph_task,
             return_exceptions=True,
         )
-        timeline, last_inspections, compliance_reqs, graph_edges = [
-            r if not isinstance(r, Exception) else [] for r in results
-        ]
+        (timeline, last_inspections, compliance_reqs, graph_edges), unchecked = _settle(
+            results, ["failure history", "previous inspections", "compliance obligations", "knowledge records"]
+        )
         sources = await _resolve_source_documents(self.supabase, _sources_from_graph(graph_edges))
 
         headline = (
@@ -538,7 +543,7 @@ class BriefEngine:
                 "Raise corrective work order if defects confirmed",
                 "Check compliance obligations: the inspection interval may be affected",
             ],
-            warnings=[f"Inspection result: {result.upper()}"] if result == "failed" else [],
+            warnings=_unchecked_warning(unchecked) + ([f"Inspection result: {result.upper()}"] if result == "failed" else []),
             quarantine_flags=[],
             sources=sources,
             confidence=0.8,
@@ -556,7 +561,20 @@ class BriefEngine:
         brief_id. Kind matters: the "failed twice" and failed-inspection briefs are not repeats of
         the work-order brief that preceded them, and must not be swallowed by it.
         PTW briefs (priority='critical') always bypass cool-down.
+
+        Idempotent per trigger: the brief id is derived from the triggering event and the brief's
+        kind, so a retried assembly (Celery retry, or a sender re-posting a PTW whose first attempt
+        failed after the insert) stores one brief and only publishes it again.
         """
+        if brief.trigger_event_id:
+            brief.brief_id = str(uuid.uuid5(_BRIEF_ID_NAMESPACE, f"{brief.trigger_event_id}:{brief.trigger_event_type}"))
+            stored = await asyncio.to_thread(
+                lambda: self.supabase.table("briefs").select("brief_id").eq("brief_id", brief.brief_id).limit(1).execute()
+            )
+            if stored.data:
+                log.info("brief_engine.already_stored", brief_id=brief.brief_id)
+                return await self._publish(brief, redis)
+
         if brief.asset_id and brief.priority != "critical":
             cooldown_floor = (datetime.now(UTC) - timedelta(hours=4)).isoformat()
             existing = await asyncio.to_thread(
@@ -608,7 +626,9 @@ class BriefEngine:
         await asyncio.to_thread(
             lambda: self.supabase.table("briefs").insert(row).execute()
         )
+        return await self._publish(brief, redis)
 
+    async def _publish(self, brief: Brief, redis) -> str:
         # Phase gate (Layer 12). Proactive *push* is the Phase 3 capability — before that the
         # brief is still assembled and readable in the inbox, it is simply not pushed at the
         # operator. Persisting it and skipping the publish is the difference between
@@ -651,21 +671,17 @@ class BriefEngine:
     async def _get_failure_timeline(self, asset_id: str) -> list[dict[str, Any]]:
         """90-day work order history for an asset — used for recurrence interval analysis."""
         cutoff = (datetime.now(UTC) - timedelta(days=90)).isoformat()
-        try:
-            result = await asyncio.to_thread(
-                lambda: self.supabase.table("operational_events")
-                .select("occurred_at, payload")
-                .eq("asset_id", asset_id)
-                .eq("event_type", "work_order_created")
-                .gte("occurred_at", cutoff)
-                .order("occurred_at", desc=True)
-                .limit(20)
-                .execute()
-            )
-            return result.data or []
-        except Exception as e:
-            log.warning("brief_engine.failure_timeline_failed", error=str(e))
-            return []
+        result = await asyncio.to_thread(
+            lambda: self.supabase.table("operational_events")
+            .select("occurred_at, payload")
+            .eq("asset_id", asset_id)
+            .eq("event_type", "work_order_created")
+            .gte("occurred_at", cutoff)
+            .order("occurred_at", desc=True)
+            .limit(20)
+            .execute()
+        )
+        return result.data or []
 
     async def _get_correlated_events(self, event_id: str) -> list[dict[str, Any]]:
         """Fetches other events sharing the same compound_event_id."""
@@ -692,25 +708,21 @@ class BriefEngine:
             return []
 
     async def _vector_search(self, query: str, asset_id: str) -> list[dict[str, Any]]:
-        try:
-            vector = await self.llm.embed(query, task="retrieval.query")
-            # `kairos_documents`: ingestion never writes the knowledge collection (see the same
-            # note in `routers/search.py`), so searching it returned nothing for every brief.
-            # A brief about a showcase asset also searches the showcase collection.
-            vector_svc = (
-                VectorStoreService(self.vector.client, self.settings, include_demo=True)
-                if tenant.is_demo_id(asset_id)
-                else self.vector
-            )
-            return await vector_svc.search(
-                self.settings.QDRANT_COLLECTION_DOCUMENTS,
-                vector,
-                asset_id=asset_id,
-                limit=5,
-            )
-        except Exception as e:
-            log.warning("brief_engine.vector_search_failed", error=str(e))
-            return []
+        vector = await self.llm.embed(query, task="retrieval.query")
+        # `kairos_documents`: ingestion never writes the knowledge collection (see the same
+        # note in `routers/search.py`), so searching it returned nothing for every brief.
+        # A brief about a showcase asset also searches the showcase collection.
+        vector_svc = (
+            VectorStoreService(self.vector.client, self.settings, include_demo=True)
+            if tenant.is_demo_id(asset_id)
+            else self.vector
+        )
+        return await vector_svc.search(
+            self.settings.QDRANT_COLLECTION_DOCUMENTS,
+            vector,
+            asset_id=asset_id,
+            limit=5,
+        )
 
     async def _get_quarantine(self, asset_id: str) -> list[dict[str, Any]]:
         result = await asyncio.to_thread(
@@ -736,39 +748,30 @@ class BriefEngine:
         return result.data or []
 
     async def _es_procedures(self, asset_id: str) -> list[dict[str, Any]]:
-        try:
-            docs_index = self.settings.ELASTICSEARCH_INDEX_DOCUMENTS
-            resp = await self.es.search(
-                index=f"{docs_index},{tenant.demo_store(docs_index)}" if tenant.is_demo_id(asset_id) else docs_index,
-                ignore_unavailable=True,
-                body={
-                    "query": {"bool": {
-                        "must": [
-                            {"term": {"asset_id": asset_id}},
-                            {"term": {"document_type": "procedure"}},
-                        ],
-                        # A brief that cites a superseded procedure is worse than one that cites
-                        # none — the technician has no way to tell it was replaced.
-                        "must_not": [{"term": {"status": "superseded"}}],
-                    }},
-                    "_source": ["document_id", "title", "authority_level"],
-                    "size": 5,
-                },
-            )
-            return [h["_source"] for h in resp["hits"]["hits"]]
-        except Exception as e:
-            log.warning("brief_engine.es_procedures_failed", error=str(e))
-            return []
+        docs_index = self.settings.ELASTICSEARCH_INDEX_DOCUMENTS
+        resp = await self.es.search(
+            index=f"{docs_index},{tenant.demo_store(docs_index)}" if tenant.is_demo_id(asset_id) else docs_index,
+            ignore_unavailable=True,
+            body={
+                "query": {"bool": {
+                    "must": [
+                        {"term": {"asset_id": asset_id}},
+                        {"term": {"document_type": "procedure"}},
+                    ],
+                    # A brief that cites a superseded procedure is worse than one that cites
+                    # none — the technician has no way to tell it was replaced.
+                    "must_not": [{"term": {"status": "superseded"}}],
+                }},
+                "_source": ["document_id", "title", "authority_level"],
+                "size": 5,
+            },
+        )
+        return [h["_source"] for h in resp["hits"]["hits"]]
 
     async def _isolation_topology(self, asset_ids: list[str]) -> list[dict[str, Any]]:
         """Graph edges for all assets in the PTW isolation boundary."""
-        edges: list[dict[str, Any]] = []
-        tasks = [self.graph.get_asset_knowledge_at(aid) for aid in asset_ids]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        for r in results:
-            if isinstance(r, list):
-                edges.extend(r)
-        return edges
+        results = await asyncio.gather(*[self.graph.get_asset_knowledge_at(aid) for aid in asset_ids])
+        return [edge for edges in results for edge in edges]
 
     async def _ptw_regulatory_requirements(self, asset_ids: list[str]) -> list[dict[str, Any]]:
         """Regulations that apply to the equipment inside the isolation boundary.
@@ -811,13 +814,12 @@ class BriefEngine:
         topology" when the real meaning was "this query cannot match anything".
         """
         rows = await self.graph.get_verified_topology_for_asset(asset_id)
-        # A fixture topology is not the drawing's, so its elements never go into an isolation brief.
-        fixtures = await fixture_document_ids(self.supabase)
-        if fixtures is None:
-            # Unknown which drawings are fixtures: list no isolation devices rather than wrong ones.
-            log.warning("brief.topology_skipped", asset_id=asset_id, reason="fixture lookup unavailable")
-            return []
-        rows = [r for r in rows if r.get("document_id") not in fixtures]
+        # A fixture, another plant's drawing or a replaced one never goes into an isolation brief.
+        rows = await trusted_topology(self.supabase, asset_id, rows)
+        if rows is None:
+            # Unknown which drawings may be trusted: list no isolation devices rather than wrong ones,
+            # and say the check did not run rather than "no topology".
+            raise RuntimeError("drawing lookup unavailable")
         # Keep the {element, type} shape the brief body and `_sources_from_graph` expect.
         return [
             {
@@ -832,37 +834,29 @@ class BriefEngine:
 
     async def _get_active_ptw_for_asset(self, asset_id: str) -> list[dict[str, Any]]:
         """Supabase query for active PTW events referencing this asset in their payload."""
-        try:
-            result = await asyncio.to_thread(
-                lambda: self.supabase.table("operational_events")
-                .select("event_id, payload, occurred_at")
-                .eq("event_type", "ptw_generated")
-                .contains("payload", {"asset_ids": [asset_id]})
-                .order("occurred_at", desc=True)
-                .limit(5)
-                .execute()
-            )
-            return result.data or []
-        except Exception as e:
-            log.warning("brief_engine.active_ptw_failed", error=str(e))
-            return []
+        result = await asyncio.to_thread(
+            lambda: self.supabase.table("operational_events")
+            .select("event_id, payload, occurred_at")
+            .eq("event_type", "ptw_generated")
+            .contains("payload", {"asset_ids": [asset_id]})
+            .order("occurred_at", desc=True)
+            .limit(5)
+            .execute()
+        )
+        return result.data or []
 
     async def _get_open_moc(self, asset_id: str) -> list[dict[str, Any]]:
         """Supabase query for open MoC items for this asset."""
-        try:
-            result = await asyncio.to_thread(
-                lambda: self.supabase.table("moc_items")
-                .select("moc_id, description, status, created_at")
-                .eq("asset_id", asset_id)
-                .eq("status", "draft")
-                .order("created_at", desc=True)
-                .limit(5)
-                .execute()
-            )
-            return result.data or []
-        except Exception as e:
-            log.warning("brief_engine.open_moc_failed", error=str(e))
-            return []
+        result = await asyncio.to_thread(
+            lambda: self.supabase.table("moc_items")
+            .select("moc_id, description, status, created_at")
+            .eq("asset_id", asset_id)
+            .eq("status", "draft")
+            .order("created_at", desc=True)
+            .limit(5)
+            .execute()
+        )
+        return result.data or []
 
     async def _get_asset_compliance_obligations(self, asset_id: str) -> list[dict[str, Any]]:
         """Neo4j query for regulations applicable to this asset's equipment class."""
@@ -873,30 +867,22 @@ class BriefEngine:
         RETURN reg.clause_id AS clause_id, reg.requirement_text AS requirement_text
         LIMIT 5
         """
-        try:
-            async with self.graph.driver.session(database=self.graph.database) as session:
-                result = await session.run(cypher, asset_id=asset_id)
-                return [dict(r) async for r in result]
-        except Exception as e:
-            log.warning("brief_engine.compliance_obligations_failed", error=str(e))
-            return []
+        async with self.graph.driver.session(database=self.graph.database) as session:
+            result = await session.run(cypher, asset_id=asset_id)
+            return [dict(r) async for r in result]
 
     async def _get_last_inspection(self, asset_id: str) -> list[dict[str, Any]]:
         """Supabase query for the most recent prior inspection event for this asset."""
-        try:
-            result = await asyncio.to_thread(
-                lambda: self.supabase.table("operational_events")
-                .select("event_id, occurred_at, payload")
-                .eq("asset_id", asset_id)
-                .eq("event_type", "inspection_complete")
-                .order("occurred_at", desc=True)
-                .limit(3)
-                .execute()
-            )
-            return result.data or []
-        except Exception as e:
-            log.warning("brief_engine.last_inspection_failed", error=str(e))
-            return []
+        result = await asyncio.to_thread(
+            lambda: self.supabase.table("operational_events")
+            .select("event_id, occurred_at, payload")
+            .eq("asset_id", asset_id)
+            .eq("event_type", "inspection_complete")
+            .order("occurred_at", desc=True)
+            .limit(3)
+            .execute()
+        )
+        return result.data or []
 
     async def _get_active_alarms(self, site_id: str) -> list[dict[str, Any]]:
         result = await asyncio.to_thread(
@@ -917,6 +903,10 @@ class BriefEngine:
 
 # Friendly labels for the relationship types that appear on KNOWLEDGE_EDGEs, so
 # brief bodies read as operator language instead of graph internals.
+# Fixed namespace for brief ids derived from their trigger (see `deliver`). Never change it: a
+# retry after a change would no longer find the brief it already stored.
+_BRIEF_ID_NAMESPACE = uuid.UUID("6f1c2e4a-9d3b-4c7e-8a51-2b0d7e9f4c13")
+
 _REL_FRIENDLY = {
     "DOCUMENTED_BY": "document link",
     "HAS_MAX_PRESSURE": "pressure limit",
@@ -1003,6 +993,28 @@ def _conflict_warnings(conflicts: list[Any], cap: int = 10) -> list[str]:
     return lines[:cap]
 
 
+def _settle(results: list[Any], sections: list[str]) -> tuple[list[Any], list[str]]:
+    """Each lookup's rows, with `[]` for one that failed, and the names of those that failed. A
+    failed lookup must not read as "none found": a PTW brief once dropped its quarantine warning
+    when the quarantine read failed."""
+    values: list[Any] = []
+    unchecked: list[str] = []
+    for result, section in zip(results, sections, strict=True):
+        if isinstance(result, BaseException):
+            log.warning("brief.lookup_failed", section=section, error=str(result))
+            values.append([])
+            unchecked.append(section)
+        else:
+            values.append(result)
+    return values, unchecked
+
+
+def _unchecked_warning(unchecked: list[str]) -> list[str]:
+    if not unchecked:
+        return []
+    return [f"Could not check {', '.join(unchecked)}. Verify by hand before acting on this brief"]
+
+
 def _count(n: int, noun: str, plural: str | None = None) -> str:
     """`3 alarms`, `1 alarm`: a headline counts in words, never `alarm(s)`."""
     return f"{n} {noun if n == 1 else plural or noun + 's'}"
@@ -1054,6 +1066,21 @@ def _sources_from_graph(edges: list[dict[str, Any]]) -> list[SourceCitation]:
     return sources
 
 
+def distinct_sources(sources: list) -> list:
+    """One citation per document, first one kept. Each boundary asset's edge to the same permit was
+    its own citation, so a PTW brief listed `ptw_v247.pdf` four times. Takes models or stored dicts."""
+    seen: set[str] = set()
+    out = []
+    for s in sources:
+        doc_id = s.get("document_id") if isinstance(s, dict) else s.document_id
+        if doc_id and doc_id in seen:
+            continue
+        if doc_id:
+            seen.add(doc_id)
+        out.append(s)
+    return out
+
+
 async def _resolve_source_documents(supabase, sources: list[SourceCitation]) -> list[SourceCitation]:
     """Fill in real document titles and vault links, batched.
 
@@ -1066,10 +1093,11 @@ async def _resolve_source_documents(supabase, sources: list[SourceCitation]) -> 
     the citation entirely, because a brief without provenance is worse than one with a terse id.
     The same rows drop test artifacts, so a brief never cites a test-suite file.
     """
+    sources = distinct_sources(sources)
     doc_ids = sorted({s.document_id for s in sources if s.document_id})
     if not doc_ids:
         return sources
-    rows = await document_rows(supabase, doc_ids, "document_id, file_name, document_type, vault_url")
+    rows = await document_rows(supabase, doc_ids, "document_id, file_name, document_type, vault_url, authority_level")
     artifacts = partition_test_artifacts(rows)
     if artifacts:
         sources = [s for s in sources if s.document_id not in artifacts]
@@ -1084,6 +1112,8 @@ async def _resolve_source_documents(supabase, sources: list[SourceCitation]) -> 
         s.vault_url = row.get("vault_url") or s.vault_url
         if row.get("document_type"):
             s.document_type = row["document_type"]
+        if row.get("authority_level"):
+            s.authority_level = int(row["authority_level"])
     return sources
 
 
@@ -1098,7 +1128,8 @@ def _sources_from_vector(hits: list[dict[str, Any]]) -> list[SourceCitation]:
             document_id=doc_id,
             document_type=p.get("document_type", "unknown"),
             title=p.get("title", doc_id),
-            authority_level=p.get("authority_level", 5),
+            # Unverified until `_resolve_source_documents` reads the vault's level: the payload's copy is not trusted.
+            authority_level=UNVERIFIED_AUTHORITY,
             # Was "Semantic similarity score: 0.412" — a retrieval debug value shown to an
             # operator as if it were an excerpt. Prefer real text; fall back to plain words.
             relevant_excerpt=(

@@ -337,6 +337,8 @@ export interface VaultDocument {
   sha256_hash?: string;
   version_chain?: string | null;
   asset_links?: string[];
+  /** Detail only: the document belongs to the showcase plant (the demo account may act on it). */
+  showcase?: boolean;
   occurred_at?: string | null;
 }
 

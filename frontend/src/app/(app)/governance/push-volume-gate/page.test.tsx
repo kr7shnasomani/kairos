@@ -78,6 +78,15 @@ describe("PushVolumeGatePage", () => {
     expect(screen.getByText("Exempt briefs only")).toBeInTheDocument();
   });
 
+  it("shows a site's shared queue as a queue, not as an operator", async () => {
+    mocks.getPushVolumeGate.mockResolvedValue(gate({ breach_count: 0, breaches: [], operator_count: 1,
+      operators: [{ recipient_user_id: "site-SITE_A", recipient_name: null, briefs: 4, exempt: 0, peak_per_hour: 2, busiest_hour: "2026-12-01T09" }] }));
+    render(<PushVolumeGatePage />);
+
+    expect(await screen.findByText("SITE_A site queue")).toBeInTheDocument();
+    expect(screen.queryByText(/Operator site-/)).not.toBeInTheDocument();
+  });
+
   it("reads the window from the URL", async () => {
     mocks.query = "days=90";
     mocks.getPushVolumeGate.mockResolvedValue(gate({ window_days: 90 }));

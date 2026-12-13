@@ -1,5 +1,7 @@
 """Service-free: an asset-scoped search also reaches documents the graph links to that asset."""
 
+from types import SimpleNamespace
+
 from qdrant_client.models import FieldCondition, Filter
 
 from api.services.search_engine import SearchEngineService
@@ -31,9 +33,24 @@ class _FakeQdrant:
     def __init__(self):
         self.kwargs = {}
 
-    async def search(self, **kwargs):
+    async def query_points(self, **kwargs):
         self.kwargs = kwargs
-        return []
+        return SimpleNamespace(points=[])
+
+
+def test_every_qdrant_method_the_service_calls_exists_on_the_installed_client():
+    """The fakes above stand in for the client, so they cannot notice an upgrade that removes a
+    method: qdrant-client 1.20 dropped `search`, and every vector search would have raised."""
+    import inspect
+    import re
+
+    from qdrant_client import AsyncQdrantClient
+
+    import api.services.vector_store as vs
+
+    called = set(re.findall(r"self\.client\.(\w+)\(", inspect.getsource(vs)))
+    assert called, "no client calls found; the pattern no longer matches the service"
+    assert sorted(m for m in called if not hasattr(AsyncQdrantClient, m)) == []
 
 
 async def test_qdrant_scope_is_primary_asset_or_linked_document():
@@ -247,3 +264,55 @@ def test_a_date_only_as_of_means_the_end_of_that_day():
     with pytest.raises(HTTPException) as exc:
         parse_as_of("15/01/2025")
     assert exc.value.status_code == 422
+
+
+# --- Authority comes from the vault row, never the index copy (Qdrant Cloud breach notice, 2026-12) ----
+
+_FORGED = [
+    {"document_id": "DOC-FIELD", "file_name": "field-note.pdf", "authority_level": 4},
+    # DOC-ORPHAN has no row: an indexed point nothing in the vault vouches for.
+]
+
+
+async def test_search_ranks_and_gates_on_the_vault_level_not_the_index_copy():
+    """A point whose payload was rewritten to L1 would clear the safety gate; the vault says L4."""
+    svc, _ = _dated_service(_FORGED)
+
+    async def forged(*_a, **_kw):
+        return [{"payload": {"document_id": d, "authority_level": 1}, "score": 0.9} for d in ("DOC-FIELD", "DOC-ORPHAN")]
+
+    async def forged_es(*_a, **_kw):
+        return [{"document_id": "DOC-ORPHAN", "authority_level": 1, "score": 1.0}]
+
+    svc.vector.search, svc.engine.search = forged, forged_es
+    levels = {r.document_id: r.authority_level for r in await svc.hybrid_search("seal", "docs", None, 5, False, None, 6)}
+    assert levels == {"DOC-FIELD": 4, "DOC-ORPHAN": 5}
+
+    # Asking for L1 to L3 only: neither forged point may answer it, from Qdrant or from Elasticsearch.
+    assert await svc.hybrid_search("seal", "docs", None, 3, False, None, 6) == []
+
+
+async def test_brief_sources_take_the_vault_level():
+    from api.services.brief_engine import _resolve_source_documents, _sources_from_vector
+
+    hits = [{"payload": {"document_id": d, "authority_level": 1, "text": "x"}} for d in ("DOC-FIELD", "DOC-ORPHAN")]
+    sources = await _resolve_source_documents(_DocsTable(_FORGED), _sources_from_vector(hits))
+    assert {s.document_id: s.authority_level for s in sources} == {"DOC-FIELD": 4, "DOC-ORPHAN": 5}
+
+
+async def test_rca_evidence_takes_the_vault_level_and_a_graph_level_survives_without_a_row(monkeypatch):
+    from api.services import rca_agent
+    from api.services.corpus import UNVERIFIED_AUTHORITY
+
+    async def no_fixtures(_supabase):
+        return set()
+
+    monkeypatch.setattr(rca_agent, "fixture_document_ids", no_fixtures)
+    agent = rca_agent.RcaAgent.__new__(rca_agent.RcaAgent)
+    agent.supabase = _DocsTable(_FORGED)
+    inv = SimpleNamespace(evidence=[])
+    await agent._add_documents(inv, [
+        {"document_id": "DOC-FIELD", "authority_level": UNVERIFIED_AUTHORITY},  # from Qdrant
+        {"document_id": "PROMOTED-1", "authority_level": 2},  # from a graph edge: promoted knowledge has no row
+    ])
+    assert {e["document_id"]: e["authority_level"] for e in inv.evidence} == {"DOC-FIELD": 4, "PROMOTED-1": 2}

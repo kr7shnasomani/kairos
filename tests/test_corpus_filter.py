@@ -42,7 +42,7 @@ TEST_ARTIFACT_NAMES = [
     "probe_scratch.txt",
     "tmp_upload.txt",
     "# Kairos scratch.md",
-    # Added by decision D8 (2026-08-23). Both name a file after this system or its harness,
+    # Both name a file after this system or its harness,
     # never after plant equipment; neither appears in dataset_manifest.csv.
     "e2e_shift_log.txt",
     "kairos_ingest_test.pdf",
@@ -70,7 +70,7 @@ def test_matches_are_anchored_at_the_start():
 
 @pytest.mark.parametrize("name", ["hydro_test.pdf", "pressure_test.pdf", "insp_he301_test.pdf"])
 def test_a_test_stem_does_not_make_a_document_an_artifact(name):
-    """D8 rejected a `_test.ext` stem rule for exactly these. A hydrostatic test report is plant
+    """A `_test.ext` stem rule was rejected for exactly these. A hydrostatic test report is plant
     evidence; matching it would hide real knowledge, which is worse than leaving noise visible."""
     assert is_test_artifact(name) is False
 

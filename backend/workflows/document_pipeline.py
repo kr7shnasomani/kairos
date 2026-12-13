@@ -16,7 +16,7 @@ from typing import Any
 import structlog
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
 
 log = structlog.get_logger(__name__)
 
@@ -104,9 +104,11 @@ async def _is_showcase(document_id: str, metadata: dict[str, Any]) -> bool:
             lambda: _get_supabase().table("documents").select("access_tags").eq("document_id", document_id).limit(1).execute()
         )
         return tenant.is_demo_document((row.data or [{}])[0])
-    except Exception as exc:  # noqa: BLE001 — a failed lookup must not stop real indexing
+    except Exception as exc:
+        # Raised, not False: guessing "real" put a showcase document into the real collection and
+        # index. The indexing activity retries (DEFAULT_RETRY), so a blip only delays it.
         log.warning("index.showcase_lookup_failed", document_id=document_id, error=str(exc))
-        return False
+        raise
 
 
 def _get_qdrant_client():
@@ -238,8 +240,8 @@ async def run_ocr(
     Downloads the document from Storage and runs the OCR pipeline.
     - ocr_reviewed_by   → a person released this scan from the OCR gate; the gate is overridden and logged
     - pid_drawing       → skips OCR; extracts topology via vision model (fixture fallback); routes all elements to quarantine
-    - Confidence >= 0.5 → advances stage to ner_running
-    - Confidence < 0.5  → sets stage to review_required, publishes to kairos:events:review_required
+    - every page read, every span >= 0.7, mean >= 0.5 → advances stage to ner_running
+    - otherwise → sets stage to review_required, publishes to kairos:events:review_required
     """
     import json
     import os
@@ -251,31 +253,74 @@ async def run_ocr(
 
     # ── PID drawing fast path: topology extraction, no OCR ──────────────────
     if document_type == "pid_drawing":
+        from api.services import tenant
         from api.services.graph import GraphService
-        from api.services.pid import PIDService
+        from api.services.pid import PIDService, sheet_count
+
+        # A NULL asset means real, so a showcase drawing's review rows carry the showcase asset; they
+        # showed in real review queues and fed real statistics when disputed.
+        vault_row = await asyncio.to_thread(
+            lambda: supabase.table("documents").select("authority_level, ingested_at, access_tags")
+            .eq("document_id", document_id).limit(1).execute()
+        )
+        doc_row = vault_row.data[0]  # store_in_vault has already refused a document with no row
+        row_asset = tenant.DEMO_GENERAL_ASSET if tenant.is_demo_document(doc_row) else None
+        # The drawing carries the level its uploader was allowed, like any other document. A fixed 3 here
+        # let any upload typed as a P&ID stand as OEM-grade evidence.
+        authority_level = doc_row["authority_level"]
 
         # Path B (Layer 3): extract real topology from the drawing with a cloud vision
         # model — vision-understanding, not OCR (OCR would destroy the connections).
         # Falls back to the demo fixture if the model is unreachable/unparseable so the
         # pipeline always completes; every element is human-verified downstream regardless.
         # Path A (custom YOLOv9+LayoutLMv3 on GPU) is the future upgrade — see ARCHITECTURE.md.
-        fixture_path = os.path.join(os.path.dirname(__file__), "..", "fixtures", "pid_topology_mock.json")
-        file_bytes = await asyncio.to_thread(
-            lambda: supabase.storage.from_("kairos-vault").download(vault_path)
+        # The manifest is stored before anything else and reused by a retry: a second reading of the same
+        # drawing can number its elements differently, and the review queue and graph would hold both.
+        manifest_key = f"PID_TOPOLOGY_MANIFEST:{document_id}"
+        stored = await asyncio.to_thread(
+            lambda: supabase.table("quarantine_items").select("session_context").eq("content", manifest_key).limit(1).execute()
         )
-        topology = await PIDService().extract_topology(file_bytes, mime_type)
-        topology_source = "vision_model"
-        if topology is None:
-            log.warning("pid.vlm_unavailable_using_fixture", document_id=document_id)
-            with open(fixture_path) as f:
-                topology = json.load(f)
-            topology_source = "demo_fixture"
+        if stored.data:
+            topology = stored.data[0]["session_context"]["topology"]
+            topology_source = stored.data[0]["session_context"]["topology_source"]
+        else:
+            fixture_path = os.path.join(os.path.dirname(__file__), "..", "fixtures", "pid_topology_mock.json")
+            file_bytes = await asyncio.to_thread(
+                lambda: supabase.storage.from_("kairos-vault").download(vault_path)
+            )
+            # The upload route refuses these at once, but only where the PDF library is installed.
+            sheets = await asyncio.to_thread(sheet_count, file_bytes, mime_type)
+            if sheets is not None and sheets != 1:
+                raise ApplicationError(f"P&ID has {sheets} sheets", type="SheetCount", non_retryable=True)
+            topology = await PIDService().extract_topology(file_bytes, mime_type)
+            topology_source = "vision_model"
+            if topology is None:
+                log.warning("pid.vlm_unavailable_using_fixture", document_id=document_id)
+                with open(fixture_path) as f:
+                    topology = json.load(f)
+                topology_source = "demo_fixture"
+            # One manifest item with the full topology JSON — serves GET /topology
+            await asyncio.to_thread(
+                lambda: supabase.table("quarantine_items").insert({
+                    "asset_id": row_asset,
+                    "content": manifest_key,
+                    "input_type": "deviation_flag",
+                    "submitted_by": PIPELINE_SUBMITTER,
+                    "session_context": {
+                        "source_document_id": document_id,
+                        "element_type": "topology_manifest",
+                        "topology": topology,
+                        "topology_source": topology_source,
+                    },
+                }).execute()
+            )
 
         graph = GraphService(_get_neo4j_driver())
-        now = datetime.now(UTC)
+        # Part of each edge's id, so it must be the same on a retry: the clock gave every attempt its own edges.
+        valid_from = datetime.fromisoformat(doc_row["ingested_at"].replace("Z", "+00:00"))
 
         # Merge Document node with pid_topology type so edges can point to it
-        await graph.merge_document_node(document_id, {"document_type": "pid_topology", "authority_level": 3})
+        await graph.merge_document_node(document_id, {"document_type": "pid_topology", "authority_level": authority_level})
 
         # Flatten all topology elements into one iterable
         all_elements = (
@@ -300,49 +345,33 @@ async def run_ocr(
                 "source_document_id": document_id,
             })
 
-            # Unverified edge: Document -[CONTAINS_TOPOLOGY_ELEMENT]-> Concept
-            try:
-                await graph.create_knowledge_edge(
-                    source_id=document_id,
-                    source_label="Document",
-                    target_id=node_id,
-                    target_label="Concept",
-                    relationship_type="CONTAINS_TOPOLOGY_ELEMENT",
-                    valid_from=now,
-                    authority_level=3,
-                    document_id=document_id,
-                    confidence=0.85,
-                    verification_status="unverified",
-                )
-            except Exception as exc:
-                log.warning("pid.edge_create_failed", element_id=elem_id, error=str(exc))
+            # Unverified edge: Document -[CONTAINS_TOPOLOGY_ELEMENT]-> Concept. A failure raises and the
+            # activity retries: swallowed, an engineer could confirm a valve the graph never received.
+            await graph.create_knowledge_edge(
+                source_id=document_id,
+                source_label="Document",
+                target_id=node_id,
+                target_label="Concept",
+                relationship_type="CONTAINS_TOPOLOGY_ELEMENT",
+                valid_from=valid_from,
+                authority_level=authority_level,
+                document_id=document_id,
+                confidence=0.85,
+                verification_status="unverified",
+            )
 
             # Each element → quarantine for human element-by-element engineer verification
             ctx = {k: v for k, v in elem.items() if k != "element_group"}
             ctx["source_document_id"] = document_id
             ctx["element_group"] = elem_group
             await _quarantine_once(supabase, {
-                "asset_id": None,
+                "asset_id": row_asset,
                 "content": f"PID element: {elem_id} ({elem_group})",
                 "input_type": "deviation_flag",
                 "submitted_by": PIPELINE_SUBMITTER,
                 "session_context": ctx,
             }, "source_document_id", document_id)
             element_count += 1
-
-        # One manifest item with the full topology JSON — serves GET /topology
-        await _quarantine_once(supabase, {
-            "asset_id": None,
-            "content": f"PID_TOPOLOGY_MANIFEST:{document_id}",
-            "input_type": "deviation_flag",
-            "submitted_by": PIPELINE_SUBMITTER,
-            "session_context": {
-                "source_document_id": document_id,
-                "element_type": "topology_manifest",
-                "topology": topology,
-                "topology_source": topology_source,
-            },
-        }, "source_document_id", document_id)
 
         await asyncio.to_thread(
             lambda: supabase.table("extraction_jobs").update({
@@ -378,7 +407,7 @@ async def run_ocr(
     from api.services.ocr import ocr_review_reason
 
     review_reason = ocr_review_reason(result)
-    if review_reason and ocr_reviewed_by:
+    if review_reason and review_reason != "page_unread" and ocr_reviewed_by:
         # POST /documents/{id}/ocr-review/release: a person looked at the scan and accepted it. Human
         # authority overrides the gate; the override is logged and audited, never silent.
         log.warning("activity.ocr_gate_released", document_id=document_id, reason=review_reason,
@@ -387,19 +416,29 @@ async def run_ocr(
         review_reason = None
     requires_review = review_reason is not None
 
-    if review_reason == "low_ocr_confidence":
-        # Route to human review — stop the pipeline here
+    if review_reason:
+        # Route to human review — the pipeline stops here. Any span the model doubts holds the document
+        # whatever its average, and so does a page that could not be read at all.
+        error = {
+            "page_unread": (
+                f"Page {result.get('page_unread')} of {result.get('page_count')} could not be read. "
+                "Release the document to read it again, or reject it and upload a clearer copy."
+            ),
+            "low_ocr_confidence": result.get("error") or "OCR confidence below threshold (< 0.5)",
+            "low_confidence_spans": (
+                f"OCR span-confidence gate: {low_confidence_spans} span(s) below 0.7 "
+                f"(min={min_span_confidence:.3f}, overall={overall_confidence:.3f})"
+            ),
+        }[review_reason]
         await asyncio.to_thread(
             lambda: supabase.table("extraction_jobs").update({
                 "pipeline_stage": "review_required",
                 "progress_pct": 20,
                 "ocr_confidence": overall_confidence,
                 "review_pending": 1,
-                "error": result.get("error") or "OCR confidence below threshold (< 0.5)",
+                "error": error,
             }).eq("job_id", job_id).execute()
         )
-
-        # Publish to Redis Stream for human review queue
         redis = _get_redis()
         await asyncio.to_thread(
             lambda: redis.xadd(
@@ -407,47 +446,7 @@ async def run_ocr(
                 {
                     "document_id": document_id,
                     "job_id": job_id,
-                    "reason": "low_ocr_confidence",
-                    "ocr_confidence": str(overall_confidence),
-                    "extraction_method": result.get("extraction_method", "unknown"),
-                    "timestamp": datetime.now(UTC).isoformat(),
-                },
-            )
-        )
-
-        log.warning(
-            "activity.ocr_review_required",
-            document_id=document_id,
-            confidence=overall_confidence,
-        )
-
-    elif review_reason == "low_confidence_spans":
-        # Span-shape gate (D1 = option b): the average-confidence gate above is blind to
-        # partial failures — a scan where most spans are fine but one reads "18.5 bar"
-        # instead of "16.2 bar" can pass at 0.719. A single garbled span is the dangerous
-        # failure mode for safety-critical facts, so any span below _LOW_CONFIDENCE_SPAN
-        # quarantines the document for human review regardless of the overall mean.
-        await asyncio.to_thread(
-            lambda: supabase.table("extraction_jobs").update({
-                "pipeline_stage": "review_required",
-                "progress_pct": 20,
-                "ocr_confidence": overall_confidence,
-                "review_pending": 1,
-                "error": (
-                    f"OCR span-confidence gate: {low_confidence_spans} span(s) below 0.7 "
-                    f"(min={min_span_confidence:.3f}, overall={overall_confidence:.3f})"
-                ),
-            }).eq("job_id", job_id).execute()
-        )
-
-        redis = _get_redis()
-        await asyncio.to_thread(
-            lambda: redis.xadd(
-                "kairos:events:review_required",
-                {
-                    "document_id": document_id,
-                    "job_id": job_id,
-                    "reason": "low_confidence_spans",
+                    "reason": review_reason,
                     "ocr_confidence": str(overall_confidence),
                     "low_confidence_spans": str(low_confidence_spans),
                     "min_span_confidence": str(min_span_confidence),
@@ -456,13 +455,14 @@ async def run_ocr(
                 },
             )
         )
-
         log.warning(
-            "activity.ocr_span_gate_triggered",
+            "activity.ocr_review_required",
             document_id=document_id,
+            reason=review_reason,
+            overall_confidence=overall_confidence,
             low_confidence_spans=low_confidence_spans,
             min_span_confidence=min_span_confidence,
-            overall_confidence=overall_confidence,
+            page_unread=result.get("page_unread"),
         )
 
     else:
@@ -558,16 +558,6 @@ async def link_to_graph(
     )
     alias_map = {row["alias"]: row["canonical_asset_id"] for row in (alias_result.data or [])}
 
-    # Also map canonical asset_ids to themselves so tags that directly match a
-    # canonical ID (e.g. "P-101") resolve without needing an alias_map entry.
-    canonical_result = await asyncio.to_thread(
-        lambda: supabase.table("assets").select("asset_id").execute()
-    )
-    for row in (canonical_result.data or []):
-        cid = row["asset_id"]
-        alias_map.setdefault(cid, cid)
-        alias_map.setdefault(cid.upper().replace(" ", ""), cid)
-
     doc_meta = await asyncio.to_thread(
         lambda: supabase.table("documents")
         .select("document_type, occurred_at, ingested_at, access_tags")
@@ -578,6 +568,19 @@ async def link_to_graph(
     from api.services import tenant
 
     showcase_doc = tenant.is_demo_id(asset_id) or tenant.is_demo_document(doc_row)
+    if not showcase_doc:  # a showcase alias must not capture the same tag in a real document
+        alias_map = {a: c for a, c in alias_map.items() if not tenant.is_demo_id(c)}
+
+    # Also map canonical asset_ids to themselves so tags that directly match a
+    # canonical ID (e.g. "P-101") resolve without needing an alias_map entry.
+    canonical_result = await asyncio.to_thread(
+        lambda: supabase.table("assets").select("asset_id").execute()
+    )
+    for row in (canonical_result.data or []):
+        cid = row["asset_id"]
+        alias_map.setdefault(cid, cid)
+        alias_map.setdefault(cid.upper().replace(" ", ""), cid)
+
     doc_type = doc_row.get("document_type", "unknown")
     await graph.merge_document_node(document_id, {"authority_level": authority_level, "document_type": doc_type})
 
@@ -693,6 +696,8 @@ async def link_to_graph(
                                 "ingested_ts": _ingested_str,
                                 "lag_minutes": round(_lag, 2),
                                 "note": "observation only — valid_from uses the source timestamp",
+                                # A showcase document's id carries no DEMO- prefix, so `scope_audit` needs the marker.
+                                **({"tenant": "demo"} if showcase_doc else {}),
                             },
                         }).execute()
                     )
@@ -758,6 +763,7 @@ async def link_to_graph(
                                     "cross-system drift on the ingestion path — reported only; "
                                     "valid_from still uses this document's own source timestamp"
                                 ),
+                                **({"tenant": "demo"} if showcase_doc else {}),
                             },
                         }).execute()
                     )
@@ -909,7 +915,9 @@ async def link_to_graph(
             reference = ner.is_reference_identifier(raw_tag)
             if reference:
                 log.info("link.reference_identifier_skipped", document_id=document_id, tag=raw_tag)
-            if asset_id and not reference:
+            # A showcase document proposes none: an alias is unique across both plants, so its guess would
+            # hold a tag the real plant may need.
+            if asset_id and not reference and not showcase_doc:
                 try:
                     normalized = raw_tag.strip().upper().replace(" ", "")
                     await asyncio.to_thread(
@@ -1110,9 +1118,45 @@ async def index_text(
     return {"indexed": True}
 
 
+async def _reapply_supersession(document_id: str) -> None:
+    """Close what this run just wrote if the document was superseded while it was being read.
+
+    Superseding closes the graph edges and flags both indexes at that moment; a pipeline still running
+    then wrote them back as current. This is the last step of every run, after all its writes, so
+    whichever of the two finishes second closes them.
+    """
+    from elasticsearch import NotFoundError
+
+    from api.config import Settings
+    from api.services import tenant
+    from api.services.graph import GraphService
+    from api.services.vector_store import VectorStoreService
+
+    row = await asyncio.to_thread(
+        lambda: _get_supabase().table("documents").select("status, access_tags").eq("document_id", document_id).limit(1).execute()
+    )
+    if not row.data or row.data[0].get("status") != "superseded":
+        return
+    settings = Settings()
+    showcase = tenant.is_demo_document(row.data[0])
+    await GraphService(_get_neo4j_driver()).close_validity_windows_for_document(document_id, datetime.now(UTC))
+    try:
+        await _get_es_client().update(
+            index=tenant.store_for(settings.ELASTICSEARCH_INDEX_DOCUMENTS, demo=showcase),
+            id=document_id, body={"doc": {"status": "superseded"}},
+        )
+    except NotFoundError:
+        pass  # a drawing, or a run that stopped before indexing
+    await VectorStoreService(_get_qdrant_client(), settings).mark_superseded(
+        tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, demo=showcase), document_id
+    )
+    log.warning("activity.superseded_during_ingest", document_id=document_id)
+
+
 @activity.defn
 async def mark_complete(job_id: str, document_id: str) -> None:
     """Sets pipeline_stage to 'complete' and progress to 100 in extraction_jobs."""
+    await _reapply_supersession(document_id)
     supabase = _get_supabase()
     await asyncio.to_thread(
         lambda: supabase.table("extraction_jobs").update({
@@ -1124,9 +1168,44 @@ async def mark_complete(job_id: str, document_id: str) -> None:
     log.info("activity.pipeline_complete", document_id=document_id, job_id=job_id)
 
 
+@activity.defn
+async def mark_failed(job_id: str, document_id: str, error: str) -> None:
+    """Sets pipeline_stage to 'failed' with a reason a person can act on. Uploading the same file again
+    re-runs it (POST /documents/ingest). Without this a run that gave up showed as in progress for good."""
+    await asyncio.to_thread(
+        lambda: _get_supabase().table("extraction_jobs").update({
+            "pipeline_stage": "failed", "error": error,
+        }).eq("job_id", job_id).execute()
+    )
+    log.error("activity.pipeline_failed", document_id=document_id, job_id=job_id, error=error)
+    await _reapply_supersession(document_id)
+
+
 # =============================================================================
 # Workflow — orchestrates all activities with early-exit on review_required
 # =============================================================================
+
+_STEP = {
+    "store_in_vault": "checking the stored file",
+    "run_ocr": "reading the document",
+    "run_ner": "extracting entities",
+    "link_to_graph": "linking it to the knowledge graph",
+    "index_vectors": "indexing it for search",
+    "index_text": "indexing it for search",
+    "mark_complete": "finishing",
+}
+
+
+def _failure_reason(exc: ActivityError) -> str:
+    if getattr(exc.cause, "type", None) == "BadFile":
+        return "The stored file is missing from the vault or does not match its recorded fingerprint. Nothing was extracted."
+    if getattr(exc.cause, "type", None) == "SheetCount":
+        return "A P&ID is read one sheet at a time and this file has more than one. Split it and upload each sheet."
+    return (
+        f"Extraction stopped while {_STEP.get(exc.activity_type, 'processing the document')}. "
+        "The file is safe in the vault. Upload the same file again to retry."
+    )
+
 
 @workflow.defn
 class DocumentIngestionWorkflow:
@@ -1140,6 +1219,22 @@ class DocumentIngestionWorkflow:
 
     @workflow.run
     async def run(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await self._run(params)
+        except ActivityError as exc:
+            if not is_cancelled_exception(exc):
+                await self._mark_failed(params, _failure_reason(exc))
+            raise
+
+    async def _mark_failed(self, params: dict[str, Any], error: str) -> None:
+        await workflow.execute_activity(
+            mark_failed,
+            args=[params["job_id"], params["document_id"], error],
+            start_to_close_timeout=timedelta(minutes=1),
+            retry_policy=DEFAULT_RETRY,
+        )
+
+    async def _run(self, params: dict[str, Any]) -> dict[str, Any]:
         document_id = params["document_id"]
         vault_path = params.get("vault_path")
         if not vault_path:
@@ -1151,7 +1246,7 @@ class DocumentIngestionWorkflow:
         document_type = params.get("document_type", "unknown")
         job_id = params["job_id"]
 
-        workflow.logger.info("document_pipeline.started", document_id=document_id)
+        workflow.logger.info("document_pipeline.started document_id=%s", document_id)
 
         # ── Step 1: Verify vault integrity ──────────────────────────────────
         vault_result = await workflow.execute_activity(
@@ -1178,9 +1273,9 @@ class DocumentIngestionWorkflow:
                 retry_policy=DEFAULT_RETRY,
             )
             workflow.logger.info(
-                "document_pipeline.pid_topology_complete",
-                document_id=document_id,
-                elements=ocr_result.get("element_count", 0),
+                "document_pipeline.pid_topology_complete document_id=%s elements=%s",
+                document_id,
+                ocr_result.get("element_count", 0),
             )
             return {
                 "document_id": document_id,
@@ -1239,6 +1334,15 @@ class DocumentIngestionWorkflow:
             ),
         )
 
+        if graph_result.get("circuit_breaker_halted"):
+            # Searchable, but no asset links were written. `complete` here hid that for good.
+            await self._mark_failed(params, (
+                "Indexed for search, but not linked to its assets: linking is paused for "
+                f"{', '.join(graph_result['halted_classes'])} after unusual extraction results. "
+                "Upload the same file again once linking resumes."
+            ))
+            return {"document_id": document_id, "status": "failed", "reason": "circuit_breaker_halted"}
+
         # ── Step 7: Mark complete in Supabase ───────────────────────────────
         await workflow.execute_activity(
             mark_complete,
@@ -1247,7 +1351,7 @@ class DocumentIngestionWorkflow:
             retry_policy=DEFAULT_RETRY,
         )
 
-        workflow.logger.info("document_pipeline.complete", document_id=document_id)
+        workflow.logger.info("document_pipeline.complete document_id=%s", document_id)
         return {
             "document_id": document_id,
             "sha256": vault_result["sha256"],

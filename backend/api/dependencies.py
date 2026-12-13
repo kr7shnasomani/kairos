@@ -6,8 +6,11 @@ Provides shared clients as FastAPI dependencies (injected per-request or applica
 import asyncio
 import hashlib
 import hmac
+import os
 import time
 import uuid
+from base64 import b64decode
+from ssl import DER_cert_to_PEM_cert
 from typing import Annotated
 
 import redis.asyncio as aioredis
@@ -15,14 +18,17 @@ import structlog
 from elasticsearch import AsyncElasticsearch
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from gotrue.errors import AuthApiError, AuthInvalidJwtError
+from fastapi.security.utils import get_authorization_scheme_param
 from neo4j import AsyncDriver, AsyncGraphDatabase
 from qdrant_client import AsyncQdrantClient
 from supabase import Client, create_client
+from supabase_auth.errors import AuthApiError, AuthInvalidJwtError
 from temporalio.client import Client as TemporalClient
+from temporalio.service import TLSConfig
 
 from api.config import Settings, get_settings
 from api.services import tenant
+from api.services.http import forget_shared_client
 
 log = structlog.get_logger(__name__)
 
@@ -107,15 +113,34 @@ ElasticsearchDep = Annotated[AsyncElasticsearch, Depends(get_es_client)]
 _redis_client: aioredis.Redis | None = None
 
 
+class _ReleasingPool(aioredis.BlockingConnectionPool):
+    """Closes a connection after each use. A sleeping Lambda copy would keep it open, and some 13 copies
+    then used up what Redis Cloud's 30 leave beside the server; opening one takes about 5 ms."""
+
+    async def release(self, connection) -> None:
+        # Not waiting for the close: a close that timed out or was cancelled never gave the slot back, and after
+        # five of those every Redis call in this copy failed.
+        await connection.disconnect(nowait=True)
+        await super().release(connection)
+
+
 async def get_redis(settings: SettingsDep) -> aioredis.Redis:
     global _redis_client
     if _redis_client is None:
-        _redis_client = aioredis.from_url(
+        # Redis Cloud's free plan refuses the 31st connection, and Celery holds about 11 of them. Five
+        # shared ones are plenty for calls of a few ms: a caller waits for a free one, it does not open
+        # another. The timeouts keep a stalled connection from hanging the rate limiter, so every request.
+        pool = _ReleasingPool if "AWS_LAMBDA_FUNCTION_NAME" in os.environ else aioredis.BlockingConnectionPool
+        _redis_client = aioredis.Redis.from_pool(pool.from_url(
             settings.REDIS_URL,
+            max_connections=5,
+            timeout=2,
+            socket_connect_timeout=2,
+            socket_timeout=2,
             password=settings.REDIS_PASSWORD or None,
             db=settings.REDIS_DB_CACHE,
             decode_responses=True,
-        )
+        ))
     return _redis_client
 
 
@@ -129,12 +154,29 @@ RedisDep = Annotated[aioredis.Redis, Depends(get_redis)]
 _temporal_client: TemporalClient | None = None
 
 
+def _temporal_tls(settings: Settings) -> TLSConfig | None:
+    """The certificate that lets a caller outside the server in, or None for a plain connection.
+
+    One half without the other is refused, not ignored: it would quietly connect without the lock.
+    """
+    if not settings.TEMPORAL_TLS_CERT and not settings.TEMPORAL_TLS_KEY:
+        return None
+    if not settings.TEMPORAL_TLS_CERT or not settings.TEMPORAL_TLS_KEY:
+        raise ValueError("TEMPORAL_TLS_CERT and TEMPORAL_TLS_KEY must be set together")
+    # Without PEM's header lines, because Lambda allows 4 KB of settings in all.
+    return TLSConfig(
+        client_cert=DER_cert_to_PEM_cert(b64decode(settings.TEMPORAL_TLS_CERT)).encode(),
+        client_private_key=f"-----BEGIN PRIVATE KEY-----\n{settings.TEMPORAL_TLS_KEY}\n-----END PRIVATE KEY-----\n".encode(),
+    )
+
+
 async def get_temporal_client(settings: SettingsDep) -> TemporalClient:
     global _temporal_client
     if _temporal_client is None:
         _temporal_client = await TemporalClient.connect(
             settings.TEMPORAL_ADDRESS,
             namespace=settings.TEMPORAL_NAMESPACE,
+            tls=_temporal_tls(settings),
         )
     return _temporal_client
 
@@ -168,6 +210,14 @@ SupabaseDep = Annotated[Client, Depends(get_supabase)]
 # =============================================================================
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def bearer_token(request: Request) -> str | None:
+    """The bearer token exactly as `bearer_scheme` reads it (scheme case-insensitive). The fences and
+    the OPA middleware each compared a case-sensitive "Bearer " prefix, so `bearer <token>` reached the route
+    as the real user while every fence saw nobody."""
+    scheme, token = get_authorization_scheme_param(request.headers.get("Authorization"))
+    return token if scheme.lower() == "bearer" and token else None
 
 # --- Verified-token cache -----------------------------------------------------
 # ponytail: tiny in-process TTL cache so a valid token skips the Supabase Auth
@@ -250,6 +300,9 @@ def auth_metadata(user) -> dict:
     return dict(user.app_metadata or {})
 
 
+_MAX_TOKEN_CHARS = 8192
+
+
 async def resolve_token(token: str, settings: Settings) -> dict | None:
     """Verify a bearer token and return the Kairos user dict, or None if it is not valid.
 
@@ -268,6 +321,11 @@ async def resolve_token(token: str, settings: Settings) -> dict | None:
     # compare_digest: a `==` on a never-expiring admin key leaks its prefix through timing.
     if settings.INTERNAL_API_KEY and hmac.compare_digest(token.encode(), settings.INTERNAL_API_KEY.encode()):
         return {"user_id": "service-kairos-connector", "email": "connector@internal", "role": "admin", "site_id": "SITE_001", "sub": "service-connector"}
+
+    # A Supabase access token is about 1 KB. A huge one made Supabase's edge answer 520, which reads
+    # as an outage (503) and is never remembered, so each such request cost a round-trip.
+    if len(token) > _MAX_TOKEN_CHARS:
+        return None
 
     # Fast path: recently-verified token — skips the Supabase Auth round-trip. The middleware
     # runs before the dependency, so it populates this and the dependency reads it back: one
@@ -308,7 +366,8 @@ async def _verify_token(token: str, settings: Settings) -> dict | None:
         code = getattr(exc, "status", None)
         if isinstance(exc, AuthInvalidJwtError) or code in (401, 403):
             _remember_rejection(token)
-        elif not code or code >= 500:
+        # 429 is Supabase rate-limiting us, not a verdict on the token: answering 401 signed users out.
+        elif not code or code >= 500 or code == 429:
             log.warning("auth.check_unavailable", error=str(exc), status=code)
             raise AuthUnavailable() from exc
         log.info("auth.token_rejected", error=str(exc))
@@ -339,23 +398,28 @@ async def _verify_token(token: str, settings: Settings) -> dict | None:
     return user_dict
 
 
-async def close_store_clients() -> None:
-    """Close the pooled store clients on shutdown. Each close is best effort: one failing must not
-    leave the others open. They used to be dropped with the loop, cutting live connections."""
-    global _neo4j_driver, _qdrant_client, _es_client, _redis_client
-    for name, client, close in (
+def take_store_clients() -> list[tuple[str, object, str]]:
+    """Forget the pooled clients, so the next use of each opens a new one, and return those to close."""
+    global _neo4j_driver, _qdrant_client, _es_client, _redis_client, _temporal_client, _supabase_client
+    taken = [
         ("neo4j", _neo4j_driver, "close"),
         ("qdrant", _qdrant_client, "close"),
         ("elasticsearch", _es_client, "close"),
         ("redis", _redis_client, "aclose"),
-    ):
-        if client is None:
-            continue
+        ("http", forget_shared_client(), "aclose"),
+    ]
+    _neo4j_driver = _qdrant_client = _es_client = _redis_client = _temporal_client = _supabase_client = None
+    return [entry for entry in taken if entry[1] is not None]
+
+
+async def close_clients(clients: list[tuple[str, object, str]]) -> None:
+    """Each close is best effort: one failing must not leave the others open. They used to be dropped
+    with the loop, cutting live connections."""
+    for name, client, close in clients:
         try:
-            await getattr(client, close)()
+            await asyncio.wait_for(getattr(client, close)(), timeout=5)
         except Exception as exc:  # noqa: BLE001 — shutdown must finish
             log.warning("shutdown.client_close_failed", client=name, error=repr(exc))
-    _neo4j_driver = _qdrant_client = _es_client = _redis_client = None
 
 
 async def get_current_user(
@@ -404,10 +468,10 @@ async def demo_write_fence(request: Request, settings: SettingsDep) -> None:
     """
     if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
         return
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
+    token = bearer_token(request)
+    if not token:
         return
-    user = await resolve_token(auth[7:], settings)
+    user = await resolve_token(token, settings)
     if not tenant.is_demo_user(user):
         return
     route = request.scope.get("route")
@@ -423,13 +487,18 @@ async def showcase_read_fence(request: Request, settings: SettingsDep, supabase:
     that already knows an id (`/assets/DEMO-P-1101A`, a showcase document id). The demo role is untouched,
     and so is a request with no path parameter (nothing to look up).
     """
-    if request.method not in ("GET", "HEAD") or not request.path_params:
+    # A redacted export is a read sent as POST (it carries options), so it is fenced like one.
+    # The routed path: `request.url.path` is rebuilt from the Host header, so a crafted Host skipped the fence.
+    reads = request.method in ("GET", "HEAD") or (request.method == "POST" and request.scope["path"].endswith("/redacted"))
+    if not reads or not request.path_params:
         return
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
+    token = bearer_token(request)
+    if not token:
         return
-    user = await resolve_token(auth[7:], settings)
-    if tenant.sees_showcase(user):
+    user = await resolve_token(token, settings)
+    # No user: the route answers 401. Looking the id up first told an anonymous caller which ids are
+    # showcase records (404 here, 401 otherwise) and spent a store read per request.
+    if user is None or tenant.sees_showcase(user):
         return
     if await tenant.names_showcase_record(supabase, request.path_params):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
@@ -520,6 +589,20 @@ demo_promote_cap = _demo_cap("promote")
 demo_answer_cap = _demo_cap("answer")
 
 
+# Authority 1-3 (regulatory, engineering, OEM) outranks everything in retrieval and clears the safety
+# gate, so only these roles may assert it. Others are capped, never rejected, and the response says so.
+AUTHORITY_ASSERT_ROLES = frozenset({"admin", "reliability"})
+CAPPED_AUTHORITY_LEVEL = 4
+
+
+def allowed_authority(current_user: dict, requested: int) -> int:
+    """The authority level this caller may put on a document or a promoted fact.
+
+    The role itself, not `tenant.has_role`: the public demo account passes as reliability there, and what
+    it filed at level 1 cleared the safety gate for every account reading the showcase."""
+    return requested if current_user.get("role") in AUTHORITY_ASSERT_ROLES else max(requested, CAPPED_AUTHORITY_LEVEL)
+
+
 def require_role(*roles: str):
     """
     Dependency factory: raises 403 if the current user's role is not in `roles`.
@@ -557,8 +640,9 @@ def site_scope(current_user: dict, requested: str | None, *, write: bool = False
     - An account with no `site_id` gets nothing. Fail closed: a blank site used to mean
       "no filter" — i.e. every site — which is exactly backwards.
 
-    ponytail: single-site MVP, so this is the whole tenancy boundary for reads that already
-    carry a site axis. Search/documents have no site column yet — see the note in status.md.
+    ponytail: single-site MVP, so this is the whole tenancy boundary for reads that carry a site
+    axis. Search filters documents on `access_tags.site_id` (`routers/search._site_visible`); the audit
+    log has no site column (accepted).
     """
     # The demo role reads every site, real and showcase, exactly as admin does. What it may WRITE is
     # restricted separately, to showcase rows (`services/tenant.py`).
@@ -614,6 +698,27 @@ def valid_quarantine_item_id(item_id: str) -> str:
 
 
 QuarantineItemIdDep = Annotated[str, Depends(valid_quarantine_item_id)]
+
+
+def _uuid_or_404(value: str, label: str) -> str:
+    """The same guard for the other UUID-keyed records: a malformed id is a missing one, not a 500."""
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{label} '{value}' not found") from None
+    return value
+
+
+def valid_brief_id(brief_id: str) -> str:
+    return _uuid_or_404(brief_id, "Brief")
+
+
+def valid_conflict_id(conflict_id: str) -> str:
+    return _uuid_or_404(conflict_id, "Conflict")
+
+
+BriefIdDep = Annotated[str, Depends(valid_brief_id)]
+ConflictIdDep = Annotated[str, Depends(valid_conflict_id)]
 
 
 def valid_offboarding_session_id(session_id: str) -> str:

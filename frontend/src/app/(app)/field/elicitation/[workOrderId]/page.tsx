@@ -81,6 +81,11 @@ function isOffline(err: unknown): boolean {
   return (typeof navigator !== "undefined" && navigator.onLine === false) || err instanceof TypeError;
 }
 
+/** The id on one line: its hyphens are break points, so "WO-DEMO-0040" split as "WO-" and "DEMO-0040". */
+function WoId({ id }: { id: string }) {
+  return <span className="whitespace-nowrap">{id}</span>;
+}
+
 export default function ElicitationPage() {
   const workOrderId = decodeSegment(useParams<{ workOrderId: string }>().workOrderId);
   const state = useFetch(() => getElicitationQuestions(workOrderId), [workOrderId]);
@@ -123,7 +128,7 @@ export default function ElicitationPage() {
     return frame(<CardSkeleton lines={6} label="Loading questions" />);
   }
   if (state.status === "error" && isNotFound(state.error)) {
-    return frame(<EmptyState message={`There are no questions for work order ${workOrderId}.`} action={{ label: "Back to briefs", href: "/briefs" }} />);
+    return frame(<EmptyState message={<>There are no questions for work order <WoId id={workOrderId} />.</>} action={{ label: "Back to briefs", href: "/briefs" }} />);
   }
   if (state.status === "error") {
     return frame(
@@ -137,10 +142,10 @@ export default function ElicitationPage() {
   const session = state.data;
   const questions = session?.questions ?? [];
   if (session?.status === "completed" && !submitted) {
-    return frame(<EmptyState message={`The questions for work order ${workOrderId} have already been answered.`} action={{ label: "Back to briefs", href: "/briefs" }} />);
+    return frame(<EmptyState message={<>The questions for work order <WoId id={workOrderId} /> have already been answered.</>} action={{ label: "Back to briefs", href: "/briefs" }} />);
   }
   if (!questions.length) {
-    return frame(<EmptyState message={`The questions for work order ${workOrderId} are not ready yet. Check back after the job is closed out.`} action={{ label: "Back to briefs", href: "/briefs" }} />);
+    return frame(<EmptyState message={<>The questions for work order <WoId id={workOrderId} /> are not ready yet. Check back after the job is closed out.</>} action={{ label: "Back to briefs", href: "/briefs" }} />);
   }
 
   if (submitted) {
@@ -157,7 +162,7 @@ export default function ElicitationPage() {
         <h2 className="mt-4 text-title font-semibold">{queued ? "Responses saved on this device" : "Responses submitted"}</h2>
         <p className="mt-2 text-body leading-relaxed text-muted">
           {queued
-            ? "You're offline. The answers are stored on this device and will be sent when the connection returns."
+            ? "You're offline. The answers are stored on this device and will be sent the next time Kairos is open here with a connection. Do not sign out before then."
             : "Your answers are in the review queue. An engineer reviews them before they become governed knowledge."}
         </p>
         <ButtonLink className="mt-5" href="/briefs">Back to briefs</ButtonLink>
@@ -202,7 +207,7 @@ export default function ElicitationPage() {
         return;
       }
       try {
-        await enqueueWrite(`/elicitation/${encodeURIComponent(workOrderId)}/responses`, "POST", { responses, submission_id: submissionId });
+        await enqueueWrite(`/elicitation/${encodeURIComponent(workOrderId)}/responses`, "POST", { responses, submission_id: submissionId }, `work order ${workOrderId}`);
         setQueued(true);
         setSubmitted(true);
       } catch {
@@ -284,7 +289,7 @@ export default function ElicitationPage() {
           </div>
           <div className="mt-4 border-t border-line pt-4">
             <p className="text-label font-semibold text-ink">Works offline</p>
-            <p className="mt-1.5 text-caption leading-relaxed text-muted">If this device is offline when you submit, the answers are stored on it and sent when the connection returns.</p>
+            <p className="mt-1.5 text-caption leading-relaxed text-muted">If this device is offline when you submit, the answers are stored on it and sent the next time Kairos is open with a connection.</p>
           </div>
         </aside>
       </div>

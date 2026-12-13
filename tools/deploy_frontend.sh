@@ -26,6 +26,4 @@ HASH=$(frontend_hash)
 vercel deploy --prod --yes --scope "$VERCEL_SCOPE"
 printf '%s\n' "$HASH" > .vercel/deployed-frontend.sha
 
-curl -s -m 20 "$WEB_URL/login" | grep -q "Explore the live demo" && echo "verified: demo button is live" \
-  || echo "WARNING: the demo button is not on the live login page" >&2
 echo "recorded frontend hash $HASH. next: tools/sync_check.sh"

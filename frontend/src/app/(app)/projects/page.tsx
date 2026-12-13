@@ -143,7 +143,7 @@ function Portfolio() {
                   key={group.equipment_class}
                   label={group.equipment_class === UNCLASSIFIED ? "Not linked to equipment" : triggerLabel(group.equipment_class)}
                   count={group.equipment_class === UNCLASSIFIED ? group.documents.length : group.assets.length}
-                  unit={group.equipment_class === UNCLASSIFIED ? "documents" : "assets"}
+                  unit={group.equipment_class === UNCLASSIFIED ? "document" : "asset"}
                   active={active === group.equipment_class}
                   onClick={() => choose(group.equipment_class)}
                 />
@@ -179,7 +179,7 @@ function PortfolioMetric({ value, label, tone, className = "" }: { value: number
   );
 }
 
-function ClassButton({ label, count, unit = "assets", active, onClick }: { label: string; count: number; unit?: string; active: boolean; onClick: () => void }) {
+function ClassButton({ label, count, unit = "asset", active, onClick }: { label: string; count: number; unit?: string; active: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -193,7 +193,7 @@ function ClassButton({ label, count, unit = "assets", active, onClick }: { label
       <span>{label}</span>
       <span className="tabular text-label">
         {count}
-        <span className="sr-only"> {unit}</span>
+        <span className="sr-only"> {count === 1 ? unit : `${unit}s`}</span>
       </span>
     </button>
   );

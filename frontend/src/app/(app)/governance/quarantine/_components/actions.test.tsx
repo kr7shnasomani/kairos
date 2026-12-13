@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuarantineItem } from "@/lib/types";
 import { ActionModals } from "./actions";
@@ -10,7 +10,27 @@ vi.mock("@/lib/api", () => ({
   resolveDeviationFlag: vi.fn(),
 }));
 
+let demo = false;
+vi.mock("@/components/use-role", () => ({ useIsDemo: () => demo }));
+
 const flag = { item_id: "q-1", asset_id: "EQ-101", input_type: "deviation_flag", review_status: "pending" } as QuarantineItem;
+
+describe("promote", () => {
+  afterEach(() => { demo = false; cleanup(); });
+  const offered = () => {
+    render(<ActionModals item={flag} mode="promote" busy={false} onClose={vi.fn()} run={vi.fn()} />);
+    return within(screen.getByLabelText("Authority level")).getAllByRole("option").map((o) => o.textContent);
+  };
+
+  it("offers every authority level to a role that may assert it", () => {
+    expect(offered()).toEqual(["L1", "L2", "L3", "L4", "L5"]);
+  });
+
+  it("offers the demo account only the levels the API will keep", () => {
+    demo = true;
+    expect(offered()).toEqual(["L4", "L5"]);
+  });
+});
 
 describe("resolve deviation", () => {
   afterEach(cleanup);

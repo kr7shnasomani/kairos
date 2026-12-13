@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useMemo } from "react";
 import type { CircuitBreakerEntry } from "@/lib/types";
 import { getCircuitBreaker } from "@/lib/api";
-import { Button, DataTable, EmptyState, MetricCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
 import { Card } from "@/components/ui-card";
 import { BarList } from "@/components/charts/bar-list";
 import { ChartSkeleton } from "@/components/skeleton";
@@ -32,9 +32,6 @@ const COLUMNS: TableColumn<BreakerRow>[] = [
 export default function CircuitBreakerPage() {
   const state = useFetch(getCircuitBreaker);
   const loading = state.status === "loading";
-  // Live-only: no fixture fallback. This used to be `state.data ?? FIXTURE`, which invented
-  // halted breakers for Valve and Separator — fabricated governance state on a page whose
-  // entire purpose is reporting whether extraction has actually been halted.
   const cb = state.status === "live" ? state.data : null;
   const states = useMemo(() => cb?.states ?? [], [cb]);
   const halted = states.filter((e) => e.halted);
@@ -67,10 +64,10 @@ export default function CircuitBreakerPage() {
       ) : (
       <>
       <div data-testid="circuit-summary" className="mt-5 mesh stagger grid-cols-2 lg:grid-cols-4">
-        <MetricCard label="Halted" value={cb ? halted.length : null} tone={!cb ? "neutral" : halted.length > 0 ? "danger" : "verified"} sub={cb && halted.length === 0 ? "All classes clear" : undefined} loading={loading} />
-        <MetricCard label="Watched classes" value={cb ? states.length : null} loading={loading} />
-        <MetricCard label="Max z-score" value={cb && maxZ !== null ? `${fmtNum(maxZ, 1)}σ` : null} tone={maxZ !== null && maxZ > 2 ? "caution" : "neutral"} loading={loading} />
-        <MetricCard label="Corrections 7d" value={cb ? overrides : null} tone={overrides > 0 ? "caution" : "neutral"} loading={loading} />
+        <KpiCard label="Halted" value={cb ? halted.length : null} tone={!cb ? "neutral" : halted.length > 0 ? "danger" : "verified"} sub={cb && halted.length === 0 ? "All classes clear" : undefined} loading={loading} />
+        <KpiCard label="Watched classes" value={cb ? states.length : null} loading={loading} />
+        <KpiCard label="Max z-score" value={cb && maxZ !== null ? `${fmtNum(maxZ, 1)}σ` : null} tone={maxZ !== null && maxZ > 2 ? "caution" : "neutral"} loading={loading} />
+        <KpiCard label="Corrections 7d" value={cb ? overrides : null} tone={overrides > 0 ? "caution" : "neutral"} loading={loading} />
       </div>
 
       <Card className="mt-4 p-4 shadow-sm">

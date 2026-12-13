@@ -8,6 +8,7 @@ import { AuthorityBadge, SourceChip, StatusBadge, Timeline, type TimelineEvent, 
 import { statusTone } from "@/lib/status-tone";
 import { BlastRadiusPanel, SupersedeAction } from "@/components/lazy";
 import { ExtractFormAction } from "./extract-form-action";
+import { DemoFence } from "@/components/demo-fence";
 import { ExtractionPanel } from "./extraction-panel";
 import { OcrReviewActions } from "./ocr-review-actions";
 import { ViewFileLink } from "@/components/view-file-link";
@@ -100,7 +101,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
         ))}
       </div>
 
-      {/* The OCR gate (D1) stopped this document: nothing from it was indexed or linked, so saying
+      {/* The OCR gate stopped this document: nothing from it was indexed or linked, so saying
           so here is the difference between "held for review" and "a document with no facts". */}
       {status?.stage === "review_required" && (
         <div data-testid="ocr-review-held" role="status" className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_9%,var(--surface))] p-4">
@@ -110,6 +111,14 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
             {" "}Its text has not been indexed or linked into the knowledge graph, so it contributes no facts until a person reviews the scan.
           </p>
           <OcrReviewActions documentId={d.document_id} />
+        </div>
+      )}
+      {status?.stage === "failed" && (
+        <div data-testid="extraction-failed" role="status" className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_9%,var(--surface))] p-4">
+          <p className="text-body font-semibold text-caution">Extraction did not finish</p>
+          <p className="mt-1 text-caption text-muted">
+            {status.details ?? "The file is safe in the vault. Upload the same file again to retry."}
+          </p>
         </div>
       )}
       {status?.stage === "rejected" && (
@@ -212,13 +221,18 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
             )}
           </section>
 
-          <RedactedExport documentId={d.document_id} />
-
-          {d.mime_type === "application/pdf" && <ExtractFormAction documentId={d.document_id} />}
+          <DemoFence showcase={!!d.showcase}>
+            <RedactedExport documentId={d.document_id} />
+            {d.mime_type === "application/pdf" && <ExtractFormAction documentId={d.document_id} />}
+          </DemoFence>
 
       {/* Supersede only an active document: offered on a superseded one, the flow ingested the
           replacement first and then failed, leaving an extra active document behind. */}
-      {d.status === "active" && <SupersedeAction documentId={d.document_id} assetId={d.asset_links?.[0] ?? null} />}
+      {d.status === "active" && (
+        <DemoFence showcase={!!d.showcase}>
+          <SupersedeAction documentId={d.document_id} assetId={d.asset_links?.[0] ?? null} />
+        </DemoFence>
+      )}
         </aside>
       </div>
     </div>

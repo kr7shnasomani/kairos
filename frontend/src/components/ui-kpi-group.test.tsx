@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { KpiGroup } from "./ui";
 
-describe("KpiGroup — review item 9", () => {
+describe("KpiGroup", () => {
   it("renders the total in a region separate from the breakdown", () => {
     render(
       <KpiGroup

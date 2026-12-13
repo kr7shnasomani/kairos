@@ -99,7 +99,7 @@ describe("EventDetailPage", () => {
     await act(async () => render(<EventDetailPage params={Promise.resolve({ id: event.event_id })} />));
 
     expect(await screen.findByText("Kiran Joshi")).toBeInTheDocument();
-    expect(screen.getByText("Assigned technician ID")).toBeInTheDocument();
+    expect(screen.getByText("Assigned technician")).toBeInTheDocument(); // a name, so no "ID"
     expect(screen.getByText("A-1, A-2")).toBeInTheDocument();
     expect(screen.getByText("Hot work")).toBeInTheDocument();
     expect(screen.queryByText("Event type")).not.toBeInTheDocument();

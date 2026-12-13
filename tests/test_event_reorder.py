@@ -53,7 +53,7 @@ def test_ptw_is_exempt_from_the_hold_and_leaves_other_briefs_alone():
     """The safety-critical exemption. A held PTW brief is worse than no buffering at all —
     the permit would already be issued by the time the brief arrived. And it must not cancel the
     technician's work-order brief: different recipient, different brief."""
-    ptw = SOURCE[SOURCE.index("PTW events always trigger"):]
+    ptw = SOURCE[SOURCE.index("async def ingest_ptw"):]
     ptw = ptw[: ptw.index("@router.post", 10)] if "@router.post" in ptw[10:] else ptw
     assert "countdown" not in ptw, "PTW must not be delayed by the late-arrival window"
     assert "control.revoke(" not in ptw, "a PTW must not cancel another event's pending brief"
@@ -262,7 +262,8 @@ def _brief(brief_id, trigger, priority="normal"):
     from api.models.brief import Brief
 
     return Brief(
-        brief_id=brief_id, trigger_event_id="e", trigger_event_type=trigger, asset_id="EQ-1",
+        # One trigger event per brief: `deliver` derives the stored id from it.
+        brief_id=brief_id, trigger_event_id=f"evt-{brief_id}", trigger_event_type=trigger, asset_id="EQ-1",
         recipient_user_id="tech-1", priority=priority, headline="h", body="b", confidence=0.8,
     )
 
@@ -282,16 +283,96 @@ def test_cooldown_does_not_suppress_the_recurring_failure_brief():
 
     async def run():
         engine = _engine()
-        assert await engine.deliver(_brief("b1", "work_order_created"), None) == "b1"
-        return await engine.deliver(_brief("b2", "recurring_failure_detected", "high"), None)
+        first = await engine.deliver(_brief("b1", "work_order_created"), None)
+        return first, await engine.deliver(_brief("b2", "recurring_failure_detected", "high"), None)
 
-    assert asyncio.run(run()) == "b2"
+    first, second = asyncio.run(run())
+    assert second != first
 
 
 def test_cooldown_still_collapses_a_repeat_of_the_same_kind():
     async def run():
         engine = _engine()
-        await engine.deliver(_brief("b1", "work_order_created"), None)
-        return await engine.deliver(_brief("b2", "work_order_created"), None)
+        first = await engine.deliver(_brief("b1", "work_order_created"), None)
+        return first, await engine.deliver(_brief("b2", "work_order_created"), None)
 
-    assert asyncio.run(run()) == "b1"
+    first, second = asyncio.run(run())
+    assert second == first
+
+
+def test_two_different_tag_outs_on_one_asset_are_both_kept():
+    """Keyed on asset and type alone, a second tag-out on the same asset inside ten minutes answered
+    "deduplicated" and was never stored. Only the same tag-out (same event id) is a duplicate."""
+    import inspect
+
+    from api.routers import events
+
+    src = inspect.getsource(events.ingest_tag_out)
+    assert "is_duplicate(payload.asset_id, payload.event_type, business_id=payload.event_id)" in src
+    assert "mark_seen(payload.asset_id, payload.event_type, business_id=payload.event_id)" in src
+
+
+# --- Round 4: identity, times and retries ---------------------------------------------------------
+
+import pytest  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
+
+from api.models import event as event_models  # noqa: E402
+
+
+def _work_order(**over):
+    return event_models.WorkOrderEvent(**{
+        "site_id": "SITE_A", "source_system": "SAP_PM", "work_order_id": "WO-1", "asset_id": "P-1",
+        "failure_code": "LEAK", "description": "d", "assigned_technician_id": "u", **over,
+    })
+
+
+def test_two_sites_may_use_one_number():
+    """Permit, work-order and alarm numbers are each site's own. Keyed on the number alone, site B's
+    permit was "deduplicated" against site A's and got no brief, and a demo id could block a real one."""
+    for key in ("work_order_id", "ptw_id", "alarm_id"):
+        assert f'f"{{payload.site_id}}:{{payload.{key}}}"' in SOURCE
+        assert f"business_id=payload.{key}" not in SOURCE
+
+
+@pytest.mark.parametrize("when", ["0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "1999-12-31T00:00:00Z"])
+def test_a_wild_event_time_is_refused_before_anything_is_stored(when):
+    with pytest.raises(ValidationError):
+        _work_order(occurred_at=when)
+
+
+def test_an_event_cannot_call_itself_another_kind():
+    with pytest.raises(ValidationError):
+        _work_order(event_type="ptw_generated")
+    assert _work_order().event_type == "work_order_created"
+
+
+def test_event_ids_are_bounded():
+    with pytest.raises(ValidationError):
+        _work_order(work_order_id="W" * 201)
+    with pytest.raises(ValidationError):
+        _work_order(event_id="")
+
+
+def test_a_retry_without_a_time_is_the_same_event():
+    """The server stamped `occurred_at` on each attempt, so the retry differed from the stored row and
+    was refused for good."""
+    db = _EventsDB()
+    for _ in range(2):
+        payload = _work_order(event_id="EV-9").model_dump(mode="json")
+        asyncio.run(events_router._store_event(db, _event_row(event_id="EV-9", occurred_at=payload["occurred_at"], payload=payload)))
+    timed = _work_order(event_id="EV-9", occurred_at="2026-01-01T00:00:00Z").model_dump(mode="json")
+    with pytest.raises(Exception) as exc:  # a real time that differs is a different event
+        asyncio.run(events_router._store_event(db, _event_row(event_id="EV-9", occurred_at=timed["occurred_at"], payload=timed)))
+    assert exc.value.status_code == 409
+
+
+def test_the_same_work_order_reported_again_is_not_a_recurring_failure():
+    rows = [{"payload": {"failure_code": "LEAK", "work_order_id": "WO-1"}}]
+    family = events_router.failure_family("LEAK")
+    assert events_router._count_recurrences(rows, family, "WO-1") == 0
+    assert events_router._count_recurrences(rows, family, "WO-2") == 1
+
+
+def test_a_handover_slot_belongs_to_its_incoming_lead():
+    assert 'shift:{payload.site_id}:{payload.incoming_shift_lead_id}"' in SOURCE

@@ -73,8 +73,10 @@ export function RelationshipList({ graph }: { graph: KnowledgeGraphData }) {
       label: "Valid",
       sortValue: (r) => r.edge.valid_from ?? "",
       render: (r) => r.edge.structural ? null : (
-        <span className="tabular whitespace-nowrap">
-          {utcDay(r.edge.valid_from)} to {r.edge.valid_to.startsWith("9999") ? "now" : utcDay(r.edge.valid_to)}
+        // Each date stays whole, but the range may wrap: on one line it ran past the fixed-width cell ("to n").
+        <span className="tabular">
+          <span className="whitespace-nowrap">{utcDay(r.edge.valid_from)}</span> to{" "}
+          <span className="whitespace-nowrap">{r.edge.valid_to.startsWith("9999") ? "now" : utcDay(r.edge.valid_to)}</span>
         </span>
       ),
     },

@@ -8,7 +8,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { BarList } from "@/components/charts/bar-list";
 import { Donut } from "@/components/charts/donut";
 import { ChartSkeleton } from "@/components/skeleton";
-import { Button, DataTable, EmptyState, FilterTabs, MetricCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
 import { Card } from "@/components/ui-card";
 import { getComplianceDashboard, getComplianceGaps, type Fetched } from "@/lib/api";
 import { plainError } from "@/lib/utils";
@@ -196,9 +196,9 @@ function ComplianceHub() {
         <>
           {/* KPI strip: no evidence at all, by severity; unverified evidence is counted alongside. */}
           <div data-testid="compliance-kpis" className="mt-6 mesh stagger grid-cols-1 sm:grid-cols-3">
-            <MetricCard label="Critical gaps" value={gapTotals.critical} sub={kpiSub("critical", "No evidence on file")} tone={gapTotals.critical > 0 ? "danger" : "verified"} loading={loading} />
-            <MetricCard label="Major gaps" value={gapTotals.major} sub={kpiSub("major", "No evidence on file")} tone={gapTotals.major > 0 ? "caution" : "verified"} loading={loading} />
-            <MetricCard label="Minor gaps" value={gapTotals.minor} sub={kpiSub("minor", "No evidence on file")} tone={gapTotals.minor > 0 ? "info" : "verified"} loading={loading} />
+            <KpiCard label="Critical gaps" value={gapTotals.critical} sub={kpiSub("critical", "No evidence on file")} tone={gapTotals.critical > 0 ? "danger" : "verified"} loading={loading} />
+            <KpiCard label="Major gaps" value={gapTotals.major} sub={kpiSub("major", "No evidence on file")} tone={gapTotals.major > 0 ? "caution" : "verified"} loading={loading} />
+            <KpiCard label="Minor gaps" value={gapTotals.minor} sub={kpiSub("minor", "No evidence on file")} tone={gapTotals.minor > 0 ? "info" : "verified"} loading={loading} />
           </div>
 
           {/* Charts: hidden when the dashboard did not load; the register below still works. */}

@@ -1,7 +1,7 @@
 """
 NER service — Layer 3: Named Entity Recognition.
-Primary: NVIDIA NIM mistral-14b via JSON prompt.
-Fallback: Ollama llama3.1:8b (local).
+Primary: NVIDIA NIM (`NVIDIA_NIM_NER_MODEL`) via JSON prompt, then Ollama when it is set up, then a
+regex that finds asset tags only.
 """
 
 import asyncio
@@ -86,7 +86,7 @@ _YEAR_STAMPED_RE = re.compile(r"-(19|20)\d{2}(-|$)")
 _DOCUMENT_REF_RE = re.compile(
     r"^(WO|PTW|SOP|INSP|MOC|NCR|CAPA|SB|PB|MP|GEN|QI|FP-SB|MHT-PB|ISO|OISD|PESO|API|ASME|IEC)-"
 )
-_SERIES_RE = re.compile(r"\d+X{1,3}\b")
+_SERIES_RE = re.compile(r"\dX{1,3}\b")
 
 # The label space this extractor can actually produce. Must stay in lockstep with the taxonomy
 # listed in `_NER_PROMPT` below — `test_ner_taxonomy_matches_the_prompt` fails if they drift.
@@ -195,7 +195,6 @@ class NERService:
     async def extract_entities(
         self,
         text: str,
-        language_hint: str | None = None,
         confidence_threshold: float = 0.5,
     ) -> dict[str, Any]:
         if self._nim_key:

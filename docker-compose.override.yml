@@ -35,6 +35,9 @@ services:
   # --- API: --reload + source mount ----------------------------------------
   kairos-backend-api:
     user: root
+    depends_on:
+      kairos-redis:
+        condition: service_healthy
     volumes:
       - ./backend:/app
       - ./tests:/app/tests
@@ -44,6 +47,9 @@ services:
   # --- Celery worker: source mount -----------------------------------------
   kairos-celery-worker:
     user: root
+    depends_on:
+      kairos-redis:
+        condition: service_healthy
     volumes:
       - ./backend:/app
     # No `-B`: beat runs SLA escalation every 15 min, and each run writes `escalated_at` and audit
@@ -54,12 +60,18 @@ services:
   # --- Temporal activity worker: source mount ------------------------------
   kairos-temporal-activity-worker:
     user: root
+    depends_on:
+      kairos-redis:
+        condition: service_healthy
     volumes:
       - ./backend:/app
 
   # --- Elicitation worker: source mount ------------------------------------
   kairos-elicitation-worker:
     user: root
+    depends_on:
+      kairos-redis:
+        condition: service_healthy
     volumes:
       - ./backend:/app
 

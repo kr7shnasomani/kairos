@@ -37,6 +37,9 @@ class _Query:
     def neq(self, *_a):
         return self
 
+    def in_(self, *_a):
+        return self
+
     def limit(self, _n):
         return self
 
@@ -148,3 +151,12 @@ async def test_duplicate_instrument_tags_are_not_double_counted():
     cov = await OtCoverageService(sb).asset_coverage(ASSET)
 
     assert cov["sensor_tags"] == ["FT-3047"]
+
+
+async def test_a_replaced_drawing_is_not_coverage():
+    """Its instruments may be gone; the drawing that replaced it is the one to read."""
+    sb = FakeSupabase({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "promoted"})
+    route = sb.table
+    sb.table = lambda name: _Query([{"document_id": DOC}]) if name == "documents" else route(name)
+    cov = await OtCoverageService(sb).asset_coverage(ASSET)
+    assert cov["sensor_tags"] == [] and cov["has_direct_sensors"] is False

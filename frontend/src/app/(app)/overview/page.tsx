@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 import { AXIS, ChartCard, GRID, TOOLTIP } from "@/components/charts";
-import { Button, ButtonLink, MetricCard, PageHeader, StatusBadge } from "@/components/ui";
+import { Button, ButtonLink, KpiCard, PageHeader, StatusBadge } from "@/components/ui";
 import type { Fetched } from "@/lib/api";
 import { getComplianceDashboard, getEventSummary, getEvents, getHealthDetailed, getPendingConflictTotal, getPendingQuarantineTotal, getPlantState, getSlaReport } from "@/lib/api";
 import { getMe } from "@/lib/auth";
@@ -166,10 +166,10 @@ export default function ManagementPage() {
         <>
           {/* KPI strip — deep-linked tiles; numbers count up as live data lands */}
           <div data-testid="overview-kpis" className="mt-6 mesh stagger grid-cols-2 lg:grid-cols-4">
-            <MetricCard label="Unresolved conflicts" value={data && missing(data.conflictsTotal)} sub="open or pending MoC" tone={data?.conflictsTotal === null ? "neutral" : "caution"} href="/governance/conflicts" loading={loading} />
-            <MetricCard label="Quarantine backlog" value={data && missing(data.quarantineTotal)} sub="items in review queue" tone={data?.quarantineTotal === null ? "neutral" : "info"} href="/governance/quarantine" loading={loading} />
-            <MetricCard label="Overdue SLA items" value={data && missing(overdueSla)} sub="past deadline" tone={overdueSla === null ? "neutral" : "danger"} href="/governance/sla" loading={loading} />
-            <MetricCard label="Critical gaps" value={data && missing(criticalGaps)} sub="compliance findings" tone={criticalGaps === null ? "neutral" : criticalGaps === 0 ? "verified" : "danger"} href="/compliance" loading={loading} />
+            <KpiCard label="Unresolved conflicts" value={data && missing(data.conflictsTotal)} sub="open or pending MoC" tone={data?.conflictsTotal === null ? "neutral" : "caution"} href="/governance/conflicts" loading={loading} />
+            <KpiCard label="Quarantine backlog" value={data && missing(data.quarantineTotal)} sub="items in review queue" tone={data?.quarantineTotal === null ? "neutral" : "info"} href="/governance/quarantine" loading={loading} />
+            <KpiCard label="Overdue SLA items" value={data && missing(overdueSla)} sub="past deadline" tone={overdueSla === null ? "neutral" : "danger"} href="/governance/sla" loading={loading} />
+            <KpiCard label="Critical gaps" value={data && missing(criticalGaps)} sub="compliance findings" tone={criticalGaps === null ? "neutral" : criticalGaps === 0 ? "verified" : "danger"} href="/compliance" loading={loading} />
           </div>
 
           {/* Event volume trend — the page's live pulse (AC10 waived: chart stays) */}

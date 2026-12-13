@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Render the landing page's system-design diagrams from docs/DIAGRAMS.md.
 #
 # docs/DIAGRAMS.md is the source of truth: each `## `<id>`` heading owns one
@@ -15,41 +15,36 @@
 # reserve its box and the diagram fills its container instead of holding its own
 # size. Stamping fixes that without touching a single drawn pixel.
 #
-# Needs network on first run: mermaid-cli and its headless Chrome are pulled
-# into a throwaway directory rather than added to frontend/package.json, since
-# nothing in the app bundle uses them.
+# Runs in the official mermaid-cli image, pinned by version.
 #
-# The version is PINNED so the renderer itself stops being a moving target.
-#
-# It does NOT make output reproducible. `overview` and `svc` render different
-# bezier coordinates on EVERY run, even at a fixed version — measured: two
-# consecutive runs of 11.16.0 differ by ~42KB across those two files, while the
-# other five are byte-identical. Same source, same width/height, nothing visibly
-# different. Mermaid's layout breaks ties nondeterministically and those two
-# diagrams are dense enough to hit it.
-#
-# So: re-render only what actually changed (`./tools/render_diagrams.sh svc`),
-# and if `overview`/`svc` come back dirty with no edit to docs/DIAGRAMS.md,
-# `git checkout --` them. Committing that churn buys nothing.
-# ponytail: living with it. Rounding coordinates post-render would fix it, but
-# that is a bespoke SVG rewriter to silence a cosmetic diff.
-set -euo pipefail
+# `overview` and `svc` come out with slightly different curves on every run, at the same size and with
+# nothing visibly different. Render only what you changed, and `git checkout --` those two otherwise.
+set -eu
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+IMAGE="ghcr.io/mermaid-js/mermaid-cli/mermaid-cli:12.0.0"
+
+if [ -z "${IN_RENDERER:-}" ]; then
+  ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+  exec docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e IN_RENDERER=1 -v "$ROOT:/repo" --entrypoint sh "$IMAGE" \
+    /repo/tools/render_diagrams.sh "$@"
+fi
+
+ROOT=/repo
 OUT="$ROOT/frontend/public/diagrams"
 CFG="$ROOT/mermaid.config.json"
-WORK="${TMPDIR:-/tmp}/kairos-diagrams"
-MERMAID_CLI_VERSION="11.16.0"
 
 STAMP_ONLY=0
 if [ "${1:-}" = "--stamp-only" ]; then STAMP_ONLY=1; shift; fi
 WANTED="$*"   # empty means all
 
-mkdir -p "$OUT" "$WORK"
-cd "$WORK"
-if [ "$STAMP_ONLY" = "0" ]; then
-  [ -d node_modules/@mermaid-js ] || npm install --silent "@mermaid-js/mermaid-cli@$MERMAID_CLI_VERSION"
-fi
+mkdir -p "$OUT" /tmp/render /tmp/.config/fontconfig
+# The image has no Arial, and its default font is wider, which makes every box too big. FreeSans has Arial's widths.
+cat > /tmp/.config/fontconfig/fonts.conf <<'XML'
+<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig><match target="pattern"><test name="family"><string>arial</string></test>
+<edit name="family" mode="assign" binding="strong"><string>FreeSans</string></edit></match></fontconfig>
+XML
+cd /tmp/render
 
 # Split docs/DIAGRAMS.md into one .mmd per diagram id.
 node -e '
@@ -72,7 +67,7 @@ while read -r id; do
   # -b white is load-bearing: without it mermaid emits a transparent SVG and the
   # parts classDef does not reach (clusters, edge labels, arrowheads) resolve
   # against the wrong ground. The panel that shows these is white.
-  ./node_modules/.bin/mmdc -i "$id.mmd" -o "$OUT/$id.svg" -c "$CFG" -b white >/dev/null
+  /home/mermaidcli/node_modules/.bin/mmdc -p /puppeteer-config.json -i "$id.mmd" -o "$OUT/$id.svg" -c "$CFG" -b white >/dev/null
   echo "rendered $id"
 done < ids.txt
 
@@ -99,4 +94,3 @@ for (const id of fs.readFileSync("ids.txt", "utf8").trim().split("\n")) {
 }
 ' "$OUT" "$WANTED"
 
-echo "→ $OUT"

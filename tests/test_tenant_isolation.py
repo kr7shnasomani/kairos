@@ -7,6 +7,7 @@ real account from ever seeing a `DEMO-` row, and the registry below is what stop
 dropping one silently.
 """
 
+from types import SimpleNamespace
 import ast
 import pathlib
 
@@ -258,7 +259,6 @@ def test_store_naming_and_document_marking():
 
 class _Settings:
     QDRANT_COLLECTION_DOCUMENTS = "kairos_documents"
-    QDRANT_COLLECTION_KNOWLEDGE = "kairos_knowledge"
     ELASTICSEARCH_INDEX_DOCUMENTS = "kairos_documents"
     ELASTICSEARCH_INDEX_ASSETS = "kairos_assets"
 
@@ -272,13 +272,13 @@ class _Qdrant:
     def __init__(self, missing_demo=False):
         self.calls, self.missing_demo = [], missing_demo
 
-    async def search(self, collection_name, **kwargs):
+    async def query_points(self, collection_name, **kwargs):
         self.calls.append(collection_name)
         if collection_name.endswith("_demo"):
             if self.missing_demo:
                 raise RuntimeError("collection not found")
-            return [_Point(0.9, "demo-hit")]
-        return [_Point(0.5, "real-hit")]
+            return SimpleNamespace(points=[_Point(0.9, "demo-hit")])
+        return SimpleNamespace(points=[_Point(0.5, "real-hit")])
 
 
 async def test_a_real_caller_never_queries_the_showcase_collection():
@@ -306,14 +306,14 @@ async def test_an_authority_filter_does_not_hide_authoritative_chunks_below_the_
         def __init__(self):
             self.limits = []
 
-        async def search(self, collection_name, limit, **_kw):
+        async def query_points(self, collection_name, limit, **_kw):
             self.limits.append(limit)
             pts = [_Point(0.9 - i / 100, f"weak-{i}") for i in range(10)]
             for p in pts:
                 p.payload["authority_level"] = 5
             strong = _Point(0.5, "strong")
             strong.payload["authority_level"] = 2
-            return (pts + [strong])[:limit]
+            return SimpleNamespace(points=(pts + [strong])[:limit])
 
     q = _Ranked()
     hits = await VectorStoreService(q, _Settings()).search("kairos_documents", [0.1], limit=10, authority_min=3)
@@ -329,12 +329,12 @@ async def test_a_missing_showcase_collection_degrades_to_the_real_one():
     assert [h["payload"]["tag"] for h in hits] == ["real-hit"]
 
 
-async def test_the_knowledge_collection_is_never_widened():
+async def test_only_the_documents_collection_is_widened():
     from api.services.vector_store import VectorStoreService
 
     q = _Qdrant()
-    await VectorStoreService(q, _Settings(), include_demo=True).search("kairos_knowledge", [0.1])
-    assert q.calls == ["kairos_knowledge"]
+    await VectorStoreService(q, _Settings(), include_demo=True).search("another", [0.1])
+    assert q.calls == ["another"]
 
 
 class _ES:
@@ -414,12 +414,13 @@ def test_every_route_the_demo_role_may_write_is_a_real_route():
 
 def test_the_routes_a_demo_write_cannot_reach_are_exactly_the_ones_that_should_stay_closed():
     """A new write route is closed to the demo role until someone lists it. This pins today's set:
-    login (no token yet), the signed MoC webhook, the model gate (admin only, spends quota), and
+    login and the scheduled wake-up call (no token), the signed MoC webhook, the model gate (admin only, spends quota), and
     starting an off-boarding programme (no screen offers it, and each one queues model calls)."""
     closed = {(m, p) for m, p, _ in _routes()} - tenant.DEMO_WRITE_ALLOWED
     assert closed == {
         ("POST", "/auth/login"),
         ("POST", "/elicitation/offboarding"),
+        ("POST", "/health/warm"),
         ("POST", "/governance/moc/webhook"),
         ("POST", "/governance/model-gate/run"),
     }
@@ -549,6 +550,9 @@ async def test_a_demo_voice_note_must_resolve_to_a_showcase_asset():
         def limit(self, *a, **k):
             return self
 
+        def order(self, *a, **k):
+            return self
+
         def execute(self):
             return type("R", (), {"data": self.db.get(self.table_name, [])})()
 
@@ -563,6 +567,10 @@ async def test_a_demo_voice_note_must_resolve_to_a_showcase_asset():
         # What the voice route does: resolve the tag, then fence a demo note to a showcase asset.
         tenant.guard_asset(user, await tenant.work_order_asset(db, work_order_id))
 
+    # A showcase alias of a real tag: the demo writer resolves it, a real note does not land there.
+    alias = DB({"asset_alias_map": [{"canonical_asset_id": "DEMO-P-1101A"}]})
+    assert await tenant.work_order_asset(alias, "P-1101A", DEMO) == "DEMO-P-1101A"
+    assert await tenant.work_order_asset(alias, "P-1101A", REAL) is None
     await guard_work_order(DB({"operational_events": [{"asset_id": "DEMO-EQ-1"}]}), DEMO, "WO-1")
     await guard_work_order(DB({"assets": [{"asset_id": "DEMO-EQ-2"}]}), DEMO, "DEMO-EQ-2")
     await guard_work_order(DB({"operational_events": [{"asset_id": "EQ-101"}]}), REAL, "WO-9")
@@ -726,7 +734,10 @@ def test_every_upload_and_promote_route_carries_its_demo_cap():
     def carrying(dep):
         return {(m, p) for m, p, r in _routes() if dep in [d.call for d in r.dependant.dependencies]}
 
-    assert carrying(demo_upload_cap) == {("POST", "/documents/ingest"), ("POST", "/elicitation/{work_order_id}/voice")}
+    assert carrying(demo_upload_cap) == {
+        ("POST", "/documents/ingest"), ("POST", "/elicitation/{work_order_id}/voice"),
+        ("POST", "/documents/upload-link"), ("POST", "/elicitation/upload-link"),
+    }
     assert carrying(demo_promote_cap) == {("POST", "/governance/quarantine/{item_id}/promote")}
     assert carrying(demo_answer_cap) == {("POST", "/elicitation/offboarding/{session_id}/responses")}
 
@@ -782,6 +793,16 @@ async def test_the_read_fence_hides_showcase_records_from_real_accounts_only(mon
     assert c.get("/assets/EQ-101", headers=real).status_code == 200
     assert c.get("/assets/", headers=real).status_code == 200  # no path parameter: nothing to look up
     assert c.get("/assets/DEMO-P-1101A").status_code == 200  # no token: the route's own authentication decides
+    # A token that does not verify: same answer as no token, so the fence names no showcase id.
+    assert c.get("/assets/DEMO-P-1101A", headers={"Authorization": "Bearer forged"}).status_code == 200
+    # A redacted export reads the record through a POST; other POSTs are writes and pass to their own fences.
+    app.add_api_route("/assets/{asset_id}/redacted", lambda asset_id: {"ok": asset_id}, methods=["POST"])
+    app.add_api_route("/assets/{asset_id}/notes", lambda asset_id: {"ok": asset_id}, methods=["POST"])
+    assert c.post("/assets/DEMO-P-1101A/redacted", headers=real).status_code == 404
+    assert c.post("/assets/DEMO-P-1101A/redacted", headers=demo).status_code == 200
+    assert c.post("/assets/DEMO-P-1101A/notes", headers=real).status_code == 200
+    # `request.url` is rebuilt from the Host header: one ending in "?" turned the path into a query.
+    assert c.post("/assets/DEMO-P-1101A/redacted", headers={**real, "Host": "x?"}).status_code == 404
 
 
 def test_the_read_fence_is_installed_and_every_by_id_read_names_a_parameter_it_understands():
@@ -907,3 +928,94 @@ def test_the_shipped_default_shows_the_showcase_to_everyone_and_the_api_applies_
 
     assert Settings().SHOWCASE_VISIBLE_TO_ALL is True
     assert "tenant.VISIBLE_TO_ALL = settings.SHOWCASE_VISIBLE_TO_ALL" in inspect.getsource(main.lifespan)
+
+
+# --- Red-team batch 2: ids the demo role could name in a body -------------------------------------
+
+class _WorkOrders:
+    """`operational_events` and `elicitation_sessions` rows per work-order id."""
+
+    def __init__(self, events=(), sessions=()):
+        self.rows = {"operational_events": list(events), "elicitation_sessions": list(sessions)}
+        self.reads = 0
+
+    def table(self, name):
+        rows, outer = self.rows[name], self
+
+        class _T:
+            def select(self, *_a):
+                return self
+
+            def filter(self, _col, _op, value):
+                self.value = value
+                return self
+
+            def eq(self, _col, value):
+                self.value = value
+                return self
+
+            def limit(self, _n):
+                return self
+
+            def execute(self):
+                outer.reads += 1
+                return SimpleNamespace(data=[{"asset_id": a} for wo, a in rows if wo == self.value])
+
+        return _T()
+
+
+async def test_the_demo_role_cannot_name_a_real_work_order():
+    """A demo event or interview on a real work-order id took over the real technician's interview."""
+    db = _WorkOrders(events=[("WO-REAL", "P-101"), ("WO-DEMO", "DEMO-P-101")], sessions=[("WO-RS", "P-102")])
+    for real_wo in ("WO-REAL", "WO-RS"):
+        with pytest.raises(Exception) as exc:
+            await tenant.guard_work_order(db, DEMO, real_wo)
+        assert exc.value.status_code == 403
+    await tenant.guard_work_order(db, DEMO, "WO-DEMO")  # its own
+    for new in ("WO-DEMO-9", "DEMO-WO-9"):
+        await tenant.guard_work_order(db, DEMO, new)  # a new one, marked as showcase
+    for claim in ("WO-NEW", "WO-DEMOLITION-9"):  # the plant may still issue these
+        with pytest.raises(Exception) as exc:
+            await tenant.guard_work_order(db, DEMO, claim)
+        assert exc.value.status_code == 403
+    reads = db.reads
+    await tenant.guard_work_order(db, REAL, "WO-DEMO")  # a real account is not checked
+    assert db.reads == reads
+
+
+def test_every_demo_reachable_route_guards_the_extra_ids_it_writes():
+    """Ids the demo could name besides the target asset: a parent asset, an inspection document,
+    a work order. Each of these once wrote onto a real record."""
+    import inspect
+
+    from api.routers import assets, elicitation, events
+
+    asset_src = inspect.getsource(assets)
+    assert asset_src.count("tenant.guard_asset(current_user, row.parent_asset_id)") == 1
+    assert asset_src.count("tenant.guard_asset(current_user, payload.parent_asset_id)") == 1
+    assert "tenant.guard_document(current_user, doc.data[0])" in inspect.getsource(events.ingest_inspection_complete)
+    assert "guard_work_order(supabase, current_user, payload.work_order_id)" in inspect.getsource(events.ingest_work_order)
+    assert "guard_work_order(supabase, current_user, payload.work_order_id)" in inspect.getsource(elicitation.trigger_elicitation)
+    # The event id is the primary key: a visitor's choice of it could claim one a plant system is about to send.
+    src = inspect.getsource(events)
+    assert src.count("tenant.own_event_id(current_user, payload)") == src.count("await _store_event(") == 6
+
+
+def test_a_demo_event_gets_a_server_made_id():
+    event = SimpleNamespace(event_id="SAP-4711")
+    tenant.own_event_id(REAL, event)
+    assert event.event_id == "SAP-4711"
+    tenant.own_event_id(DEMO, event)
+    assert event.event_id != "SAP-4711"
+
+
+
+def test_pipeline_audit_rows_about_a_showcase_document_carry_the_marker():
+    """A showcase document id has no DEMO- prefix, so its ingest-lag and drift rows showed in real
+    audit reads with the switch off. `scope_audit` hides rows marked `details.tenant=demo`."""
+    import inspect
+
+    from workflows import document_pipeline
+
+    src = inspect.getsource(document_pipeline.link_to_graph)
+    assert src.count('**({"tenant": "demo"} if showcase_doc else {})') == src.count('"audit_log").insert(') == 2

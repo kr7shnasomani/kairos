@@ -10,7 +10,8 @@ SSH_KEY="${KAIROS_SSH_KEY:-$HOME/.ssh/kairos-aws.pem}"
 if ssh -G kairos-ssm 2>/dev/null | grep -qi '^proxycommand '; then _default_server=kairos-ssm
 else _default_server=ubuntu@kairos-deterium.duckdns.org; fi
 SERVER="${KAIROS_SERVER:-$_default_server}"
-API_URL="${KAIROS_API_URL:-https://kairos-deterium.duckdns.org}"
+SERVER_HOST=kairos-deterium.duckdns.org       # Caddy on the server; es. and temporal. in front of it are the stores
+API_URL="${KAIROS_API_URL:-https://$SERVER_HOST}" # the API the website calls
 WEB_URL="${KAIROS_WEB_URL:-https://kairos.deterium.xyz}"
 VERCEL_SCOPE="${KAIROS_VERCEL_SCOPE:-kr1shnasomani-preview}"
 SSH_OPTS=(-i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=20)
@@ -20,13 +21,31 @@ SSH_OPTS=(-i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=20)
 RSYNC_EXCLUDES=(
   --exclude '.git' --exclude 'frontend' --exclude 'node_modules' --exclude '__pycache__'
   --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude '.claude'
-  --exclude '.vercel' --exclude 'docker-compose.override.yml'
+  --exclude '.vercel' --exclude 'docker-compose.override.yml' --exclude '/dist'
   --exclude '.env' --exclude '.env.bak' --exclude '.env.bak.*' --exclude '.DS_Store'
 )
 
 remote() { ssh "${SSH_OPTS[@]}" "$SERVER" "$@"; }
 
-# A hash of every frontend file that would be uploaded to Vercel (tracked or not, minus ignored).
-frontend_hash() {
-  (cd "$ROOT" && git ls-files -co --exclude-standard -z frontend docs | xargs -0 shasum | shasum | cut -c1-12)
+# The live settings in AWS Parameter Store (tools/settings.sh). Parameter Store refuses an empty value, so a
+# blank setting is stored as "", which both docker compose and dotenv read as blank.
+export AWS_REGION="${AWS_REGION:-ap-south-1}" AWS_PAGER=""
+store_put() { # server|lambda, NAME, value on stdin
+  local value; value=$(cat)
+  printf %s "${value:-\"\"}" | aws ssm put-parameter --name "/kairos/$1/$2" --type SecureString --value file:///dev/stdin \
+    --overwrite --query Version --output text > /dev/null
 }
+store_read() { # server|lambda; NAME=value lines
+  aws ssm get-parameters-by-path --path "/kairos/$1" --with-decryption --query 'Parameters[].[Name,Value]' --output text |
+    sed -e "s|^/kairos/$1/||" -e $'s|\t|=|' | LC_ALL=C sort
+}
+
+# A hash of every file under the given paths (tracked or not, minus ignored). A file deleted but not
+# committed is still listed, and shasum failing on it stopped the deploy.
+source_hash() {
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  (cd "$ROOT" && git ls-files -co --exclude-standard -z "$@" |
+    xargs -0 sh -c 'for f do [ ! -f "$f" ] || printf "%s\0" "$f"; done' _ | xargs -0 shasum | shasum | cut -c1-12)
+}
+frontend_hash() { source_hash frontend docs; } # what Vercel is sent
+lambda_hash() { source_hash backend/{api,workers,workflows,connectors,requirements.txt} infra/{lambda,policies}; } # what is in the Lambda zips

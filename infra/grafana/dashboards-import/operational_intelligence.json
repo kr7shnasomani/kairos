@@ -288,7 +288,7 @@
     },
     {
       "id": 8,
-      "title": "Governor State by User",
+      "title": "Briefs Held Back by Reason",
       "type": "timeseries",
       "gridPos": {
         "x": 0,
@@ -311,7 +311,7 @@
       "targets": [
         {
           "expr": "increase(kairos_governor_suppressed_total[5m])",
-          "legendFormat": "{{user_id}}"
+          "legendFormat": "{{reason}}"
         }
       ]
     },
@@ -336,7 +336,7 @@
             "uid": "${DS_TEMPO}"
           },
           "queryType": "traceql",
-          "query": "{ resource.service.name = \"kairos-api\" } | select(span.http.route, span.http.status_code) | limit 20"
+          "query": "{ resource.service.name =~ \"kairos-api.*\" } | select(span.http.route, span.http.status_code) | limit 20"
         }
       ]
     }

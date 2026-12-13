@@ -79,7 +79,7 @@ function GraphWorkspace() {
   const loading = !!assetId && canvasState.status === "loading";
   // Figures and the list load as skeletons in their own shape; only the canvas keeps the spinner.
   const summary = (live: string) =>
-    graphData ? live : loading ? <span role="status" aria-label="Loading"><Skeleton className="h-6 w-32" /></span> : "None";
+    graphData ? live : loading ? <Skeleton className="h-6 w-32" /> : "None";
 
   return (
     <div data-testid="graph-workspace" className="mx-auto max-w-[1400px]">

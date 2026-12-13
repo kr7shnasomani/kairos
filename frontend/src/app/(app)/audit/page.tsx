@@ -156,7 +156,7 @@ function entityLabel(r: AuditRow): { primary: string; secondary: string } {
 function actorName(r: AuditRow): string {
   if (r.performed_by_name) return r.performed_by_name;
   const id = String(r.performed_by ?? "");
-  return /^[a-z]+(_[a-z]+)*$/.test(id) ? label(id) : id || "—";
+  return /^[a-z]+(_[a-z]+)*$/.test(id) ? label(id) : id || "Unknown";
 }
 
 // Server order (newest first) across the whole log, so no column offers a sort that would only

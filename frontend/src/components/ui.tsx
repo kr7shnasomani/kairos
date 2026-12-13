@@ -5,7 +5,7 @@ import type { AuthorityLevel, BriefSource } from "@/lib/types";
 import { authorityDescription, authorityLabel, cn } from "@/lib/utils";
 import { fmtRelTime } from "@/lib/format";
 import { useCountUp } from "@/lib/motion";
-import { MetricCardSkeleton, TableSkeleton } from "@/components/skeleton";
+import { KpiCardSkeleton, TableSkeleton } from "@/components/skeleton";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { Icon } from "@/components/icon";
@@ -13,7 +13,7 @@ import { ViewFileLink } from "@/components/view-file-link";
 type Tone = "danger" | "caution" | "verified" | "info" | "validation" | "neutral";
 
 /**
- * DESIGN.md §5.1 — exact value primary, relative time as the hint beneath.
+ * Exact value primary, relative time as the hint beneath.
  * Review item 28: "1d ago" is not enough for a compliance audit. Every
  * endpoint returns ISO-8601 with microsecond precision, so this is pure
  * formatting.
@@ -49,7 +49,7 @@ export { statusTone } from "@/lib/status-tone";
 
 
 /**
- * DESIGN.md 5.2 — truncate only when necessary, always expose the full value.
+ * Truncate only when necessary, always expose the full value.
  * Review items 16, 18, 35, 37: truncation currently hides the one field that
  * identifies the record.
  */
@@ -402,7 +402,7 @@ export function KpiCard({
   onClick?: () => void;
   /** Renders the tile as a Link with the interactive hover treatment. */
   href?: string;
-  /** Renders MetricCardSkeleton with identical geometry (zero layout shift). */
+  /** Renders KpiCardSkeleton with identical geometry (zero layout shift). */
   loading?: boolean;
 }) {
   // One loud colour per row, as on the landing: the numeral stays ink unless the
@@ -425,7 +425,7 @@ export function KpiCard({
   const display = numeric === null ? (value ?? "—") : Math.round(shown).toLocaleString();
   const isWord = typeof value === "string" && /[a-z]/i.test(value) && !/\d/.test(value);
 
-  if (loading) return <MetricCardSkeleton />;
+  if (loading) return <KpiCardSkeleton />;
 
   const inner = (
     <>
@@ -470,9 +470,6 @@ export function KpiCard({
   );
 }
 
-// Redesign-v2 spec name for the same tile.
-export { KpiCard as MetricCard };
-
 // ─── DataTable (Task 4) ──────────────────────────────────────────────────────
 
 export interface TableColumn<T> {
@@ -483,14 +480,14 @@ export interface TableColumn<T> {
   /** Enables the sort toggle; sorts on this value (defaults to row[key]). */
   sortValue?: (row: T) => string | number;
   sortable?: boolean;
-  /** Numeric columns right-align in BOTH header and cell (review item 10). */
+  /** Numeric columns right-align in BOTH header and cell. */
   align?: "left" | "right";
   /**
    * TRAP: the table is `table-fixed`, where `max-width` on a cell is IGNORED and
    * only `width` counts. A `w-full` here means width:100%, so that column claims
    * the whole table and every sibling collapses to 0px -- the DOM still reports
    * five headers while the user sees one. This silently hid columns on six
-   * tables (review items 8, 14, 32). Use an explicit percentage (`w-[38%]`).
+   * tables. Use an explicit percentage (`w-[38%]`).
    */
 }
 
@@ -731,7 +728,11 @@ export function FilterTabs({
         aria-label={label}
         value={active}
         onChange={(e) => onChange(e.target.value)}
-        className="h-11 max-w-full border border-line px-3 text-caption font-semibold text-ink outline-none focus-visible:border-accent sm:h-9"
+        className={cn(
+          "h-11 max-w-full border px-3 text-caption font-semibold outline-none focus-visible:border-accent sm:h-9",
+          // Filled while it narrows the list, like a chosen tab; the first option is "everything".
+          active !== tabs[0]?.key ? "border-accent bg-accent-soft text-accent-on-soft" : "border-line bg-surface text-ink",
+        )}
       >
         {tabs.map((tab) => (
           <option key={tab.key} value={tab.key}>
@@ -1044,7 +1045,7 @@ export function EmptyState({
   message,
   action,
 }: {
-  message: string;
+  message: React.ReactNode;
   // href renders a Link (works in server components); onClick renders a button
   action?: { label: string; onClick: () => void } | { label: string; href: string };
 }) {

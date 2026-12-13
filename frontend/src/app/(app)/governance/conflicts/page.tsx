@@ -155,9 +155,10 @@ export default function ConflictsPage() {
             columns={columns}
             rows={rows}
             keyFn={(r) => r.conflict_id}
+            // The default floor counts the columns a phone hides, so the table still scrolled sideways.
+            minWidth={340}
             pageSize={25}
             loading={loading}
-            minWidth={960}
             emptyState={<EmptyState message={hasFilters && items.length > 0 ? "No conflicts match the current filters." : "No conflicts. Knowledge is consistent."} />}
           />
         )}

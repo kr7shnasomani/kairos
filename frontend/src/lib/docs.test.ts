@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,4 +87,12 @@ describe("the published documents", () => {
       }
     },
   );
+
+  it.skipIf(!existsSync(path.resolve(process.cwd(), "..", "docs")))("list every page of the website in FRONTEND.md", () => {
+    const listed = readFileSync(path.resolve(process.cwd(), "..", "docs", "FRONTEND.md"), "utf8");
+    const pages = readdirSync(path.resolve(process.cwd(), "src", "app"), { recursive: true, encoding: "utf8" })
+      .filter((file) => path.basename(file) === "page.tsx")
+      .map((file) => `/${path.dirname(file).split(path.sep).filter((part) => part !== "." && !part.startsWith("(")).join("/")}`);
+    expect(pages.filter((page) => !listed.includes(`\`${page}\``))).toEqual([]);
+  });
 });

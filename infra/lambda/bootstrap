@@ -1,0 +1,4 @@
+#!/bin/bash
+# Lambda runs this instead of its own Python loop (AWS_LAMBDA_EXEC_WRAPPER=/opt/bootstrap); the
+# handler setting names the script to run.
+exec -- "${LAMBDA_TASK_ROOT}/${_HANDLER}"

@@ -130,9 +130,6 @@ async function getStrictReadToken(): Promise<string | null> {
   return (await cookies()).get(ACCESS_COOKIE)?.value ?? null;
 }
 
-/** IndexedDB name of the offline write queue (`idb.ts`). Lives here so sign-out can drop it. */
-export const QUEUE_DB = "kairos-queue";
-
 /** The `sub` claim of an access token, or "" for a non-JWT (development) token. Offline writes are
  *  tagged with it so they are only replayed for the user who made them. */
 export function tokenUserId(token: string | null): string {
@@ -145,57 +142,64 @@ export function tokenUserId(token: string | null): string {
   }
 }
 
-/** Everything a signed-in user leaves on the device besides the tokens: the service worker's cached
- *  pages and API data, the queued offline writes and the Copilot history. The next person to sign in
- *  on a shared tablet must find none of it. Each step is best-effort, so one blocked API cannot
- *  stop the others (or the logout itself). */
-function wipeDeviceData(keepOffline: boolean): void {
-  try { sessionStorage.clear(); } catch { /* storage disabled */ }
-  // A forced expiry keeps the offline queue and caches: a field worker whose session lapsed must
-  // not lose unsent acks and flags. Queue entries carry the user's JWT `sub` and only replay for
-  // that same user (idb.ts), so keeping them across a re-login is safe.
-  if (keepOffline) return;
-  try { void caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))).catch(() => {}); } catch { /* no Cache API */ }
-  try { indexedDB.deleteDatabase(QUEUE_DB); } catch { /* no IndexedDB */ }
-  try { navigator.serviceWorker?.controller?.postMessage({ type: "LOGOUT" }); } catch { /* no service worker */ }
+/** Deletes every service-worker cache. Saved pages are keyed by URL alone and hold whatever was
+ *  rendered for the user who opened them, so none may outlive that user's session. */
+export async function wipeCaches(): Promise<void> {
+  try {
+    await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+  } catch { /* no Cache API */ }
 }
 
-/** Explicit sign-out: tokens, caches, the offline queue and Copilot history all go. */
-export function clearSession(): void {
-  endSession(false);
+/** Explicit sign-out: the tokens go at once; the promise settles when the caches and this user's
+ *  unsent offline writes are gone too. Another user's unsent writes stay for them. Never rejects. */
+export async function clearSession(): Promise<void> {
+  const userId = tokenUserId(getToken());
+  endSession();
+  try { navigator.serviceWorker?.controller?.postMessage({ type: "LOGOUT" }); } catch { /* no service worker */ }
+  await Promise.all([
+    wipeCaches(),
+    import("./idb").then(({ removeWrites }) => removeWrites(userId)).catch(() => {}),
+  ]);
 }
 
 /** Forced expiry (a 401 the refresh token could not repair): drops the tokens but keeps the offline
- *  queue and caches, so unsent writes survive until the same user signs back in. */
+ *  queue, so unsent writes survive until the same user signs back in, and the saved pages, which the
+ *  next sign-in wipes. */
 export function expireSession(): void {
-  endSession(true);
+  endSession();
 }
 
-function endSession(keepOffline: boolean): void {
+function endSession(): void {
   if (typeof window === "undefined") return;
   let token: string | null = null;
+  let refreshToken: string | null = null;
   try {
     token = localStorage.getItem(TOKEN_KEY);
+    refreshToken = localStorage.getItem(REFRESH_KEY);
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(REFRESH_KEY);
   } catch {
     // Storage can be disabled; the redirect still prevents a stale protected view.
   }
   document.cookie = `${ACCESS_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
-  wipeDeviceData(keepOffline);
-  // Best-effort server-side revocation. Never awaited and never allowed to throw: sign-out must
-  // work offline and when the backend is down.
-  if (token) {
-    try {
-      void fetch(`${API_BASE}/auth/logout`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        keepalive: true,
-        signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
-      }).catch(() => {});
-    } catch {
-      // fetch unavailable
-    }
+  try { sessionStorage.clear(); } catch { /* storage disabled */ } // Copilot history
+  if (token) revokeSession(token, refreshToken);
+}
+
+/** Best-effort server-side revocation. Never awaited and never allowed to throw: sign-out must work
+ *  offline and when the backend is down. The refresh token goes along because an access token that
+ *  has expired cannot revoke its own session. */
+function revokeSession(token: string, refreshToken?: string | null): void {
+  try {
+    void fetch(`${API_BASE}/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: refreshToken ?? null }),
+      keepalive: true,
+      signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+    }).catch(() => {});
+  } catch {
+    // fetch unavailable
   }
 }
 
@@ -236,6 +240,15 @@ async function refreshOnce(): Promise<boolean> {
   try {
     const refreshToken = localStorage.getItem(REFRESH_KEY);
     if (!refreshToken) return false;
+    const userId = tokenUserId(localStorage.getItem(TOKEN_KEY));
+    // The session can change while the request is out: another tab refreshed it, or someone signed out
+    // (or in). Storing this answer regardless signed the user back in after a sign-out, and replaced
+    // the next user's session with the last one's.
+    const replaced = () => localStorage.getItem(REFRESH_KEY) !== refreshToken;
+    const sameUser = () => {
+      const token = localStorage.getItem(TOKEN_KEY);
+      return !!token && tokenUserId(token) === userId;
+    };
     const res = await fetch(`${API_BASE}/auth/refresh`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -243,13 +256,21 @@ async function refreshOnce(): Promise<boolean> {
       // Bounded: every caller now waits on this one request, so a hung refresh would hang them all.
       signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
     });
-    if (!res.ok) return false;
-    const data = (await res.json()) as { access_token: string; refresh_token?: string };
+    const data = res.ok ? ((await res.json()) as { access_token: string; refresh_token?: string }) : null;
+    if (replaced()) {
+      if (sameUser()) return true; // another tab refreshed first: use what it stored
+      if (data) revokeSession(data.access_token, data.refresh_token);
+      throw apiError(401); // never retry this request as whoever is signed in now
+    }
+    // Only a rejected refresh token ends the session. An outage, a rate limit or a dropped network
+    // throws instead, so the caller shows a retryable error and the user stays signed in.
+    if (res.status === 401 || res.status === 400) return false;
+    if (!data) throw apiError(503);
     storeSession(data.access_token, data.refresh_token);
     refreshedAt = Date.now();
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    throw err instanceof ApiError ? err : apiError(503);
   }
 }
 
@@ -283,9 +304,26 @@ export function loginUrl(expired = false): string {
   return qs.size ? `/login?${qs}` : "/login";
 }
 
+/** Leave with a full page load, which drops every page and profile the app holds in memory. Used
+ *  whenever the signed-in user changes: after an in-app navigation, Back showed the next person on a
+ *  shared device the last one's pages. */
+export function leaveTo(url: string): void {
+  window.location.replace(url);
+}
+
 function goToLogin(): void {
   // Module scope, no router: a full navigation to the sign-in page.
   if (typeof window !== "undefined") window.location.assign(loginUrl(true));
+}
+
+/** Refresh on behalf of the user a request was sent as. Someone else may have signed in, in another tab,
+ *  while it was out: retried then, it went out with their token and was filed under their name. */
+async function refreshFor(userId: string): Promise<boolean> {
+  const sameUser = () => tokenUserId(getToken()) === userId;
+  if (!sameUser()) throw apiError(401);
+  const refreshed = await refreshAccessToken();
+  if (!sameUser()) throw apiError(401);
+  return refreshed;
 }
 
 export async function fetchWithSession(path: string, init: RequestInit, timeoutMs = WRITE_TIMEOUT_MS): Promise<Response> {
@@ -298,15 +336,15 @@ export async function fetchWithSession(path: string, init: RequestInit, timeoutM
     });
   };
 
+  const userId = tokenUserId(getToken());
   let res = await makeRequest();
   if (res.status !== 401) return res;
-  if (await refreshAccessToken()) res = await makeRequest();
+  if (await refreshFor(userId)) res = await makeRequest();
   if (res.status === 401) expireSession();
   return res;
 }
 
-// Writes have no fixture to fall back to, so give them more room than reads' 1500ms
-// fail-fast — but still bounded, so a hung backend fails visibly instead of hanging forever.
+// Bounded, so a hung backend fails visibly instead of hanging forever.
 const WRITE_TIMEOUT_MS = 8000;
 
 /** Budget for the two endpoints that run NIM synthesis: `/search/synthesize` and
@@ -374,9 +412,10 @@ export async function postJson<T>(path: string, body: unknown, timeoutMs = WRITE
       signal: AbortSignal.timeout(timeoutMs),
     });
 
+  const userId = tokenUserId(getToken());
   let res = await makeReq(getToken());
   if (res.status === 401) {
-    const refreshed = await refreshAccessToken();
+    const refreshed = await refreshFor(userId);
     if (!refreshed) {
       // clear session and redirect — no router available outside components
       expireSession();
@@ -470,6 +509,37 @@ async function postSse(
 // budget would abort them mid-transfer, so give multipart a much longer ceiling.
 const UPLOAD_TIMEOUT_MS = 120_000;
 
+// An AWS Lambda request stops at 6 MB, about 4.5 MB of file. Anything over this goes straight to storage.
+const DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+/** Post a form with one `file`. With `NEXT_PUBLIC_SUPABASE_URL` set, a big file goes straight to storage on
+ *  a one-time link from `linkPath` and the form carries its `upload_id` instead; unset, every file goes
+ *  through the API. */
+async function postUpload<T>(path: string, linkPath: string, body: FormData): Promise<T> {
+  const file = body.get("file");
+  if (process.env.NEXT_PUBLIC_SUPABASE_URL && file instanceof File && file.size > DIRECT_UPLOAD_BYTES) {
+    const { upload_id, url } = await postJson<{ upload_id: string; url: string }>(linkPath, {});
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "PUT",
+        // Opaque on purpose: the API stores the final copy under the type it checked.
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+        signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+      });
+    } catch {
+      throw new Error("The file could not be sent. Check your connection and try again.");
+    }
+    if (!res.ok) throw new Error("File storage refused the file. Try again.");
+    body.delete("file");
+    body.set("upload_id", upload_id);
+    body.set("file_name", file.name);
+    body.set("content_type", file.type);
+  }
+  return postMultipart<T>(path, body);
+}
+
 async function postMultipart<T>(path: string, body: FormData): Promise<T> {
   const res = await fetchWithSession(path, { method: "POST", body }, UPLOAD_TIMEOUT_MS);
   if (!res.ok) throw await httpError(res);
@@ -533,13 +603,14 @@ export interface Fetched<T> {
   source: DataSource;
 }
 
-// Live-only policy: give real queries room to land (cold Neo4j/Supabase calls run
-// ~1s+). A genuine down/hanging backend still surfaces as an error+retry after the
-// timeout — we never substitute fabricated data. Slow endpoints pass an even
-// longer timeout (e.g. compliance gaps at 5s).
+// Live-only policy: give real queries room to land. A read from an API copy that still has to
+// start took up to 4.8 s on AWS Lambda (docs/DEPLOY.md § 18), so reads get 8 s. A genuinely
+// down or hanging backend still surfaces as an error+retry, never as fabricated data.
+const READ_TIMEOUT_MS = 8000;
+
 /** `bodyOn` lists error statuses whose body is the answer (a readiness probe reports a down store as
  *  a 503 with the per-check detail), so they are read instead of thrown. */
-async function getJson<T>(path: string, timeoutMs = 4000, requireAuth = false, bodyOn: number[] = []): Promise<T> {
+async function getJson<T>(path: string, timeoutMs = READ_TIMEOUT_MS, requireAuth = false, bodyOn: number[] = []): Promise<T> {
   const makeRequest = async () => {
     // `getStrictReadToken()` withholds the token outside strict-auth mode (most reads run on
     // the backend's dev-bypass instead, deliberately a low-privilege "engineer" mock user).
@@ -556,11 +627,12 @@ async function getJson<T>(path: string, timeoutMs = 4000, requireAuth = false, b
     });
   };
 
+  const userId = tokenUserId(getToken());
   let res = await makeRequest();
   const sentToken = isStrictAuth() || requireAuth;
   
   if (res.status === 401 && sentToken) {
-    if (!await refreshAccessToken()) {
+    if (!await refreshFor(userId)) {
       expireSession();
       goToLogin();
       throw apiError(401);
@@ -1178,19 +1250,21 @@ export function submitVoiceNote(workOrderId: string, blob: Blob, submittedBy: st
   form.append("file", blob, blob instanceof File ? blob.name : "recording.webm");
   form.append("submitted_by", submittedBy);
   // `status: "duplicate"` means this exact audio is already in quarantine and no transcription runs.
-  return postMultipart<{ task_id?: string; status: string; message?: string }>(`/elicitation/${encodeURIComponent(workOrderId)}/voice`, form);
+  return postUpload<{ task_id?: string; status: string; message?: string }>(
+    `/elicitation/${encodeURIComponent(workOrderId)}/voice`, "/elicitation/upload-link", form,
+  );
 }
 
 // --- Offboarding ---
 export async function getOffboardingList(): Promise<Fetched<OffboardingProgramme[]>> {
   // Backend returns { items, total }; tolerate a bare array too.
-  const res = await getJson<{ items?: OffboardingProgramme[] } | OffboardingProgramme[]>("/elicitation/offboarding", 6000);
+  const res = await getJson<{ items?: OffboardingProgramme[] } | OffboardingProgramme[]>("/elicitation/offboarding");
   const data = Array.isArray(res) ? res : (res.items ?? []);
   return { data, source: "live" };
 }
 
 export async function getOffboarding(programmeId: string): Promise<Fetched<OffboardingProgramme | null>> {
-  const data = await getJson<OffboardingProgramme>(`/elicitation/offboarding/${encodeURIComponent(programmeId)}`, 6000);
+  const data = await getJson<OffboardingProgramme>(`/elicitation/offboarding/${encodeURIComponent(programmeId)}`);
   return { data, source: "live" };
 }
 
@@ -1200,7 +1274,6 @@ export async function getOffboarding(programmeId: string): Promise<Fetched<Offbo
 export async function getOffboardingQuestions(programmeId: string): Promise<Fetched<Record<string, string[]>>> {
   const raw = await getJson<{ items?: Array<{ id: string; questions?: string[] }> }>(
     `/elicitation/offboarding/${encodeURIComponent(programmeId)}/questions`,
-    6000,
   );
   const map: Record<string, string[]> = {};
   for (const it of raw.items ?? []) map[it.id] = it.questions ?? [];
@@ -1863,7 +1936,7 @@ export function bulkImportAssets(assets: AssetImportRow[]) {
 
 // --- Document ingest (multipart) ---
 export function ingestDocument(formData: FormData) {
-  return postMultipart<DocumentIngestResponse>("/documents/ingest", formData);
+  return postUpload<DocumentIngestResponse>("/documents/ingest", "/documents/upload-link", formData);
 }
 
 export interface DocumentIngestResponse {

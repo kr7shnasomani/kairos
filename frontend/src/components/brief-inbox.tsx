@@ -152,7 +152,7 @@ const COLUMNS: TableColumn<BriefRow>[] = [
     key: "asset_id",
     label: "Asset",
     className: "hidden w-36 @5xl:table-cell",
-    render: (b) => <span className="tabular text-caption text-muted">{b.asset_id ?? "None"}</span>,
+    render: (b) => <span className="tabular text-caption text-muted">{b.asset_id ?? "Site-wide"}</span>,
   },
   { key: "status", label: "Status", className: "hidden w-56 @xl:table-cell", render: (b) => <Status b={b} /> },
   {

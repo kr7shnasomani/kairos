@@ -39,3 +39,20 @@ def test_prod_refuses_app_debug_true():
 def test_dev_ignores_defaults():
     Settings(APP_ENV="development", _env_file=None,
              INTERNAL_API_KEY="kairos-internal-dev-key", APP_DEBUG=True)  # must not raise
+
+
+def test_temporal_connects_plainly_without_a_certificate_and_refuses_half_of_one():
+    from types import SimpleNamespace
+
+    from api.dependencies import _temporal_tls
+
+    def tls(cert: str, key: str):
+        return _temporal_tls(SimpleNamespace(TEMPORAL_TLS_CERT=cert, TEMPORAL_TLS_KEY=key))
+
+    assert tls("", "") is None
+    both = tls("Y2VydA==", "a2V5")  # the PEM bodies in, PEM files out
+    assert both.client_cert == b"-----BEGIN CERTIFICATE-----\nY2VydA==\n-----END CERTIFICATE-----\n"
+    assert both.client_private_key == b"-----BEGIN PRIVATE KEY-----\na2V5\n-----END PRIVATE KEY-----\n"
+    for half in (("Y2VydA==", ""), ("", "a2V5")):
+        with pytest.raises(ValueError, match="set together"):
+            tls(*half)

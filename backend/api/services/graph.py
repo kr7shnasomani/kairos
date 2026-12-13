@@ -607,12 +607,14 @@ class GraphService:
             )
             record = await result.single()
 
-        return {"edge_id": record["edge_id"] if record else edge_id, "conflict": conflict}
+        # `written` is False when either node was missing: MATCH found nothing, so no edge exists.
+        return {"edge_id": record["edge_id"] if record else edge_id, "conflict": conflict, "written": record is not None}
 
     async def close_validity_window(self, edge_id: str, valid_to: datetime) -> None:
         """Closes the validity window on an edge (supersession, never deletion)."""
         cypher = """
         MATCH ()-[r:KNOWLEDGE_EDGE {edge_id: $edge_id}]->()
+        WHERE r.valid_to IS NULL OR datetime(r.valid_to) > datetime()
         SET r.valid_to = $valid_to, r.verification_status = 'superseded'
         """
         async with self.driver.session(database=self.database) as session:
@@ -637,9 +639,12 @@ class GraphService:
     async def get_verified_topology_for_asset(
         self,
         asset_tag: str,
-        limit: int = 20,
+        limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """Engineer-verified P&ID elements on the drawing that contains `asset_tag`.
+        """Engineer-verified P&ID elements on the drawing that contains `asset_tag`, each once.
+
+        `limit` is a ceiling no drawing should reach, and reaching it raises: it used to be 20, and the
+        rows are ordered by type, so a larger drawing lost its isolation valves without a word.
 
         **Only `verification_status = 'verified'` elements are ever returned.** An unverified
         element is a vision model's candidate reading of a drawing, and the architecture is
@@ -663,6 +668,8 @@ class GraphService:
         MATCH (d)-[r:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]->(c:Concept)
         WHERE r.verification_status = 'verified'
           AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
+        // An element can carry several edges (a retried extraction wrote one per attempt).
+        WITH d, c, head(collect(r)) AS r
         RETURN c.concept_id   AS element_id,
                c.label        AS label,
                c.element_type AS element_type,
@@ -677,10 +684,14 @@ class GraphService:
         try:
             async with self.driver.session(database=self.database) as session:
                 result = await session.run(cypher, asset_tag=asset_tag, limit=limit)
-                return [dict(r) async for r in result]
+                rows = [dict(r) async for r in result]
+            if len(rows) >= limit:
+                raise RuntimeError(f"more than {limit} verified elements; the list would be incomplete")
+            return rows
         except Exception as exc:
             log.warning("graph.verified_topology_failed", asset_tag=asset_tag, error=str(exc))
-            return []
+            # Raised, not `[]`: a brief must say the topology was not checked, never "no topology".
+            raise
 
     async def set_topology_element_verification(
         self,

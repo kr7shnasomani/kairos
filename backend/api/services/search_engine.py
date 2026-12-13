@@ -53,7 +53,6 @@ class SearchEngineService:
         indices = {
             self.settings.ELASTICSEARCH_INDEX_ASSETS: self._asset_mapping(),
             self.settings.ELASTICSEARCH_INDEX_DOCUMENTS: self._document_mapping(),
-            self.settings.ELASTICSEARCH_INDEX_EVENTS: self._event_mapping(),
         }
         for index_name, mapping in indices.items():
             exists = await self.client.indices.exists(index=index_name)
@@ -180,18 +179,6 @@ class SearchEngineService:
                     "authority_level": {"type": "integer"},
                     "status": {"type": "keyword"},
                     "ingested_at": {"type": "date"},
-                }
-            }
-        }
-
-    def _event_mapping(self) -> dict:
-        return {
-            "mappings": {
-                "properties": {
-                    "event_id": {"type": "keyword"},
-                    "asset_id": {"type": "keyword"},
-                    "event_type": {"type": "keyword"},
-                    "occurred_at": {"type": "date"},
                 }
             }
         }

@@ -3,7 +3,7 @@
 //
 // This is an allowlist on purpose. A file that is not named here is not on the site, so a new document
 // (a runbook, a status log, a review) is private until someone decides to publish it. Deployment,
-// infrastructure, Docker, the status log, the code review and the presentation script are not published.
+// infrastructure and the status page are not published.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -17,10 +17,10 @@ const NAV: [group: string, entries: [file: string, label: string, summary: strin
   ]],
   ["Reference", [
     ["API", "API reference", "Every REST route: who may call it, what it takes and what it returns."],
-    ["BACKEND", "Backend", "The FastAPI services, workers and workflows, and every configuration setting."],
-    ["FRONTEND", "Frontend", "The Next.js app: routes, design tokens, components and how each page reads the API."],
+    ["BACKEND", "Backend", "How the services, workers and workflows behave: access, search, the safety gate, documents, events and governance."],
+    ["FRONTEND", "Frontend", "The Next.js app: every page, the design rules, and how it signs in, reads the API and works offline."],
     ["DATABASE", "Databases", "Schemas for Supabase, Neo4j, Qdrant and Elasticsearch, and the rules each store enforces."],
-    ["FIXTURES", "Fixtures", "The few places the backend serves fixture data on purpose, and how the interface discloses them."],
+    ["FIXTURES", "Stand-ins", "The plant systems that are simulated, how to tell, and how to connect the real ones."],
   ]],
   ["Quality", [
     ["TESTS", "Tests", "The test tiers, what each covers and how to run them."],
@@ -34,7 +34,7 @@ const NAV: [group: string, entries: [file: string, label: string, summary: strin
  * Applied to every document before it is parsed. `docs.test.ts` fails if a published document still
  * carries anything that looks like one of these, so a new leak is caught rather than shipped.
  */
-export const REDACTIONS: [RegExp, string][] = [
+const REDACTIONS: [RegExp, string][] = [
   [/\b([A-Za-z0-9_.-]+)@kairos\.local\b/g, "$1@example.com"],
   [/\b[a-z0-9-]+\.duckdns\.org\b/g, "<api-host>"],
   [/\b[a-z0-9-]+\.vercel\.app\b/g, "<web-host>"],

@@ -47,7 +47,7 @@ DOC_EXACT_IDS = ["DOC-X"]  # tests/test_annotations.py
 # family — no test generates it, so it never had a prefix and accumulated 4 quarantine rows.
 # It is matched by EQUALITY on purpose. A `WO-E2E-` prefix would be needless risk and a bare
 # `WO-` prefix would be catastrophic: `WO-2026-0714` is real dataset content whose promoted
-# quarantine item (`PROMOTED-f17b1416…`) the compliance benchmark caveat in status.md cites.
+# quarantine item (`PROMOTED-f17b1416…`) the compliance benchmark depends on.
 WO_EXACT_IDS = ["WO-E2E-ELICIT-001"]
 
 # Pairs a prefix list with the whole ids that belong to the same family. Replaces an identity
@@ -81,7 +81,6 @@ SUPABASE_TARGETS: list[tuple[str, str, list[str]]] = [
 ES_TARGETS: list[tuple[str, str, list[str]]] = [
     (settings.ELASTICSEARCH_INDEX_ASSETS, "asset_id", ASSET_PREFIXES),
     (settings.ELASTICSEARCH_INDEX_DOCUMENTS, "document_id", DOC_PREFIXES),
-    (settings.ELASTICSEARCH_INDEX_EVENTS, "asset_id", ASSET_PREFIXES),
 ]
 
 
@@ -187,7 +186,7 @@ async def purge() -> dict[str, int]:
     log.info("purge.done", **result)
     return result
     # ponytail: Qdrant skipped — test assets rarely reach the vector index; add a
-    # payload-filter delete on kairos_documents/kairos_knowledge if that changes.
+    # payload-filter delete on kairos_documents if that changes.
 
 
 if __name__ == "__main__":

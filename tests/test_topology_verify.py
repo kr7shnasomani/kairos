@@ -9,6 +9,8 @@ what the drawing reported.
 
 import asyncio
 
+import pytest
+
 from api.services.topology import SAFETY_CRITICAL_GROUPS, TopologyVerificationService
 
 DOC = "DOC-PID-1"
@@ -175,7 +177,11 @@ async def test_unknown_element_is_reported_not_silently_applied():
     assert result["unknown_elements"] == ["GHOST-1"]
 
 
-async def test_graph_failure_does_not_lose_the_human_decision():
+async def test_a_decision_the_graph_cannot_take_is_not_recorded():
+    """Recorded anyway, a rejection that missed the graph left a disputed isolation device
+    `verified` there, so permit briefs kept listing it. Now the request fails and saves nothing."""
+    from api.services.topology import TopologyGraphUnavailable
+
     class BrokenGraph:
         async def set_topology_element_verification(self, **_kw):
             raise RuntimeError("neo4j unreachable")
@@ -183,12 +189,11 @@ async def test_graph_failure_does_not_lose_the_human_decision():
     sb = FakeSupabase([_row("XV-203", "isolation_boundaries")])
     svc = TopologyVerificationService(sb, BrokenGraph())
 
-    result = await svc.verify_elements(
-        DOC, [{"element_id": "XV-203", "decision": "confirmed"}], reviewer_id="eng-1"
-    )
+    with pytest.raises(TopologyGraphUnavailable) as caught:
+        await svc.verify_elements(DOC, [{"element_id": "XV-203", "decision": "rejected"}], reviewer_id="eng-1")
 
-    assert result["applied"] == ["XV-203"]
-    assert sb.updates[0]["review_status"] == "promoted"
+    assert caught.value.element_id == "XV-203"
+    assert sb.updates == []
 
 
 def test_safety_critical_groups_match_the_architecture():
@@ -253,34 +258,54 @@ def _element(label, group, auth=3):
     }
 
 
-async def _no_fixtures(_sb):
-    return set()
+class _Vault:
+    """Supabase stand-in for `trusted_topology`: the drawings' vault rows and the asset's site."""
+
+    def __init__(self, docs, asset_site="SITE_A", fixtures=()):
+        self.tables = {
+            "documents": docs, "assets": [{"site_id": asset_site}] if asset_site else [],
+            "quarantine_items": [{"session_context": {"source_document_id": d}} for d in fixtures],
+        }
+
+    def table(self, name):
+        self._rows = self.tables[name]
+        return self
+
+    def in_(self, column, values):
+        self._rows = [r for r in self._rows if r[column] in values]
+        return self
+
+    def __getattr__(self, _filter):
+        return lambda *_a, **_k: self
+
+    def execute(self):
+        return type("R", (), {"data": self._rows})()
 
 
-async def test_topology_evidence_is_anchored_to_the_asset_in_the_question(monkeypatch):
+def _drawing(document_id="DOC-PID-1", site="SITE_A", status="active"):
+    return {"document_id": document_id, "status": status, "access_tags": {"site_id": site}}
+
+
+async def test_topology_evidence_is_anchored_to_the_asset_in_the_question():
     """Evidence must carry the queried tag as `asset_id`, or `_authority_candidates`' same-asset
     filter drops it and admitting topology achieves nothing."""
-    from api.routers import search as search_router
     from api.routers.search import _verified_topology_evidence
 
     graph = _FakeGraph({"V-247": [_element("XV-203", "isolation_valves")]})
-    monkeypatch.setattr(search_router, "fixture_document_ids", _no_fixtures)
-    ev = await _verified_topology_evidence("isolation boundary for V-247?", graph, None, supabase=object())
+    ev = await _verified_topology_evidence("isolation boundary for V-247?", graph, None, supabase=_Vault([_drawing()]))
 
     assert graph.asked == ["V-247"]
     assert [e["asset_id"] for e in ev] == ["V-247"]
     assert ev[0]["relevance_score"] is not None  # or the scored branch is skipped entirely
 
 
-async def test_topology_evidence_keeps_the_edges_own_authority(monkeypatch):
+async def test_topology_evidence_keeps_the_edges_own_authority():
     """Topology is not privileged for being topology — it clears the gate only if the edge it came
     from already would. An authority-4 edge must not arrive as authority 3."""
-    from api.routers import search as search_router
     from api.routers.search import _verified_topology_evidence
 
     graph = _FakeGraph({"V-247": [_element("XV-203", "isolation_valves", auth=4)]})
-    monkeypatch.setattr(search_router, "fixture_document_ids", _no_fixtures)
-    ev = await _verified_topology_evidence("isolate V-247", graph, None, supabase=object())
+    ev = await _verified_topology_evidence("isolate V-247", graph, None, supabase=_Vault([_drawing()]))
 
     assert ev[0]["authority_level"] == 4
 
@@ -362,14 +387,14 @@ def test_fixture_elements_never_reach_copilot_evidence_or_permit_briefs(monkeypa
     async def fixtures(_sb):
         return {"DOC-FIX"}
 
-    monkeypatch.setattr(search_router, "fixture_document_ids", fixtures)
-    monkeypatch.setattr(brief_module, "fixture_document_ids", fixtures)
+    monkeypatch.setattr("api.services.topology.fixture_document_ids", fixtures)
+    vault = _Vault([_drawing("DOC-FIX"), _drawing("DOC-REAL")])
 
-    evidence = asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, supabase=object()))
+    evidence = asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, supabase=vault))
     assert {e["document_id"] for e in evidence} == {"DOC-REAL"}
 
     engine = object.__new__(brief_module.BriefEngine)
-    engine.graph, engine.supabase = Graph(), object()
+    engine.graph, engine.supabase = Graph(), vault
     elements = asyncio.run(engine._asset_pid_topology("V-247"))
     assert [e["element"] for e in elements] == ["XV-2"]
 
@@ -387,10 +412,150 @@ def test_failed_fixture_lookup_admits_no_topology(monkeypatch):
     async def failed(_sb):
         return None
 
-    monkeypatch.setattr(search_router, "fixture_document_ids", failed)
-    monkeypatch.setattr(brief_module, "fixture_document_ids", failed)
+    monkeypatch.setattr("api.services.topology.fixture_document_ids", failed)
 
     assert asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, supabase=object())) == []
     engine = object.__new__(brief_module.BriefEngine)
     engine.graph, engine.supabase = Graph(), object()
-    assert asyncio.run(engine._asset_pid_topology("V-247")) == []
+    # The brief path raises, so the tag-out brief says the topology was not checked (see
+    # tests/test_brief_lookups.py) instead of listing no isolation devices as if there were none.
+    with pytest.raises(RuntimeError):
+        asyncio.run(engine._asset_pid_topology("V-247"))
+
+
+@pytest.mark.parametrize("tag, drawing, trusted", [
+    ("V-247", _drawing(), True),
+    ("V-247", _drawing(site=None), True),  # filed by an account with no site: nothing says it is another's
+    ("V-247", _drawing(site="SITE_DEMO"), False),  # a visitor's drawing that prints a real tag
+    ("V-247", _drawing(site="SITE_B"), False),  # another site's V-247
+    ("V-247", _drawing(status="superseded"), False),
+    ("DEMO-V-247", _drawing(site="SITE_DEMO"), True),
+    ("DEMO-V-247", _drawing(), False),
+])
+async def test_a_drawing_speaks_only_for_its_own_plants_equipment(monkeypatch, tag, drawing, trusted):
+    """The graph finds drawings by the tag printed on them. A public demo drawing naming V-247, verified
+    in the demo, was gate-clearing evidence and a permit's isolation list for the real V-247."""
+    from api.services import topology
+
+    async def none(_sb):
+        return set()
+
+    monkeypatch.setattr(topology, "fixture_document_ids", none)
+    rows = await topology.trusted_topology(_Vault([drawing]), tag, [_element("XV-203", "isolation_valves")])
+    assert bool(rows) is trusted
+
+
+async def test_a_site_pinned_reader_gets_no_other_sites_topology():
+    from api.routers.search import _verified_topology_evidence
+
+    graph = _FakeGraph({"V-247": [_element("XV-203", "isolation_valves")]})
+    for site, expected in (("SITE_A", 1), ("SITE_B", 0)):
+        ev = await _verified_topology_evidence(
+            "isolate V-247", graph, None, supabase=_Vault([_drawing()]),
+            user={"user_id": "u", "role": "engineer", "site_id": site},
+        )
+        assert len(ev) == expected, site
+
+
+def test_a_drawings_elements_keep_their_own_ids():
+    """Two valves the model numbered alike were stored as one, so the second was never reviewed."""
+    from api.services.pid import with_unique_ids
+
+    out = with_unique_ids({"isolation_valves": [
+        {"id": "V1", "tag": "XV-1"}, {"id": "V1", "tag": "XV-2"}, {"tag": "XV-3"}, {}, "noise",
+    ]})
+    assert [v["id"] for v in out["isolation_valves"]] == ["V1", "V1-2", "XV-3", "TOPO-isolation_valves"]
+    assert out["equipment_nodes"] == []
+
+
+def test_a_retried_drawing_keeps_its_edges_and_reading(monkeypatch):
+    """The activity runs whole on every retry. The clock was part of each edge's id and the model was
+    asked again, so one drawing left several sets of edges, and a fixed level 3 made any upload OEM-grade."""
+    from workflows import document_pipeline as pipeline
+
+    edges, readings = [], []
+    store = {"quarantine_items": [], "extraction_jobs": [],
+             "documents": [{"authority_level": 4, "ingested_at": "2026-12-01T00:00:00+00:00", "access_tags": {}}]}
+
+    class SB:
+        storage = type("S", (), {"from_": lambda self, _b: type("B", (), {"download": lambda self, _p: b"img"})()})()
+
+        def table(self, name):
+            self.name, self.filters, self.row = name, {}, None
+            q = object.__new__(SB)
+            q.__dict__.update(self.__dict__)
+            return q
+
+        def select(self, *_a):
+            return self
+
+        def eq(self, column, value):
+            self.filters[column] = value
+            return self
+
+        def limit(self, _n):
+            return self
+
+        def update(self, _values):
+            return self
+
+        def insert(self, row):
+            self.row = row
+            return self
+
+        def execute(self):
+            if self.row:
+                store[self.name].append(self.row)
+            found = [r for r in store[self.name] if "content" not in self.filters or r.get("content") == self.filters["content"]]
+            return type("R", (), {"data": found})()
+
+    class Graph:
+        topology_node_id = staticmethod(lambda d, e: f"{d}:{e}")
+
+        def __init__(self, _driver):
+            pass
+
+        async def merge_document_node(self, *_a):
+            pass
+
+        async def merge_concept_node(self, *_a):
+            pass
+
+        async def create_knowledge_edge(self, **edge):
+            edges.append(edge)
+
+    class Model:
+        async def extract_topology(self, *_a):
+            readings.append(1)
+            return {"isolation_valves": [{"id": f"V{len(readings)}", "tag": "XV-1"}]}
+
+    monkeypatch.setattr(pipeline, "_get_supabase", SB)
+    monkeypatch.setattr(pipeline, "_get_neo4j_driver", lambda: None)
+    monkeypatch.setattr("api.services.graph.GraphService", Graph)
+    monkeypatch.setattr("api.services.pid.PIDService", Model)
+    for _ in range(2):
+        asyncio.run(pipeline.run_ocr("DOC-1", "p", "image/png", "job", "pid_drawing"))
+
+    assert len(readings) == 1
+    assert edges[0] == edges[1]
+    assert edges[0]["authority_level"] == 4
+    assert len(store["quarantine_items"]) == 2  # the manifest and one valve
+
+
+def test_a_fixture_drawing_blast_radius_reads_unverified():
+    """The fixture's edges say `verified` in the graph; its blast radius must not show them so."""
+    from api.services.topology import mark_fixture_blast_radius
+
+    def report(doc):
+        return {"document_id": doc, "affected": [
+            {"edge": {"relationship_type": "CONTAINS_TOPOLOGY_ELEMENT", "verification_status": "verified"}},
+            {"edge": {"relationship_type": "DOCUMENTED_BY", "verification_status": "verified"}},
+        ]}
+
+    def states(r):
+        return [a["edge"]["verification_status"] for a in r["affected"]]
+
+    assert states(mark_fixture_blast_radius(report("DOC-FIX"), {"DOC-FIX"})) == ["unverified", "verified"]
+    assert states(mark_fixture_blast_radius(report("DOC-REAL"), {"DOC-FIX"})) == ["verified", "verified"]
+    # A failed lookup cannot tell a fixture apart, so every drawing's elements read unverified.
+    assert states(mark_fixture_blast_radius(report("DOC-REAL"), None)) == ["unverified", "verified"]

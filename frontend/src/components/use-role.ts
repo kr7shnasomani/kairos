@@ -35,7 +35,7 @@ export const RESOLVE_ROLES: Role[] = ["engineer", "reliability", "admin"];
  *  backend `routers/documents.py`; any other role is capped to level 4 server side. */
 export const AUTHORITY_ASSERT_ROLES: Role[] = ["reliability", "admin"];
 /** Roles with admin-level access (model gate, plant state, MDM bootstrap). */
-export const ADMIN_ROLES: Role[] = ["admin"];
+const ADMIN_ROLES: Role[] = ["admin"];
 
 /** Tooltip on the few controls the demo account cannot use: the model gate and provider probes, which
  *  spend provider quota and write statistics. Every other action works for it, on showcase data

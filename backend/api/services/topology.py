@@ -19,6 +19,8 @@ from typing import Any
 
 import structlog
 
+from api.services import tenant
+
 log = structlog.get_logger(__name__)
 
 # Element groups whose extraction the architecture names as safety-critical. Until every element
@@ -28,6 +30,15 @@ SAFETY_CRITICAL_GROUPS = frozenset({"isolation_boundaries", "instrumentation_loo
 # The vision model was unavailable and a stand-in topology was stored. It is not engineering data
 # for that drawing: it never counts as verified, never feeds coverage, and cannot be verified.
 FIXTURE_SOURCE = "demo_fixture"
+
+
+class TopologyGraphUnavailable(Exception):
+    """The graph could not take an engineer's decision; `applied` lists the elements already saved."""
+
+    def __init__(self, element_id: str, applied: list[str]):
+        super().__init__(element_id)
+        self.element_id = element_id
+        self.applied = list(applied)
 
 
 def is_fixture(manifest_context: dict | None) -> bool:
@@ -54,6 +65,60 @@ async def fixture_document_ids(supabase) -> set[str] | None:
         log.warning("topology.fixture_lookup_failed", error=str(exc))
         return None
     return {r["content"].split(":", 1)[1] for r in (rows.data or []) if ":" in (r.get("content") or "")}
+
+
+async def trusted_topology(supabase, asset_tag: str, rows: list[dict]) -> list[dict] | None:
+    """The verified elements that may speak for `asset_tag`, each with its drawing's `site_id`.
+
+    The graph finds a drawing by the tags printed on it, and anyone who can upload a drawing chooses
+    those. A public demo drawing that names a real tag, verified in the demo, would otherwise supply
+    the isolation points of the real equipment; two sites may also use one tag. So the drawing must
+    belong to the asset's own plant and site, still be current, and not be a stand-in fixture.
+    Returns None when a lookup fails: callers fail closed.
+    """
+    if not rows:
+        return []
+    fixtures = await fixture_document_ids(supabase)
+    if fixtures is None:
+        return None
+    ids = sorted({r["document_id"] for r in rows if r.get("document_id")} - fixtures)
+    if not ids:
+        return []
+    try:
+        docs, assets = await asyncio.gather(
+            asyncio.to_thread(
+                lambda: supabase.table("documents").select("document_id, status, access_tags").in_("document_id", ids).execute()
+            ),
+            asyncio.to_thread(
+                lambda: supabase.table("assets").select("site_id").eq("asset_id", asset_tag).limit(1).execute()
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 - callers fail closed on None
+        log.warning("topology.drawing_lookup_failed", asset_tag=asset_tag, error=str(exc))
+        return None
+    asset_site = assets.data[0].get("site_id") if assets.data else None
+    sites = {}
+    for d in docs.data or []:
+        site = (d.get("access_tags") or {}).get("site_id")
+        if d.get("status") == "superseded" or tenant.is_demo_document(d) != tenant.is_demo_id(asset_tag):
+            continue
+        # A drawing filed by an account with no site of its own carries none, so only a known mismatch counts.
+        if not tenant.is_demo_id(asset_tag) and site and asset_site and site != asset_site:
+            continue
+        sites[d["document_id"]] = site
+    return [{**r, "site_id": sites[r["document_id"]]} for r in rows if r.get("document_id") in sites]
+
+
+def mark_fixture_blast_radius(report: dict, fixtures: set[str] | None) -> dict:
+    """A fixture drawing's elements read as unverified in its blast radius, whatever the edge says
+    (the demo loader once confirmed them). When the lookup failed, every drawing's are (fail closed)."""
+    if fixtures is not None and report.get("document_id") not in fixtures:
+        return report
+    for item in report.get("affected", []):
+        edge = item.get("edge") or {}
+        if edge.get("relationship_type") == "CONTAINS_TOPOLOGY_ELEMENT":
+            item["edge"] = {**edge, "verification_status": "unverified"}
+    return report
 
 
 def fixture_exclusions(fixtures: set[str] | None, rows: list[dict]) -> set[str]:
@@ -219,14 +284,11 @@ class TopologyVerificationService:
                 "reviewed_at": now,
             }
             item_id = known[element_id]["item_id"]
-            await asyncio.to_thread(
-                lambda u=update, i=item_id: self.supabase.table("quarantine_items")
-                .update(u)
-                .eq("item_id", i)
-                .execute()
-            )
 
-            # Promote (or dispute) the edge the extraction pipeline already wrote.
+            # The graph edge first: permit briefs read isolation devices from it. Recorded first, a
+            # rejection that failed to reach the graph left the edge `verified`, so a disputed
+            # device stayed in permit briefs while the review said otherwise. A failure now stops
+            # the batch with this decision unrecorded, and repeating it is safe.
             if self.graph is not None:
                 try:
                     await self.graph.set_topology_element_verification(
@@ -235,13 +297,21 @@ class TopologyVerificationService:
                         verification_status=_verification_of(review_status),
                         verified_by=reviewer_id,
                     )
-                except Exception as exc:  # graph unreachable must not lose the human decision
+                except Exception as exc:
                     log.warning(
-                        "topology.edge_promote_failed",
+                        "topology.edge_update_failed",
                         document_id=document_id,
                         element_id=element_id,
+                        applied=applied,
                         error=str(exc),
                     )
+                    raise TopologyGraphUnavailable(element_id, applied) from exc
+            await asyncio.to_thread(
+                lambda u=update, i=item_id: self.supabase.table("quarantine_items")
+                .update(u)
+                .eq("item_id", i)
+                .execute()
+            )
             applied.append(element_id)
 
         statuses = await self.element_statuses(document_id)

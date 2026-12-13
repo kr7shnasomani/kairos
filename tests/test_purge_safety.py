@@ -19,7 +19,7 @@ from scripts.purge_test_data import (
 )
 
 # Ids that exist in the demo corpus and must survive any purge. `WO-2026-0714` carries the
-# promoted quarantine item `PROMOTED-f17b1416…` that status.md's compliance caveat cites.
+# promoted quarantine item `PROMOTED-f17b1416…`, which the compliance benchmark depends on.
 REAL_IDS = [
     "WO-2026-0714",
     "DOC-MGAC8EU3P4XJ",
@@ -62,3 +62,24 @@ def test_wo_e2e_literal_is_matched_by_equality_not_prefix():
     """The 4 stranded rows are purgeable now, and only by equality."""
     assert "WO-E2E-ELICIT-001" in WO_EXACT_IDS
     assert not any("WO-E2E-ELICIT-001".startswith(p) for p in WO_PREFIXES)
+
+
+def test_wipe_refuses_a_hosted_store(monkeypatch):
+    """`make wipe-local` empties whatever `.env` names, and that is usually the cloud data."""
+    import asyncio
+
+    from scripts import wipe_local_stores as w
+
+    assert w.hosted("bolt://kairos-neo4j:7687", "http://localhost:9200", "http://127.0.0.1:6333") == ""
+    monkeypatch.setattr(w.settings, "NEO4J_URI", "neo4j+s://abc.databases.neo4j.io")
+    monkeypatch.setattr(w.settings, "QDRANT_URL", "http://kairos-qdrant:6333")
+    monkeypatch.setattr(w.settings, "ELASTICSEARCH_URL", "http://kairos-elasticsearch:9200")
+    monkeypatch.setattr(w.AsyncGraphDatabase, "driver", lambda *a, **k: pytest.fail("connected"))
+    monkeypatch.delenv("WIPE_CONFIRM", raising=False)
+    with pytest.raises(SystemExit, match=r"WIPE_CONFIRM=abc\.databases\.neo4j\.io"):
+        asyncio.run(w.wipe())
+
+    from scripts import verify_compliance_cypher as v  # it empties the graph too, for its own fixture
+
+    with pytest.raises(SystemExit, match=r"abc\.databases\.neo4j\.io is hosted"):
+        asyncio.run(v.main())

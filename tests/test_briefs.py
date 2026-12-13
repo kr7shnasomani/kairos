@@ -157,7 +157,6 @@ async def test_attribution_worker_queues_recheck(admin_client):
     Attribution worker: rating=incorrect on a real brief → audit_log row with
     action=confidence_recheck_queued (Task 16, Task 13).
     """
-    import asyncio
     from datetime import datetime, timezone
 
     # Ingest a work order so a brief gets assembled
@@ -187,15 +186,12 @@ async def test_attribution_worker_queues_recheck(admin_client):
 
     brief_id = briefs[0]["brief_id"]
 
-    # Submit incorrect rating — triggers asyncio.create_task(_recheck_brief_sources)
+    # Submit incorrect rating — the recheck entry is written before the reply
     feedback_r = await admin_client.post(f"/briefs/{brief_id}/feedback", json={
         "rating": "incorrect",
         "submitted_at": datetime.now(timezone.utc).isoformat(),
     })
     assert feedback_r.status_code == 200
-
-    # _recheck_brief_sources is fire-and-forget; give it a moment to write to DB
-    await asyncio.sleep(1)
 
     # Verify audit_log has the recheck entry
     log_r = await admin_client.get("/audit-log/", params={

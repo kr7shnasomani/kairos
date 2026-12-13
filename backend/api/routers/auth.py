@@ -8,11 +8,19 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
-from gotrue.errors import AuthApiError, AuthInvalidCredentialsError
 from pydantic import BaseModel, Field
 from supabase import create_client
+from supabase_auth.errors import AuthApiError, AuthInvalidCredentialsError
 
-from api.dependencies import CurrentUserDep, RedisDep, SettingsDep, SupabaseDep, _auth_cache_drop, bearer_scheme
+from api.dependencies import (
+    AuthUnavailable,
+    CurrentUserDep,
+    RedisDep,
+    SettingsDep,
+    SupabaseDep,
+    _auth_cache_drop,
+    bearer_scheme,
+)
 from api.middleware.ratelimit import client_ip
 from api.services import login_throttle
 
@@ -28,7 +36,11 @@ class LoginRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    refresh_token: str = Field(..., max_length=4096)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = Field(None, max_length=4096)
 
 
 class TokenResponse(BaseModel):
@@ -93,9 +105,18 @@ async def refresh(payload: RefreshRequest, settings: SettingsDep) -> TokenRespon
         result = await asyncio.to_thread(
             lambda: auth_client.auth.refresh_session(payload.refresh_token)
         )
+    except AuthApiError as e:
+        code = getattr(e, "status", None)
+        if code and 400 <= code < 500 and code != 429:
+            log.info("auth.refresh_failed", error=str(e), status=code)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token") from e
+        log.warning("auth.refresh_unavailable", error=str(e), status=code)
+        raise AuthUnavailable() from e
     except Exception as e:
-        log.info("auth.refresh_failed", error=str(e))
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+        # Outage, timeout or rate limit: Supabase did not reject the token, so the client must not
+        # treat it as a sign-out (a 401 here ended every session during a Supabase blip).
+        log.warning("auth.refresh_unavailable", error=str(e))
+        raise AuthUnavailable() from e
     if not result.session:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     return TokenResponse(
@@ -108,12 +129,16 @@ async def refresh(payload: RefreshRequest, settings: SettingsDep) -> TokenRespon
 @router.post("/logout", summary="Revoke the caller's Supabase session")
 async def logout(
     supabase: SupabaseDep,
+    settings: SettingsDep,
+    payload: LogoutRequest | None = None,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
 ) -> dict:
-    """Best-effort server-side sign-out: deletes the session behind this access token, which also
-    kills its refresh token. Before this existed, "sign out" only cleared browser storage, so a
-    copied refresh token kept working. Always `ok` once a token is presented — an expired token
-    has nothing left to revoke and the client still has to be able to finish signing out."""
+    """Ends the session behind this token and its refresh token. The answer is always `ok`, so a client can
+    finish signing out.
+
+    An access token that has expired cannot revoke its own session, so its refresh token (in the body) is
+    spent for a fresh one to revoke with.
+    """
     if not credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -122,10 +147,22 @@ async def logout(
         )
     token = credentials.credentials
     _auth_cache_drop(token)  # else the verified-token cache keeps honouring it for up to its TTL
-    try:
+
+    def revoke() -> None:
         # scope="local": this device's session only, so signing out of one browser does not
         # sign the shared demo account out of every other one.
-        await asyncio.to_thread(lambda: supabase.auth.admin.sign_out(token, "local"))
+        try:
+            supabase.auth.admin.sign_out(token, "local")
+        except AuthApiError:
+            if not (payload and payload.refresh_token):
+                raise
+            client = create_client(settings.SUPABASE_URL, settings.SUPABASE_ANON_KEY)
+            fresh = client.auth.refresh_session(payload.refresh_token).session
+            if fresh:
+                supabase.auth.admin.sign_out(fresh.access_token, "local")
+
+    try:
+        await asyncio.to_thread(revoke)
     except Exception as e:  # noqa: BLE001 — best effort, the caller is leaving anyway
         log.info("auth.logout_revoke_failed", error=str(e))
     return {"status": "ok"}

@@ -1,322 +1,152 @@
-# Kairos — Infrastructure Reference
+# Running Kairos locally
 
-> **For AI coding agents:** This document is the single source of truth for every Docker container, service port, data store configuration, network topology, observability pipeline, and dev command in Kairos. Read alongside `BACKEND.md` (app-level services) and `ARCHITECTURE.md` (layer design).
+Containers, ports, stores and commands. For the live server see [`DEPLOY.md`](./DEPLOY.md), for tests [`TESTS.md`](./TESTS.md).
 
----
-
-## Table of Contents
-
-1. [Container Stack](#1-container-stack)
-2. [Service URLs](#2-service-urls)
-3. [Redis DB & Stream Allocation](#3-redis-db--stream-allocation)
-4. [Qdrant Collections](#4-qdrant-collections)
-5. [Elasticsearch Indices](#5-elasticsearch-indices)
-6. [Observability Pipeline](#6-observability-pipeline)
-7. [Grafana Dashboards](#7-grafana-dashboards)
-8. [Infra Config Files](#8-infra-config-files)
-9. [Dev Commands](#9-dev-commands)
-
----
-
-## 1. Container Stack
-
-All services run as Docker containers. Start with `make dev` (or `docker compose up -d`).
-
-| Container | Image | Port(s) | Purpose |
-|-----------|-------|---------|---------| 
-| `kairos-frontend` | node:24-alpine (local build) | `3000` | Next.js web app (App Router, dev server) |
-| `kairos-backend-api` | Python 3.12 (local build) | `8000` | FastAPI REST API |
-| `kairos-celery-worker` | Python 3.12 (local build) | — | Celery workers (ingestion, extraction, attribution, elicitation, transcription, validation) |
-| `kairos-temporal-activity-worker` | Python 3.12 (local build) | — | Temporal activity worker (document pipeline) |
-| `kairos-elicitation-worker` | Python 3.12 (local build) | — | Temporal worker (elicitation workflows) |
-| `kairos-backend-go` | Go 1.26 (local build) | `8090` | OT historian + EAM connector. Go is at 1.26 because the `net/http` advisories GO-2026-6611 to 6617 are fixed only from go1.26.9 (it went 1.22 → 1.25 earlier for `golang.org/x/crypto` 0.52). |
-| `kairos-neo4j` | neo4j:5.20-community | `7474`, `7687` | Temporal knowledge graph — **CLOUD (Neo4j Aura) by default**; local container is profile-gated (`--profile local-stores`) |
-| `kairos-qdrant` | qdrant:v1.9.4 | `6333`, `6334` | Vector store — **CLOUD (Qdrant Cloud) by default**; local container is profile-gated |
-| `kairos-elasticsearch` | elasticsearch:8.13.4 | `9200` | Full-text search (local container) |
-| `kairos-redis` | redis:7.2-alpine | `6379` | Cache + event streams + Celery broker |
-| `kairos-temporal` | temporalio/auto-setup:1.24.2 | `7233` | Durable workflow engine |
-| `kairos-temporal_ui` | temporalio/ui:2.26.2 | `8088` | Temporal dashboard |
-| `kairos-temporal_postgres` | postgres:14-alpine | — | Temporal internal DB |
-| `kairos-opa` | openpolicyagent/opa:0.65.0 | `8181` | Policy enforcement — writes + sensitive reads. Reach it as `http://kairos-opa:8181`, **never `localhost`** (inside the API container that is the API itself). Policy is loaded at container start, so `docker compose restart kairos-opa` after editing `kairos.rego` |
-| `kairos-caddy` | caddy:2-alpine | `80`, `443` | HTTPS for the API on the deployment server (Let's Encrypt) — **`--profile prod` only**, does not start in dev. See [`DEPLOY.md`](./DEPLOY.md) |
-
-> **Observability is CLOUD (Grafana Cloud).** The former local `kairos-otel-collector`, `kairos-tempo`,
-> and `kairos-grafana` containers were **removed** — the backend exports traces/metrics directly to the
-> Grafana Cloud OTLP gateway (`OTEL_EXPORTER_OTLP_ENDPOINT` + `OTEL_EXPORTER_OTLP_HEADERS` in `.env`).
-> Setup lives in `api/middleware/telemetry.py` (HTTP OTLP exporter, URL-decodes the auth header, appends
-> `/v1/traces` · `/v1/metrics`). No-op if the endpoint is unset.
-
-> **Cloud stores:** **Neo4j (Aura)**, **Qdrant Cloud**, and **Supabase** (Postgres + Storage + Auth +
-> Vault) are cloud services, not containers — credentials live in `.env` only. The `kairos-neo4j` and
-> `kairos-qdrant` containers above **do not start by default**; `docker compose --profile local-stores up`
-> brings them back for offline dev / running the test suite without touching cloud data. Point
-> `NEO4J_URI` / `QDRANT_URL` at them to use them.
->
-> **`NEO4J_LOCAL_PASSWORD` — why the local container has its own credential.** Neo4j rejects any
-> initial admin username other than literally `neo4j` (`Invalid admin username, it must be neo4j`),
-> so compose hardcodes the user and takes only the password from `NEO4J_LOCAL_PASSWORD`
-> (default `kairos_dev_password`). It previously interpolated `${NEO4J_USERNAME}`, which meant the
-> local container **crash-looped whenever `.env` pointed at Aura** — precisely when you want local
-> stores. To point the app at the local container, also set `NEO4J_USERNAME=neo4j` and
-> `NEO4J_PASSWORD=$NEO4J_LOCAL_PASSWORD` in `.env`.
->
-> **Run modes & networks:** the stack is split into a production-safe base
-> (`docker-compose.yml`) + an auto-loaded dev override (`docker-compose.override.yml`).
-> Full build/run/AWS details: [`DOCKER.md`](./DOCKER.md).
-
----
-
-## 2. Service URLs
-
-| Service | URL |
-|---------|-----|
-| Frontend | http://localhost:3000 |
-| FastAPI docs | http://localhost:8000/docs |
-| FastAPI health | http://localhost:8000/health/ (liveness, open). `/health/detailed` needs a signed-in user's Bearer token |
-| Temporal UI | http://localhost:8088 |
-| Neo4j Browser | Aura console (cloud) — or http://localhost:7474 with `--profile local-stores` |
-| Qdrant Dashboard | Qdrant Cloud console — or http://localhost:6333/dashboard with `--profile local-stores` |
-| Grafana / Tempo | Grafana Cloud (hosted — traces + dashboards) |
-| OPA | http://localhost:8181/health |
-| Go Connector | http://localhost:8090/health (every other route needs `X-Connector-Secret`) |
-
-**Dev ports bind to loopback.** `docker-compose.override.yml` publishes the datastore, Temporal, OPA and Go connector ports as `127.0.0.1:<port>:<port>`, so a dev machine on a shared network does not expose them (the connector forwards to the API as admin). They are still reachable from the host at `localhost`. The base file publishes only 3000 and, on `127.0.0.1`, 8000.
-
-**`CONNECTOR_SHARED_SECRET`** (default `kairos-connector-dev-secret` in `.env.example` and compose) is passed to the API, the Celery worker and the connector. The connector refuses to start without it, and outside `APP_ENV=development` refuses the default.
-
----
-
-## 3. Redis DB & Stream Allocation
-
-### DB Allocation
-
-| DB | Use |
-|----|-----|
-| `0` | Application cache + event streams |
-| `1` | Celery broker + result backend |
-| `2` | Redis Streams (reserved) |
-
-> **Docker note:** Inside containers, `localhost` is not the Redis host. `docker-compose.yml` explicitly sets `REDIS_URL=redis://kairos-redis:6379/0` and `CELERY_BROKER_URL=redis://kairos-redis:6379/1`.
-
-### Redis Streams
-
-| Stream Key | Content |
-|------------|---------|
-| `kairos:events:work_orders` | WorkOrderEvent payloads |
-| `kairos:events:ptw` | PTWEvent payloads |
-| `kairos:events:shift_handover` | ShiftHandoverEvent payloads |
-| `kairos:events:alarms` | AlarmEvent + DeviationFlagEvent payloads |
-| `kairos:events:tag_out` | TagOutEvent payloads |
-| `kairos:events:inspections` | InspectionCompleteEvent payloads (non-failed) |
-| `kairos:events:briefs` | Assembled brief delivery messages |
-
----
-
-## 4. Qdrant Collections
-
-| Collection | Dimensions | Purpose |
-|------------|-----------|---------| 
-| `kairos_documents` | 1024 | Document chunk embeddings (jina-embeddings-v3) |
-| `kairos_knowledge` | 1024 | Knowledge graph concept embeddings |
-
-Created on startup by `VectorStoreService.ensure_collections()`.
-
----
-
-## 5. Elasticsearch Indices
-
-| Index | Content |
-|-------|---------|
-| `kairos_assets` | Asset tag numbers, names, equipment class |
-| `kairos_documents` | Document content + metadata (full-text) |
-| `kairos_events` | Operational event log |
-
-Created on startup by `SearchEngineService.ensure_indices()`.
-
-> **Boot race:** `kairos-backend-api` calls `ensure_indices()` on startup and **exits** if Elasticsearch isn't ready yet. After `make dev`, if the API is down, `docker restart kairos-backend-api` once ES is healthy.
-
----
-
-## 6. Observability Pipeline
-
-```
-FastAPI API
-  → OTLP/HTTP (api/middleware/telemetry.py)
-  → Grafana Cloud OTLP gateway  (OTEL_EXPORTER_OTLP_ENDPOINT + Authorization header, both in .env)
-    → traces + metrics, viewed in the hosted Grafana Cloud UI
-```
-
-Endpoints are derived as `<endpoint>/v1/traces` and `<endpoint>/v1/metrics`; the auth header is
-URL-decoded (`%20` → space) before use. The whole block no-ops if `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
-
-**FastAPI auto-instrumentation:** `FastAPIInstrumentor`, `RedisInstrumentor`, `HTTPXClientInstrumentor`.
-
-### Custom Metrics
-
-Defined in `api/services/metrics.py` and exported over OTLP to Grafana Cloud — **there is no local
-scrape endpoint**. The `:8889/metrics` address documented here previously belonged to the
-`kairos-otel-collector` container, which was removed when observability moved to Cloud.
-
-| OTEL instrument | Prometheus name | Instrument type | Labels |
-|---|---|---|---|
-| `kairos.briefs.delivered` | `kairos_briefs_delivered_total` | Counter | `priority`, `trigger_event_type` |
-| `kairos.governor.suppressed` | `kairos_governor_suppressed_total` | Counter | `user_id` |
-| `kairos.ingestion.duration` | `kairos_ingestion_duration_seconds` | Histogram | `document_type` |
-| `kairos.conflicts.open` | `kairos_conflicts_open` | UpDownCounter (renders as a Prometheus gauge) | `track` |
-
----
-
-## 7. Grafana Dashboards
-
-**Hosted on Grafana Cloud.** Traces + metrics are exported via OTLP (see §6); view them in your
-Grafana Cloud instance. (Pre-cloud, dashboards ran in a local `kairos-grafana` container at `:3001`.)
-
-| Dashboard | UID | Panels |
-|-----------|-----|--------|
-| Kairos — Ingestion Pipeline | `kairos-ingestion` | 6 panels: docs/hr, p50/p95 duration, ingest rate, type breakdown, request rate, error rate |
-| Kairos — Operational Intelligence | `kairos-operational` | 9 panels: briefs/hr, governor suppression, open conflicts, suppression rate, briefs over time, briefs by priority, conflicts by track, governor per-user, traces explorer |
-
-**Both dashboards are imported and live** (2026-08-15) at `/d/kairos-ingestion` and
-`/d/kairos-operational`, wired to `grafanacloud-prom` and `grafanacloud-traces`.
-
-Import from **`infra/grafana/dashboards-import/`**. Those JSONs use `__inputs` placeholders for the
-datasources, which is what makes Grafana show a datasource picker on the import screen. (The old
-`provisioning/` copies hardcoded datasource uids that do not exist in a Cloud stack, and were deleted.)
-
-> **Custom metrics require telemetry in *every* process that records them.** `services/metrics.py`
-> instruments are no-ops without a MeterProvider, and the Celery worker never called
-> `setup_telemetry()` — so `kairos_briefs_delivered_total` and `kairos_governor_suppressed_total`,
-> which are recorded inside Celery tasks (`brief_engine`, `event_bus`), could never reach Grafana
-> no matter how much real traffic ran. Fixed 2026-08-15: `celery_app.py` calls `setup_telemetry()`
-> on `worker_process_init` (per forked child — an exporter thread does not survive a fork), and
-> `setup_telemetry(app=None)` skips the FastAPI-only instrumentation. Verified by delivering a real
-> brief and watching `kairos_briefs_delivered_total` appear in Grafana Cloud.
-
----
-
-## 8. Infra Config Files
-
-| Path | Purpose | Status |
-|------|---------|--------|
-| `infra/policies/kairos.rego` | OPA RBAC rules | **Active** (mounted by `kairos-opa`) |
-| `infra/temporal/dynamicconfig.yaml` | Temporal server dynamic config | **Active** (mounted by `kairos-temporal`) |
-| `infra/caddy/Caddyfile` | HTTPS for the API (deployment only; the frontend is on Vercel) | **Active** under `--profile prod` |
-| `infra/grafana/dashboards-import/*.json` | Grafana dashboard definitions | Not mounted (obs is Grafana Cloud); importable into Grafana Cloud |
-| `docker-compose.yml` + `docker-compose.override.yml` | Base (prod-safe) + auto-loaded dev override | **Active** |
-| `backend/.dockerignore` | Strips `__pycache__`, `.pyc`, `.pytest_cache`, `connectors/` from the backend build context. Keeps `tests/` + `scripts/` (run inside the container). | **Active** |
-| `backend/connectors/.dockerignore` | Strips Go test artifacts and vendor dir from the Go build context. | **Active** |
-| `frontend/.dockerignore` | Strips `node_modules`, `.next`, `*.md`, secrets from the frontend build context. | **Active** |
-
----
-
-## 9. Dev Commands
+## Start
 
 ```bash
-make dev          # Build + start all services (docker compose up -d --build)
-make stop         # docker compose down
-make nuke         # docker compose down -v  ← destroys ALL data volumes
-make init-all     # Apply Neo4j schema + create Qdrant collections
-make logs         # Tail all service logs
-make ps           # Container status
-make seed         # seed_regulations.py + seed_users.py
-make load-dataset # Load dataset/ through the real pipeline (ARGS=--fast to skip docs)
-make redate-demo  # Shift demo event dates so the newest is yesterday (dry run; APPLY=1 writes cloud)
-make generate-showcase # Rewrite the showcase_* files in dataset/ from the generator; touches no store or golden file
-make load-showcase   # The showcase plant the demo login works (dry run; APPLY=1 + SHOWCASE_CONFIRM writes the current stores)
-make redate-showcase # Shift the showcase's dates forward (dry run; APPLY=1 writes; SHOWCASE_AUTO_REDATE does it daily)
-make reset-showcase  # Put the showcase's state back to its seed (dry run; APPLY=1 + SHOWCASE_CONFIRM deletes showcase state only)
-# Deletes ONLY the prefixes/ids named in purge_test_data.py — NOT `WO-*` or `DOC-*`.
-# Those wildcards are the mental model that once DETACH DELETEd four real documents:
-# real ids are `DOC-` + 12 random chars, so a bare `DOC-X` prefix matched ~1 in 36.
-# Whole ids live in the _EXACT lists and are matched by equality.
-make purge-test-data
-make restore-superseded DOC=<document id>   # Undo a wrongful supersede from its audit row (dry run; APPLY=1 + RESTORE_CONFIRM=<id>; run per host)
-make verify        # Per-layer smoke + latency (PASS/FAIL table); ARGS=--full adds LLM/VLM checks
-make model-gate MODEL=<model-id>   # Layer-0 deployment gate; exits non-zero on regression
-
-# ARCHITECTURE.md §7 — graph query-performance regression check. Asserts plan SHAPE (anchored
-# queries resolve through an index seek), not timings, so it catches the constraint-gone-missing
-# class of bug without going flaky as the corpus grows. Run after any graph schema change.
-make graph-perf
-
-# KG linkage completeness, document-centric, with the unlinked remainder classified.
-docker compose run --rm --no-deps kairos-backend-api python benchmark/run_kg_completeness.py
-
-# Cross-functional discovery counterfactual. Embeddings only — no LLM quota, safe to re-run.
-docker compose run --rm --no-deps kairos-backend-api python benchmark/run_cross_functional.py
-
-# OCR accuracy vs the dataset's clean/degraded pairings. Costs ~4 OCR calls — do NOT run it
-# alongside run_benchmark.py, which reports INVALID if any question hits a 429.
-docker compose run --rm --no-deps kairos-backend-api python benchmark/run_ocr_gate.py
-
-# Document submission-pattern audit (ARCHITECTURE §8 anti-poisoning). No model calls.
-docker compose run --rm --no-deps kairos-backend-api python scripts/audit_submission_patterns.py
-
-# Layer-4 corpus backfill. DRY RUN by default — prints the gap and writes nothing.
-# --events is free (no model calls); --entities costs ~1 NIM call per document.
-docker compose run --rm --no-deps kairos-backend-api python scripts/backfill_graph_nodes.py
-docker compose run --rm --no-deps kairos-backend-api python scripts/backfill_graph_nodes.py --events --apply
-
-# Rebuild specific containers
-docker compose up -d --no-deps --build kairos-frontend          # new npm deps only
-docker compose up -d --no-deps --force-recreate kairos-backend-api  # NIM env changes
-
-# Seed test users (required after make nuke)
-docker exec kairos-backend-api python scripts/seed_users.py
-
-# Seed compliance regulations into Neo4j
-docker exec kairos-backend-api python scripts/seed_regulations.py
-
-# NEVER run tests, pytest, npm or tsc on the host — host package resolution differs from the
-# pinned images and produces false failures (auth.test.ts / api.test.ts fail on host, pass in
-# the container). Everything below runs in Docker.
-
-# Run tests — full suite (needs the stack up; use local stores, never cloud)
-docker exec kairos-backend-api python -m pytest tests/ -q --timeout=120
-
-# Run the service-free tests with NO stack running at all (1,151 tests, 55 files, no secrets, no network).
-# This is what CI's tier-1 `unit` job runs. Re-measured 2026-09-15. The list must match CLAUDE.md,
-# docs/TESTS.md and .github/workflows/tests.yml.
-docker compose run --rm --no-deps -e KAIROS_SKIP_TEST_CLEANUP=1 kairos-backend-api \
-  pytest -q tests/test_{pii,query_category,search_fusion,ingestion_formats,http_pool,model_validation,pid,auth_cache,\
-config_guardrail,briefs_countersign,topology_verify,ot_coverage,phase_gate,extraction_path,\
-timestamp_alignment,model_gate_classes,ner_parse,superseded_filter,brief_signing,\
-attribution_evidence,authz_boundary,brief_paging,asset_bulk_import,asset_counts,\
-quarantine_item_id,purge_safety,synthesis_stream,graph_query_policy,event_reorder,supply_chain,\
-form_extraction,cross_functional,offboarding_session_id,corpus_filter,alias_expansion,\
-ner_fallback,asset_tag_filter,linked_document_scope,nim_retry,rca_timeline,audit_evidence,\
-document_extraction_view,image_utils,ocr_review_release,supabase_http,redate_demo,sec_auth,sec_authz,sec_documents,sec_infra,sec_llm,cr_fixes,tenant_isolation,showcase_dataset}.py
-
-# Lint the backend exactly as CI does (pinned ruff + backend/ruff.toml)
-docker run --rm -v "$(pwd)/backend:/b" -w /b ghcr.io/astral-sh/ruff:0.16.0 check .
-
-# Validate the compliance Cypher against a local Neo4j (EXPLAIN + semantics)
-docker compose run --rm --no-deps -e NEO4J_URI=bolt://kairos-neo4j:7687 \
-  -e NEO4J_USERNAME=neo4j -e NEO4J_PASSWORD=kairos_dev_password -e NEO4J_DATABASE=neo4j \
-  kairos-backend-api python scripts/verify_compliance_cypher.py
-
-# AST parse check before waiting on Docker
-python3 -c "import ast; ast.parse(open('backend/api/routers/events.py').read())"
-
-# Check logs
-docker logs kairos-backend-api 2>&1 | tail -30
-docker logs kairos-celery-worker 2>&1 | tail -30
-docker logs kairos-temporal-activity-worker 2>&1 | tail -20
-
-# Trigger EAM sync (Go connector; the secret is the CONNECTOR_SHARED_SECRET value from .env)
-curl -X POST -H "X-Connector-Secret: $CONNECTOR_SHARED_SECRET" http://localhost:8090/eam/sync
+cp .env.example .env   # then add your keys
+make dev               # build and start everything
 ```
 
-### After `make nuke`
+🛑 **The next commands write to the Supabase, Neo4j and Qdrant named in `.env`.** Run them only on stores of your own.
 
 ```bash
-make dev → make init-all → make seed → make load-dataset
+make init-all          # graph schema and vector collections
+make seed              # regulations and user accounts
+make load-dataset      # the golden documents (ARGS=--fast: records and events only)
 ```
 
-### Before a demo: warm the stack
+To start again from nothing: `make nuke`, then all of the above. `make nuke` deletes the local volumes only.
 
-The first minutes after `make dev` are CPU-bound (Turbopack compiling each route on first visit,
-Elasticsearch booting, cold Aura connections). OPA decisions then take >2 s, `_ask_opa` times out, and a page
-that fires several reads at once trips the frontend's 4 s budget ("signal timed out"). Wait for
-`/health/detailed` (needs a Bearer token now; the Go connector's and the API's own `/health/` need none) to report `"status":"ready"`, then open `/overview` once before
-demoing. Nothing is broken; a retry succeeds once warm.
+If the cloud stores already hold the data and only your search index is empty, run `make import-search-index`. It restores Elasticsearch from `db/snapshots/` and
+writes nowhere else.
+
+The first minutes are slow: the frontend compiles each page on its first visit. A "signal timed out" message then goes away on retry.
+
+## Containers
+
+| Container | Port | What it does |
+|---|---|---|
+| `kairos-frontend` | [3000](http://localhost:3000) | Next.js website |
+| `kairos-backend-api` | [8000](http://localhost:8000/docs) | FastAPI |
+| `kairos-celery-worker` | | Background jobs. On the server it also runs the schedule |
+| `kairos-temporal-activity-worker` | | The document pipeline |
+| `kairos-elicitation-worker` | | Interviews and off-boarding |
+| `kairos-backend-go` | 8090 | Plant data connector (Go) |
+| `kairos-elasticsearch` | 9200 | Word search |
+| `kairos-redis` | 6379 | Cache, event streams and job queue |
+| `kairos-temporal`, `kairos-temporal_postgres` | 7233 | Workflow engine and its database |
+| `kairos-temporal_ui` | [8088](http://localhost:8088) | Workflow screen |
+| `kairos-opa` | 8181 | Permission rules |
+| `kairos-neo4j`, `kairos-qdrant` | 7474, 6333 | Only with `--profile local-stores` |
+| `kairos-caddy` | 80, 443 | HTTPS on the server, only with `--profile prod` |
+
+**Hosted, not in a container:** Supabase (database, files, sign-in), Neo4j Aura (graph), Qdrant Cloud (vectors), Grafana Cloud (traces and metrics) and the model
+providers. Their keys are in `.env`.
+
+- Every port is open to your own machine only, except 3000.
+- `/health/` is open. `/health/detailed` needs a signed-in user and shows every service.
+- The connector wants the `X-Connector-Secret` header on every route but `/health`. Its value is `CONNECTOR_SHARED_SECRET`.
+- Between containers use the container name (`http://kairos-opa:8181`), never `localhost`.
+
+### Use local Neo4j and Qdrant
+
+```bash
+docker compose --profile local-stores up -d
+```
+
+Then in `.env`:
+
+```bash
+NEO4J_URI=bolt://kairos-neo4j:7687
+NEO4J_USERNAME=neo4j
+NEO4J_PASSWORD=kairos_dev_password   # the value of NEO4J_LOCAL_PASSWORD
+NEO4J_DATABASE=neo4j
+QDRANT_URL=http://kairos-qdrant:6333
+QDRANT_API_KEY=
+```
+
+Supabase has no local version here.
+
+## Two Compose files
+
+| File | Used by | What it sets |
+|---|---|---|
+| `docker-compose.yml` | Server and laptop | Built images, no root, memory limits. Opens 3000, and 8000 to the machine itself |
+| `docker-compose.override.yml` | Laptop only, added automatically | Source folders mounted, reload on save, the other ports |
+
+`make prod` names the first file alone and adds Caddy, so the second is never used on the server.
+
+The API and the three Python workers share one image. Containers sit on two networks: `edge` (frontend, API, Caddy) and `internal` (everything behind them), so the
+frontend cannot reach a store.
+
+Memory limits add up to about 12 GB. Real use is far lower, but give Docker at least 8 GB.
+
+## What to restart after a change
+
+| You changed | Run |
+|---|---|
+| Python, TypeScript or Go code | Nothing for the API and frontend, they reload. Workers: `docker compose restart kairos-celery-worker kairos-temporal-activity-worker kairos-elicitation-worker` |
+| `.env` | `docker compose up -d --force-recreate kairos-backend-api` and the workers that read it |
+| `infra/policies/kairos.rego` | `docker compose restart kairos-opa` |
+| `frontend/package.json` | `docker compose up -d --no-deps --build -V kairos-frontend` |
+| `backend/requirements.txt` | `docker compose up -d --build` |
+| Anything, to match the live images | `make local-refresh` |
+
+## What is in each store
+
+Names are settings in `backend/api/config.py`. Tables and the graph schema are in [`DATABASE.md`](./DATABASE.md).
+
+| Store | Holds |
+|---|---|
+| Qdrant | `kairos_documents` (document pieces), 1,024 dimensions |
+| Elasticsearch | `kairos_assets`, `kairos_documents` |
+| Redis database 0 | Cache, counters and the event streams `kairos:events:*` |
+| Redis database 1 | Celery |
+
+The showcase plant has its own copies, with `_demo` added to the name. The API creates missing collections and indexes when it starts, and logs an error if it cannot.
+
+**Redis Cloud:** set `REDIS_CLOUD_URL` in `.env` and recreate the containers to use it for both the cache and Celery. Leave it blank for the local container. Its free plan has one
+database and does not save to disk.
+
+## Traces and metrics
+
+The API and the Celery worker send traces and metrics to Grafana Cloud when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`api/middleware/telemetry.py`). Blank turns it off.
+
+| Metric | Counts | Labels |
+|---|---|---|
+| `kairos_briefs_delivered_total` | Briefs sent | `priority`, `trigger_event_type` |
+| `kairos_governor_suppressed_total` | Briefs held back | `reason`: hourly limit or plant state |
+| `kairos_ingestion_duration_seconds` | Time from upload to the start of the pipeline | `document_type` |
+| `kairos_conflicts_open` | Open conflicts | `track` |
+
+The two dashboards are in `infra/grafana/dashboards-import/`. To load one, use **Import** in Grafana and choose the data sources it asks for.
+
+## Commands
+
+`make help` lists the everyday ones. The rest:
+
+| Command | Does | Writes |
+|---|---|---|
+| `make verify` | Checks every layer | No |
+| `make graph-perf` | Checks that graph queries use their indexes. Run it after a schema change | No |
+| `make model-gate MODEL=<id>` | Scores an extraction model | A result row |
+| `make sync-check` | Compares this machine, GitHub, the server and the website | No |
+| `make generate-showcase` | Rebuilds the showcase files in `dataset/` | Files only |
+| `make load-showcase`, `redate-showcase`, `reset-showcase`, `redate-demo` | Loads, re-dates or resets the demo data | Only with `APPLY=1` |
+| `make restore-superseded DOC=<id>` | Undoes a mistaken supersede | Only with `APPLY=1` |
+| `make purge-test-data` | Deletes what the integration tests left | **Yes, at once** |
+| `make reset-local` | Empties the graph, vector and search stores, then reloads them. Stops if `.env` names a hosted store | **Yes, at once** |
+
+The scripts behind them are listed in [`BACKEND.md`](./BACKEND.md).
+
+## Files
+
+| Path | What |
+|---|---|
+| `infra/policies/kairos.rego` | Permission rules |
+| `infra/caddy/Caddyfile` | HTTPS, the 30 MB upload limit and security headers |
+| `infra/lambda/` | The AWS Lambda package (`DEPLOY.md` §18) |
+| `infra/temporal/` | Temporal settings |
+| `infra/grafana/` | Dashboards |

@@ -9,13 +9,9 @@ import {
   Position,
   useNodesState,
   useEdgesState,
-  useInternalNode,
-  getStraightPath,
-  BaseEdge,
   type Node,
   type Edge,
   type NodeProps,
-  type EdgeProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { getBlastRadius } from "@/lib/api";
@@ -24,6 +20,7 @@ import type { BlastRadiusReport } from "@/lib/types";
 import { Button, StatusBadge, EmptyState } from "@/components/ui";
 import Link from "next/link";
 import { CanvasGrid, useCanvasTokens, arrowMarker, type CanvasTokens } from "@/lib/graph-theme";
+import { FloatingEdge } from "@/components/floating-edge";
 import { SpinnerPanel } from "@/components/skeleton";
 
 // ── Mini diagram ─────────────────────────────────────────────────────────────
@@ -56,39 +53,8 @@ const BlastNode = memo(function BlastNode({ data }: NodeProps) {
   );
 });
 
-function BlastFloatingEdge({ id, source, target, style, markerEnd }: EdgeProps) {
-  const srcNode = useInternalNode(source);
-  const tgtNode = useInternalNode(target);
-  if (!srcNode || !tgtNode) return null;
-  const sc = blastNodeCenter(srcNode);
-  const tc = blastNodeCenter(tgtNode);
-  const sp = blastBorderIntersect(sc, tc);
-  const tp = blastBorderIntersect(tc, sc);
-  const [path] = getStraightPath({ sourceX: sp.x, sourceY: sp.y, targetX: tp.x, targetY: tp.y });
-  return <BaseEdge id={id} path={path} style={style} markerEnd={markerEnd} />;
-}
-
-function blastNodeCenter(node: ReturnType<typeof useInternalNode>) {
-  const x = node?.internals.positionAbsolute.x ?? 0;
-  const y = node?.internals.positionAbsolute.y ?? 0;
-  const hw = (node?.measured?.width  ?? 110) / 2;
-  const hh = (node?.measured?.height ??  45) / 2;
-  return { cx: x + hw, cy: y + hh, hw, hh };
-}
-
-function blastBorderIntersect(
-  { cx, cy, hw, hh }: ReturnType<typeof blastNodeCenter>,
-  other: { cx: number; cy: number },
-) {
-  const dx = other.cx - cx;
-  const dy = other.cy - cy;
-  if (!dx && !dy) return { x: cx, y: cy };
-  const s = Math.min(hw / Math.abs(dx || 1e-9), hh / Math.abs(dy || 1e-9));
-  return { x: cx + dx * s, y: cy + dy * s };
-}
-
 const blastNodeTypes = { blast: BlastNode };
-const blastEdgeTypes = { floating: BlastFloatingEdge };
+const blastEdgeTypes = { floating: FloatingEdge };
 
 function buildBlastDiagram(report: BlastRadiusReport, tokens: CanvasTokens): { nodes: Node[]; edges: Edge[] } {
   const center: Node = {
@@ -160,10 +126,6 @@ function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
 
   useEffect(() => {
     let alive = true;
-    // No fixture fallback. This used to render fabricated blast-radius items — invented
-    // asset ids and a "Design pressure rating 15 bar" fact — whenever `data` was null,
-    // which is fabricated safety-relevant data presented as a real impact analysis.
-    // A null report leaves the panel in its own empty state.
     getBlastRadius(documentId)
       .then(({ data }) => { if (alive) setReport(data); })
       .catch(() => { if (alive) setReport(null); });

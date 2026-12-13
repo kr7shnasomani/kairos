@@ -107,7 +107,7 @@ async def test_forged_client_evidence_and_category_cannot_clear_the_gate(monkeyp
     sb = _RecordingSupabase()
     out = await search_router.synthesize(
         SynthesizeRequest(query="What is the MAWP of HE-302?", query_category="none", context=[FORGED]),
-        current_user={"user_id": "u1"}, settings=settings, supabase=sb, driver=None, qdrant=None, es=None,
+        current_user={"user_id": "u1", "role": "admin"}, settings=settings, supabase=sb, driver=None, qdrant=None, es=None,
     )
     assert out.refused is True and out.safety_critical is True
     assert [s["document_id"] for s in out.sources] == ["QN-1"], "sources come from the server, not the request"
@@ -159,7 +159,7 @@ async def test_stream_writes_the_audit_row_and_pending_moc(monkeypatch):
     sb = _RecordingSupabase()
     response = await search_router.synthesize_stream(
         SynthesizeRequest(query="which seal does EQ-101 use?"),
-        current_user={"user_id": "u1"}, settings=settings, supabase=sb, driver=None, qdrant=None, es=None,
+        current_user={"user_id": "u1", "role": "admin"}, settings=settings, supabase=sb, driver=None, qdrant=None, es=None,
     )
     body = "".join([c if isinstance(c, str) else c.decode() async for c in response.body_iterator])
     done = json.loads([ln for ln in body.splitlines() if ln.startswith("data:")][-1][5:])
@@ -564,3 +564,22 @@ def test_an_unreadable_draft_is_none():
 def test_a_document_revision_is_not_read_as_an_asset_tag():
     """"REV-01" fits the tag shape; read as an asset, no evidence could vouch for it and the gate refused."""
     assert query_asset_tags("torque for P-101 per SOP-114 REV-01") == {"P-101"}
+
+
+async def test_search_evidence_keeps_a_site_pinned_caller_on_its_own_site(monkeypatch):
+    """Every other read was site-pinned; search was not, so a SITE_001 engineer's Copilot could answer
+    from another real site's documents. Showcase documents stay readable while the plant is shown."""
+    from api.services import tenant
+
+    monkeypatch.setattr(tenant, "VISIBLE_TO_ALL", True)
+    _fake_search(monkeypatch, [_hit("OWN", "V-1", 4), _hit("OTHER", "V-2", 4), _hit("SHOW", "DEMO-V-3", 4), _hit("NOROW", "V-4", 4)])
+    sb = _RecordingSupabase({"documents": [
+        {"document_id": "OWN", "access_tags": {"site_id": "SITE_001"}},
+        {"document_id": "OTHER", "access_tags": {"site_id": "SITE_002"}},
+        {"document_id": "SHOW", "access_tags": {"site_id": "SITE_DEMO"}},
+    ]})
+    engineer = {"user_id": "e1", "role": "engineer", "site_id": "SITE_001"}
+    evidence, _, _ = await search_router._server_evidence(SynthesizeRequest(query="pump seal"), settings, sb, None, None, None, user=engineer)
+    assert [e["document_id"] for e in evidence] == ["OWN", "SHOW"]
+    evidence, _, _ = await search_router._server_evidence(SynthesizeRequest(query="pump seal"), settings, sb, None, None, None, user={"user_id": "a", "role": "admin"})
+    assert len(evidence) == 4

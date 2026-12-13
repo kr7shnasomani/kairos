@@ -85,7 +85,6 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     QDRANT_URL: str = "http://localhost:6333"
     QDRANT_API_KEY: str = ""
-    QDRANT_COLLECTION_KNOWLEDGE: str = "kairos_knowledge"
     QDRANT_COLLECTION_DOCUMENTS: str = "kairos_documents"
 
     # -------------------------------------------------------------------------
@@ -96,7 +95,6 @@ class Settings(BaseSettings):
     ELASTICSEARCH_PASSWORD: str = ""
     ELASTICSEARCH_INDEX_ASSETS: str = "kairos_assets"
     ELASTICSEARCH_INDEX_DOCUMENTS: str = "kairos_documents"
-    ELASTICSEARCH_INDEX_EVENTS: str = "kairos_events"
 
     # -------------------------------------------------------------------------
     # Redis (local Docker)
@@ -104,8 +102,6 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379"
     REDIS_PASSWORD: str = ""
     REDIS_DB_CACHE: int = 0
-    REDIS_DB_CELERY: int = 1
-    REDIS_DB_STREAMS: int = 2
     REDIS_STREAM_WORK_ORDERS: str = "kairos:events:work_orders"
     REDIS_STREAM_PTW: str = "kairos:events:ptw"
     REDIS_STREAM_SHIFT_HANDOVER: str = "kairos:events:shift_handover"
@@ -120,7 +116,7 @@ class Settings(BaseSettings):
     NVIDIA_NIM_API_KEY: str = ""
     NVIDIA_NIM_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
     # meta/llama-3.1-70b-instruct was retired by NVIDIA (410 Gone, 2026-09-13). Since 2026-10-25 this is
-    # Nemotron 3 Ultra: nemotron-3-super-120b-a12b answers 404 for this key (status.md P35), and Ultra
+    # Nemotron 3 Ultra: nemotron-3-super-120b-a12b answers 404 for this key, and Ultra
     # answered 1.6 to 17 s on answer-sized prompts with thinking off. Probe before switching again.
     NVIDIA_NIM_MODEL: str = "nvidia/nemotron-3-ultra-550b-a55b"
     # Nemotron 3 reasons before answering by default, spending the token budget on hidden
@@ -215,7 +211,10 @@ class Settings(BaseSettings):
     TEMPORAL_ADDRESS: str = "localhost:7233"
     TEMPORAL_NAMESPACE: str = "default"
     TEMPORAL_TASK_QUEUE: str = "kairos-ingestion"
-    TEMPORAL_TASK_QUEUE_ELICITATION: str = "kairos-elicitation"
+    # Client certificate and key, each a PEM file in base64 on one line. Set both when Temporal is
+    # reached over the internet (AWS Lambda); blank inside the server's own network.
+    TEMPORAL_TLS_CERT: str = ""
+    TEMPORAL_TLS_KEY: str = ""
 
     # -------------------------------------------------------------------------
     # OPA
@@ -286,7 +285,6 @@ class Settings(BaseSettings):
     # Go Connector
     # -------------------------------------------------------------------------
     GO_CONNECTOR_PORT: int = 8090
-    HISTORIAN_QUERY_TIMEOUT_SECONDS: int = 30
     INTERNAL_API_KEY: str = "kairos-internal-dev-key"
     # Cache verified JWTs for this many seconds to skip the per-request Supabase
     # Auth round-trip. Revocation staleness is bounded to this value. Set 0 to

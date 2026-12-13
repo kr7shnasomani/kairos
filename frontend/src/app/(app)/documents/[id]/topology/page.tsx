@@ -112,7 +112,6 @@ function TopologyPageInner() {
             title="This topology was not extracted from the drawing. Do not treat it as engineering data."
             className="inline-flex items-center gap-1.5 border border-line bg-surface-2 px-2 py-0.5 text-label text-muted"
           >
-            <span className="size-1.5 rounded-full bg-caution" aria-hidden="true" />
             Fixture, the vision model was unavailable
           </span>
         )}
@@ -223,10 +222,11 @@ function TopologyPageInner() {
           )}
           <div className="divide-y divide-line rounded-xl border border-line overflow-hidden">
             {topo.nodes.map((n) => {
-              const color = nodeVar(n.node_type, n.verification_status);
+              const color = nodeVar(n.verification_status);
               return (
                 <div key={n.node_id} className="flex flex-wrap items-center gap-3 px-4 py-3 bg-surface">
-                  <span className="size-2 rounded-full shrink-0" style={{ backgroundColor: color }} aria-hidden="true" />
+                  {/* The verification key's square, not a status dot: a dot means live state. */}
+                  <span className="size-2.5 shrink-0 border-2" style={{ borderColor: color }} aria-hidden="true" />
                   <span className="min-w-24 shrink-0 whitespace-nowrap text-caption font-semibold">{n.label}</span>
                   <span className="text-label text-muted">{n.node_type}</span>
                   <span className="ml-auto text-label capitalize" style={{ color }}>{n.verification_status}</span>

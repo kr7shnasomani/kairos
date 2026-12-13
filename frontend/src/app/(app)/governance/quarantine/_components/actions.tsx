@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { AuthorityLevel, QuarantineItem } from "@/lib/types";
 import { promoteQuarantine, disputeQuarantine, requestQuarantineInfo, resolveDeviationFlag } from "@/lib/api";
 import { Button, Modal } from "@/components/ui";
+import { useIsDemo } from "@/components/use-role";
 
 export type ActionMode = "promote" | "dispute" | "request-info" | "resolve-deviation";
 
@@ -112,6 +113,8 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
   onSubmit: (authority: AuthorityLevel, relationship: string, notes: string) => void;
 }) {
   const [authority, setAuthority] = useState<AuthorityLevel>(4);
+  // The API files a demo promotion at L4 or lower, whatever was picked, so only those are offered.
+  const levels = useIsDemo() ? AUTH_LEVELS.filter((l) => l >= 4) : AUTH_LEVELS;
   const [relationship, setRelationship] = useState("DOCUMENTED_BY");
   const [notes, setNotes] = useState("");
 
@@ -131,7 +134,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
             onChange={(e) => setAuthority(Number(e.target.value) as AuthorityLevel)}
             className="tabular h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
           >
-            {AUTH_LEVELS.map((l) => <option key={l} value={l}>L{l}</option>)}
+            {levels.map((l) => <option key={l} value={l}>L{l}</option>)}
           </select>
         </label>
         <label className="flex flex-1 flex-col gap-1">

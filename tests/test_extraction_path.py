@@ -264,7 +264,7 @@ def test_weighted_confidence_separates_the_corpus_documents():
 
 
 # =============================================================================
-# Span-gate signals (Backlog #15 / D1 = option b)
+# Span-gate signals
 # Guards the three keys that document_pipeline.run_ocr reads to decide whether
 # to route a document through the span-shape quarantine gate.
 # =============================================================================
@@ -309,3 +309,97 @@ def test_ocr_result_envelope_carries_all_span_gate_keys():
     assert r.get("low_confidence_spans", 0) == 0
     assert r.get("min_span_confidence", 1.0) >= 0.7
 
+
+# =============================================================================
+# A page that could not be read holds the document; it is never left out in silence
+# =============================================================================
+
+import fitz  # noqa: E402
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+
+from api.services import ocr as ocr_module  # noqa: E402
+
+
+def _pdf(*pages: str) -> bytes:
+    """One page per entry: "text" typed, "scan" a full-page picture, "stamped" a scan with a typed stamp,
+    "blank" nothing at all."""
+    doc = fitz.open()
+    for kind in pages:
+        page = doc.new_page()
+        if kind in ("scan", "stamped"):
+            page.insert_image(page.rect, stream=_png_bytes(40, 40))
+        if kind == "text":
+            page.insert_text((72, 72), "Typed page " * 5)
+        if kind == "stamped":
+            page.insert_text((72, 72), "Page 2")
+    return doc.tobytes()
+
+
+def _reads(monkeypatch, answer):
+    calls = []
+
+    async def fake(self, _bytes, _mime):
+        calls.append(1)
+        return answer(len(calls))
+
+    monkeypatch.setattr(OCRService, "_nim_ocr", fake)
+    return calls
+
+
+def _fails_on(n):
+    def answer(call):
+        if call == n:
+            raise ocr_module.PageUnread("timeout")
+        return f"page {call}", [(f"page {call}", 0.95)]
+    return answer
+
+
+def test_a_page_that_could_not_be_read_holds_the_document(monkeypatch):
+    """One timeout on page 2 of 3 dropped the page and the document was still indexed as complete."""
+    calls = _reads(monkeypatch, _fails_on(2))
+    result = _extract(_pdf("scan", "scan", "scan"), "application/pdf")
+    assert result["page_unread"] == 2 and result["page_count"] == 3
+    assert ocr_review_reason(result) == "page_unread"
+    assert len(calls) == 2  # held either way, so an outage is not waited out page by page
+
+
+def test_an_unread_only_page_is_not_mistaken_for_a_blank_one(monkeypatch):
+    _reads(monkeypatch, _fails_on(1))
+    assert ocr_review_reason(_extract(_pdf("scan"), "application/pdf")) == "page_unread"
+
+
+def test_the_scanned_pages_of_a_mixed_pdf_are_read(monkeypatch):
+    """Any typed page used to make the whole PDF "native", and its scanned pages were skipped."""
+    calls = _reads(monkeypatch, lambda n: (f"scanned {n}", [(f"scanned {n}", 0.9)]))
+    result = _extract(_pdf("text", "scan", "stamped", "blank"), "application/pdf")
+    assert len(calls) == 2
+    assert "Typed page" in result["text"] and "scanned 1" in result["text"] and "scanned 2" in result["text"]
+    assert ocr_review_reason(result) is None
+
+
+def test_a_typed_pdf_still_needs_no_ocr(monkeypatch):
+    calls = _reads(monkeypatch, _fails_on(1))
+    assert _extract(_pdf("text", "blank"), "application/pdf")["extraction_method"] == "native_pdf"
+    assert calls == []
+
+
+@pytest.mark.parametrize("statuses, reads", [([503, 429, 200], 3), ([400], 1), ([500, 500, 500], 3)])
+def test_a_page_is_retried_only_while_that_can_help(monkeypatch, statuses, reads):
+    seen = []
+
+    class Client:
+        async def post(self, url, **_k):
+            seen.append(statuses[len(seen)])
+            return httpx.Response(seen[-1], json={"data": [{"text_detections": []}]}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(ocr_module, "shared_client", lambda _t: Client())
+    monkeypatch.setattr(ocr_module, "_PAGE_RETRY_DELAYS_S", (0, 0))
+    service = OCRService()
+    service.api_key = "k"
+    if statuses[-1] == 200:
+        assert asyncio.run(service._nim_ocr(_png_bytes(8, 8), "image/png")) == ("", [])
+    else:
+        with pytest.raises(ocr_module.PageUnread):
+            asyncio.run(service._nim_ocr(_png_bytes(8, 8), "image/png"))
+    assert len(seen) == reads

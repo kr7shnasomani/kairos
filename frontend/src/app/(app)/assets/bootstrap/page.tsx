@@ -130,9 +130,12 @@ export default function BootstrapPage() {
                 <h2 className="text-sm font-semibold text-ink">Provisional assets</h2>
                 <p className="mt-0.5 text-caption text-muted">Records awaiting a canonical identity.</p>
               </div>
-              <StatusBadge tone={provisionalItems.length ? "caution" : "verified"}>
-                {provisionalItems.length} pending
-              </StatusBadge>
+              {/* A count only once it is known: a failed load showed a green "0 pending" beside the error. */}
+              {provisional.status === "live" && (
+                <StatusBadge tone={provisionalItems.length ? "caution" : "verified"}>
+                  {provisionalItems.length} pending
+                </StatusBadge>
+              )}
             </div>
             <div className="divide-y divide-line">
               {provisional.status === "loading" && <div className="space-y-3 p-4 sm:p-5" role="status" aria-label="Loading provisional records"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
@@ -178,9 +181,12 @@ export default function BootstrapPage() {
                 <h2 className="text-sm font-semibold text-ink">Unresolved tag aliases</h2>
                 <p className="mt-0.5 text-caption text-muted">Tags extraction found in documents, proposed as another name for an asset.</p>
               </div>
-              <StatusBadge tone={aliasItems.length ? "info" : "verified"}>
-                {aliasItems.length} pending
-              </StatusBadge>
+              {/* A count only once it is known: a failed load showed a green "0 pending" beside the error. */}
+              {aliases.status === "live" && (
+                <StatusBadge tone={aliasItems.length ? "info" : "verified"}>
+                  {aliasItems.length} pending
+                </StatusBadge>
+              )}
             </div>
             <div className="divide-y divide-line">
               {aliases.status === "loading" && <div className="space-y-3 p-4 sm:p-5" role="status" aria-label="Loading alias candidates"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}

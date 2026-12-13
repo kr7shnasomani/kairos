@@ -21,6 +21,14 @@ log = structlog.get_logger(__name__)
     acks_late=True,
     time_limit=120,
     soft_time_limit=90,
+    # The event is already marked seen when this runs, so nothing upstream resends it: a failure here
+    # used to lose the brief. Retried with backoff (30 s doubling, capped at 10 min, about 25 min in
+    # all); `deliver` derives the brief id from the event, so a retry never stores a second brief.
+    autoretry_for=(Exception,),
+    retry_backoff=30,
+    retry_backoff_max=600,
+    retry_jitter=True,
+    max_retries=5,
 )
 def assemble_brief(event_type: str, event_dict: dict) -> str:
     """

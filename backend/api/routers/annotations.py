@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.dependencies import CurrentUserDep, SupabaseDep
 from api.services import tenant
@@ -29,10 +29,10 @@ _ANNOTATIONS_PER_HOUR = 60
 
 
 class AnnotationRequest(BaseModel):
-    document_id: str
-    entity_text: str
-    entity_type: str
-    corrected_type: str | None = None
+    document_id: str = Field(..., max_length=128)
+    entity_text: str = Field(..., max_length=500)
+    entity_type: str = Field(..., max_length=64)
+    corrected_type: str | None = Field(None, max_length=64)
     is_correct: bool
     span_start: int | None = None
     span_end: int | None = None
@@ -208,8 +208,8 @@ async def list_annotations(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
     document_id: str = Query(..., description="Document ID to fetch annotations for"),
-    limit: int = Query(100, le=500),
-    offset: int = Query(0),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
 ) -> dict:
     """Returns all NER annotations for a document, ordered by creation time."""
     result = await asyncio.to_thread(

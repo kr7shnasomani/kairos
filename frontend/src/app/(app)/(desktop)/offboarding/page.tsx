@@ -80,7 +80,9 @@ export default async function OffboardingPage() {
           <p className="mt-1 text-title font-semibold text-ink">
             <span className="tabular">{activeProgrammes}</span> {activeProgrammes === 1 ? "programme" : "programmes"} still capturing
           </p>
-          <p className="mt-1 text-label text-muted">Not every session answered yet</p>
+          <p className="mt-1 text-label text-muted">
+            {activeProgrammes ? "Not every session answered yet" : programmes.length ? "Every session answered" : "No programme started yet"}
+          </p>
         </div>
         <SummaryMetric value={completedProgrammes} label="complete" className="sm:border-r lg:border-l" />
         <SummaryMetric value={totalSessions} label="total sessions" />

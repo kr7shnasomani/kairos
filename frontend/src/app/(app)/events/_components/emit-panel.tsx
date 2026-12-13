@@ -11,13 +11,15 @@ const EMIT_TYPES = [
   { key: "work-order", label: "Work order" },
   { key: "ptw", label: "Permit to work" },
   { key: "tag-out", label: "Tag-out" },
-  { key: "inspection-complete", label: "Inspection" },
+  { key: "inspection-complete", label: "Failed inspection" },
   { key: "alarm", label: "Alarm" },
   { key: "shift-handover", label: "Shift handover" },
 ] as const;
 
 type Kind = (typeof EMIT_TYPES)[number]["key"];
 
+// The API takes a new work order from the demo account only when its id is marked as showcase.
+const manualId = (kind: string, demo: boolean) => `${kind}-${demo ? "DEMO-" : ""}MANUAL-${shortId()}`;
 const shortId = () => crypto.randomUUID().slice(0, 8).toUpperCase();
 
 const FIELD = "h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body lg:h-9";
@@ -44,16 +46,16 @@ export function EmitPanel({ siteId, userId, demo = false, onEmitted }: { siteId:
       let res: { status: string; event_id: string };
       if (kind === "work-order") {
         // Assigned to the person emitting it, so the brief lands in an inbox someone can open.
-        res = await postWorkOrder({ ...base, work_order_id: `WO-MANUAL-${shortId()}`, asset_id: asset, failure_code: failureCode.trim().toUpperCase(), description: note || "Manual work order", assigned_technician_id: userId, priority: "high" });
+        res = await postWorkOrder({ ...base, work_order_id: manualId("WO", demo), asset_id: asset, failure_code: failureCode.trim().toUpperCase(), description: note || "Manual work order", assigned_technician_id: userId, priority: "high" });
       } else if (kind === "ptw") {
         const assets = asset.split(/[\s,]+/).filter(Boolean);
-        res = await postPtw({ ...base, ptw_id: `PTW-MANUAL-${shortId()}`, work_area: note || "Manual isolation", asset_ids: assets, ptw_type: "isolation", issuing_engineer_id: userId });
+        res = await postPtw({ ...base, ptw_id: manualId("PTW", demo), work_area: note || "Manual isolation", asset_ids: assets, ptw_type: "isolation", issuing_engineer_id: userId });
       } else if (kind === "tag-out") {
         res = await postTagOut({ ...base, asset_id: asset, tag_out_reason: note || "Scheduled isolation", performed_by: userId });
       } else if (kind === "inspection-complete") {
         res = await postInspectionComplete({ ...base, asset_id: asset, inspection_type: "visual", result: "failed", findings: note || "Visual finding", performed_by: userId });
       } else if (kind === "alarm") {
-        res = await postAlarm({ ...base, asset_id: asset, alarm_id: `ALM-${shortId()}`, alarm_tag: `${asset}-PAH`, alarm_description: note || "High pressure", severity: "high", acknowledged_by: userId });
+        res = await postAlarm({ ...base, asset_id: asset, alarm_id: manualId("ALM", demo), alarm_tag: `${asset}-PAH`, alarm_description: note || "High pressure", severity: "high", acknowledged_by: userId });
       } else {
         // The handover brief goes to the incoming lead, the person emitting it. The outgoing lead is a
         // real person the user names; a placeholder id here showed as a person on the event page.
@@ -100,7 +102,7 @@ export function EmitPanel({ siteId, userId, demo = false, onEmitted }: { siteId:
           <label className={CELL}>
             <span className="font-semibold text-ink">
               {kind === "ptw" ? "Boundary assets" : "Asset"}
-              {demo && <span className="font-normal text-muted"> (showcase DEMO- ids)</span>}
+              {demo && <span className="font-normal text-muted">, showcase only</span>}
             </span>
             <input value={assetId} onChange={(e) => setAssetId(e.target.value)}
               placeholder={kind === "ptw" ? (demo ? "DEMO-V-4101, DEMO-XV-3102" : "V-247, XV-203") : (demo ? "DEMO-P-1101A" : "EQ-101")} className={FIELD} />
@@ -122,7 +124,12 @@ export function EmitPanel({ siteId, userId, demo = false, onEmitted }: { siteId:
           {busy ? "Emitting…" : "Emit"}
         </Button>
       </div>
-      {msg && <p role="status" className="mt-3 text-caption text-muted">{msg}</p>}
+      {msg ? (
+        <p role="status" className="mt-3 text-caption text-muted">{msg}</p>
+      ) : !ready && (
+        // The disabled Emit button said nothing about what it was waiting for.
+        <p className="mt-3 text-caption text-muted">{isHandover ? "Name the outgoing lead to emit." : "Enter an asset to emit."}</p>
+      )}
     </section>
   );
 }

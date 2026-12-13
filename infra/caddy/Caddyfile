@@ -5,6 +5,13 @@
 # No `encode` block: compression can buffer the Copilot answer stream (text/event-stream).
 # Response headers and the body cap below do not buffer the stream: Caddy applies headers when the
 # response starts, and request_body only limits what the client uploads.
+{
+	# No HTTP/3: only TCP 443 is published, so advertising it made browsers try a port that never answers.
+	servers {
+		protocols h1 h2
+	}
+}
+
 {$KAIROS_DOMAIN} {
 	# Cap uploads at the proxy so an oversized body is refused before it is spooled to disk.
 	# MAX_UPLOAD_MB is 25; the extra headroom covers multipart framing.
@@ -22,3 +29,6 @@
 
 	reverse_proxy kairos-backend-api:8000
 }
+
+# The Elasticsearch and Temporal addresses, only when docker-compose.yml names their folder.
+import /etc/caddy/{$CADDY_EXTRA:none}/*.caddy

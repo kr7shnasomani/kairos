@@ -1,6 +1,4 @@
-"""STAGED — copy to tests/test_attribution_evidence.py after SOAK_DONE (~12:35).
-
-Outcome attribution evidence selection (workers/attribution.py, Layer 10).
+"""Outcome attribution evidence selection (workers/attribution.py, Layer 10).
 
 Pure logic: `_attribute` and `_classify_attestation` take plain dicts/strings, no clients.
 The regression that matters is `test_brownfield_asset_can_now_be_attributed` — before the fix,

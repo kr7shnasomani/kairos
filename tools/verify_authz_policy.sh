@@ -80,7 +80,7 @@ CASES=(
   "demo:ingest_document:true"
   "demo:ingest_event:true"
   "demo:promote_quarantine:true"
-  "demo:countersign_brief:false"
+  "demo:countersign_brief:true"           # showcase PTW briefs only (API-fenced, tenant.guard_row)
   "demo:resolve_admin_conflict:true"      # supersede, MoC approve, conflict resolve (API-fenced)
   "demo:some_future_action:false"         # deny by default, not an exclusion list
   "field_worker:synthesize:true"          # the Copilot actions reach every staff role unchanged

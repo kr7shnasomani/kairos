@@ -193,10 +193,11 @@ function QuarantineWorkspace() {
             columns={columns}
             rows={rows}
             keyFn={(r) => r.item_id}
+            // The default floor counts the columns a phone hides, so the table still scrolled sideways.
+            minWidth={340}
             pageSize={25}
             loading={loading}
             onRowClick={(r) => setPanelId(r.item_id)}
-            minWidth={960}
             emptyState={<EmptyState message="No items match the current filters." />}
           />
         )}

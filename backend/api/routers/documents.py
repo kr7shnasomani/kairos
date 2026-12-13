@@ -14,7 +14,8 @@ from urllib.parse import quote
 
 import shortuuid
 import structlog
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, Form, HTTPException, Query, Response, status
+from opentelemetry import trace
 from pydantic import BaseModel, Field
 
 from api.config import settings
@@ -26,6 +27,7 @@ from api.dependencies import (
     SettingsDep,
     SupabaseDep,
     TemporalDep,
+    allowed_authority,
     demo_llm_budget,
     demo_upload_cap,
     require_role,
@@ -38,8 +40,10 @@ from api.services.graph import GraphService, entities_from_edges, person_names_f
 from api.services.identity import display_name
 from api.services.metrics import ingestion_duration
 from api.services.ner import NERService
+from api.services.pid import sheet_count
 from api.services.pii import PIIService
-from api.services.topology import TopologyVerificationService, as_fixture, is_fixture
+from api.services.topology import TopologyGraphUnavailable, TopologyVerificationService, as_fixture, is_fixture
+from api.services.uploads import ReceivedFileDep, upload_link
 from api.services.vector_store import VectorStoreService
 from api.supabase_http import is_range_past_end
 from workflows.document_pipeline import DocumentIngestionWorkflow
@@ -63,13 +67,6 @@ ALLOWED_MIME_TYPES = frozenset({
     "application/vnd.oasis.opendocument.spreadsheet",
     "message/rfc822", "application/mbox", "text/rfc822-headers",
 })
-
-# Authority 1-3 (regulatory, engineering, OEM) outranks everything in retrieval and clears the safety
-# gate, so only these roles may assert it at upload. Others are capped to level 4, never rejected,
-# so an engineer's upload still lands in the vault and is disclosed as capped in the response.
-AUTHORITY_ASSERT_ROLES = frozenset({"admin", "reliability"})
-MAX_UNASSERTED_AUTHORITY_LEVEL = 3  # levels at or below this need AUTHORITY_ASSERT_ROLES
-CAPPED_AUTHORITY_LEVEL = 4
 
 # `occurred_at` sets valid_from. Future dates are refused and the past is bounded, so an uploader
 # cannot backdate a forged document ahead of every genuine one.
@@ -158,12 +155,18 @@ class TopologyVerifyRequest(BaseModel):
     decisions: list[TopologyElementDecision] = Field(min_length=1)
 
 
+@router.post("/upload-link", dependencies=[Depends(demo_upload_cap)], summary="One-time link to send a big document straight to storage")
+async def document_upload_link(current_user: CurrentUserDep, supabase: SupabaseDep, settings: SettingsDep) -> dict:
+    """PUT the file to `url`, then call `/documents/ingest` with `upload_id` in place of `file`."""
+    return await upload_link(current_user, supabase, settings)
+
+
 @router.post("/ingest", dependencies=[Depends(demo_llm_budget), Depends(demo_upload_cap)], summary="Ingest a document into the immutable vault", status_code=status.HTTP_202_ACCEPTED)
 async def ingest_document(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
     temporal: TemporalDep,
-    file: UploadFile = File(...),
+    file: ReceivedFileDep,
     asset_id: str | None = Form(None, description="Canonical asset ID to link this document to"),
     document_type: str = Form(..., description="oem_manual, procedure, inspection_report, ptw, shift_log, regulation"),
     source_system: str = Form("manual_upload"),
@@ -205,8 +208,8 @@ async def ingest_document(
     # request records both the level asked for and who asserted the level that stuck.
     requested_authority = authority_level
     role = current_user.get("role", "")
-    if authority_level <= MAX_UNASSERTED_AUTHORITY_LEVEL and not tenant.has_role(current_user, *AUTHORITY_ASSERT_ROLES):
-        authority_level = CAPPED_AUTHORITY_LEVEL
+    authority_level = allowed_authority(current_user, authority_level)
+    if authority_level != requested_authority:
         log.warning("ingest.authority_capped", user_id=uploader, role=role, requested=requested_authority)
 
     # Abuse guard: reject oversized uploads. The declared size is checked first, then the read is
@@ -222,20 +225,41 @@ async def ingest_document(
                             detail=f"File exceeds the {settings.MAX_UPLOAD_MB} MB limit.")
     sha256 = hashlib.sha256(file_bytes).hexdigest()
 
-    # Idempotency: same file ingested twice returns the existing record
+    # The extractor reads one sheet. A longer file was accepted and its other sheets left out, so the
+    # reviewer verified, and permits then listed, only part of the isolation points.
+    if document_type == "pid_drawing":
+        sheets = await asyncio.to_thread(sheet_count, file_bytes, normalise_mime(file.content_type))
+        if sheets is not None and sheets != 1:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"A P&ID is read one sheet at a time and this file has {sheets}. Split it and upload each sheet.",
+            )
+
+    # Idempotency: same file ingested twice returns the existing record. Per plant: a manual a demo visitor
+    # had uploaded first answered "duplicate" to the real plant, which could then never file its own.
     existing = await asyncio.to_thread(
         lambda: supabase.table("documents")
-        .select("document_id, sha256_hash, status, access_tags")
+        .select("document_id, sha256_hash, status, access_tags, vault_url, mime_type, document_type, authority_level")
         .eq("sha256_hash", sha256)
         .execute()
     )
-    if existing.data:
-        existing_doc = existing.data[0]
+    from_showcase = tenant.is_demo_user(current_user)
+    if existing_doc := next((d for d in existing.data if tenant.is_demo_document(d) == from_showcase), None):
         log.info("ingest.duplicate", sha256=sha256, document_id=existing_doc["document_id"])
         # Only name a record the caller may open: returning another site's document id told an
         # uploader that site holds this exact file, and gave them its id.
         doc_site = (existing_doc.get("access_tags") or {}).get("site_id")
         visible = tenant.on_visible_site(current_user, doc_site, site_scope(current_user, None))
+        if visible and (job_id := await _retry_failed_extraction(supabase, temporal, existing_doc)):
+            await _audit(supabase, "document_extraction_retried", existing_doc["document_id"], uploader, {"job_id": job_id})
+            return {
+                "status": "accepted",
+                "document_id": existing_doc["document_id"],
+                "job_id": job_id,
+                "sha256": sha256,
+                "workflow": "triggered",
+                "message": "This file is already in the vault. Its extraction had failed, so it is running again.",
+            }
         return {
             "status": "duplicate",
             "document_id": existing_doc["document_id"] if visible else None,
@@ -289,7 +313,25 @@ async def ingest_document(
                 "access_tags": _access_tags(current_user, authority_level),
             }).execute()
         )
+    except Exception as exc:
+        # Blob is in Storage but no vault record points at it: remove the orphaned blob.
+        log.error("ingest.db_insert_failed", document_id=document_id, error=str(exc))
+        try:
+            await asyncio.to_thread(
+                lambda: supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).remove([storage_path])
+            )
+        except Exception as cleanup_exc:
+            log.error("ingest.orphan_cleanup_failed", storage_path=storage_path, error=str(cleanup_exc))
+        if "23505" in str(exc):  # the same file arrived twice at once, or the other plant holds it (migration 020)
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail="This exact file was filed a moment ago, or is already in the other plant's vault. Nothing was stored.",
+            ) from exc
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Vault DB registration failed.")
 
+    # The vault record now exists, so its file stays whatever happens next (the vault is immutable;
+    # deleting the file here once left an active record with nothing behind it).
+    try:
         job_result = await asyncio.to_thread(
             lambda: supabase.table("extraction_jobs").insert({
                 "document_id": document_id,
@@ -299,15 +341,11 @@ async def ingest_document(
             }).execute()
         )
     except Exception as exc:
-        # Blob is in Storage but DB failed — remove the orphaned blob
-        log.error("ingest.db_insert_failed", document_id=document_id, error=str(exc))
-        try:
-            await asyncio.to_thread(
-                lambda: supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).remove([storage_path])
-            )
-        except Exception as cleanup_exc:
-            log.error("ingest.orphan_cleanup_failed", storage_path=storage_path, error=str(cleanup_exc))
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Vault DB registration failed.")
+        log.error("ingest.job_queue_failed", document_id=document_id, error=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Stored in the vault as {document_id}, but extraction could not be queued.",
+        ) from exc
 
     job_id = job_result.data[0]["job_id"]
 
@@ -364,11 +402,19 @@ async def ingest_document(
         )
         workflow_status = "triggered"
     except Exception as exc:
-        # Temporal down: vault record and DB row are committed; workflow can be re-triggered
+        # Temporal down: vault record and DB row are committed. The job says so, and uploading the same
+        # file again starts it (`_retry_failed_extraction`); left `queued` it waited for nobody.
         log.warning("ingest.temporal_unavailable", document_id=document_id, error=str(exc))
         workflow_status = "workflow_pending"
+        await asyncio.to_thread(
+            lambda: supabase.table("extraction_jobs").update({
+                "pipeline_stage": "failed",
+                "error": "The extraction service was unavailable. The file is safe in the vault. Upload the same file again to retry.",
+            }).eq("job_id", job_id).execute()
+        )
 
     ingestion_duration.record(time.monotonic() - _ingest_start, {"document_type": document_type})
+    trace.get_current_span().set_attribute("document_type", document_type)  # the ingestion dashboard reads traces
     log.info(
         "ingest.complete",
         document_id=document_id,
@@ -401,22 +447,12 @@ async def list_documents(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> dict:
-    """Lists documents in the vault with optional filtering by asset, type, or status.
+    """Documents in the vault, filtered by asset, type or status. Files left by tests are hidden and counted in
+    `excluded_test_documents`.
 
-    Test-sweep artifacts are excluded — filtered here at the query level, never deleted,
-    same predicate `governance.py`/`assets.py` already use (`api/services/corpus.py`). This
-    endpoint paginates with `.range()`, so the exclusion has to live in the query itself: a
-    page-then-filter-in-Python approach would under-fill pages and understate `total`. On this
-    vault the split is stark — 87 of 108 active documents are test artifacts, almost entirely
-    `.txt`, so an unfiltered first page shows nothing but test noise ahead of every real PDF
-    and image (they only start appearing past position 87). `excluded_test_documents` is
-    reported per the project's own rule that a filter must never hide its own effect.
-
-    Excluded ids are resolved via a plain `file_name` scan + `is_test_artifact()` in Python,
-    not `.ilike()` — this Supabase project's PostgREST/Cloudflare edge 500s on `ilike`
-    entirely (confirmed: fails even as the only filter on an otherwise-plain query, while
-    `.eq()`/`.neq()`/`.in_()` all work), so pattern-matching has to happen client-side and the
-    exclusion applied as a plain `.not_.in_()` id list instead.
+    The exclusion is in the query, because filtering a page afterwards would under-fill it and make
+    `total` wrong. The ids come from a `file_name` scan with `is_test_artifact()` (`services/corpus.py`),
+    not `.ilike()`, which this Supabase project's edge answers with a 500.
     """
     base_filters_query = tenant.scope_document_site(
         supabase.table("documents").select("document_id, file_name"), current_user
@@ -621,8 +657,9 @@ def vault_storage_path(vault_url: str | None) -> str | None:
     return vault_url[idx + len(marker):] if idx != -1 and vault_url else None
 
 
-def release_workflow_params(doc: dict, asset_id: str | None, job_id: str, reviewed_by: str) -> dict:
-    """Workflow params to re-run extraction on a document a human released from the OCR gate.
+def release_workflow_params(doc: dict, asset_id: str | None, job_id: str, reviewed_by: str | None) -> dict:
+    """Workflow params to re-run extraction on a document already in the vault: one a human released
+    from the OCR gate, or (`reviewed_by` None) one whose last run failed.
 
     Same shape as ingestion, plus `ocr_reviewed_by`, which tells `run_ocr` that a person has looked at
     the scan and accepted it — the gate is recorded as overridden rather than silently skipped.
@@ -644,6 +681,52 @@ def release_workflow_params(doc: dict, asset_id: str | None, job_id: str, review
     }
 
 
+async def _retry_failed_extraction(supabase, temporal, doc: dict) -> str | None:
+    """Re-run a current document whose last extraction failed; the job id, or None when there is nothing to retry."""
+    document_id = doc["document_id"]
+    if doc.get("status") != "active":
+        return None
+    latest = await asyncio.to_thread(
+        lambda: supabase.table("extraction_jobs").select("job_id, pipeline_stage, error")
+        .eq("document_id", document_id).order("created_at", desc=True).limit(1).execute()
+    )
+    if not latest.data or latest.data[0].get("pipeline_stage") != "failed":
+        return None
+    job = latest.data[0]
+    link = await asyncio.to_thread(
+        lambda: supabase.table("document_asset_links").select("asset_id").eq("document_id", document_id).limit(1).execute()
+    )
+    try:
+        params = release_workflow_params(doc, link.data[0]["asset_id"] if link.data else None, str(job["job_id"]), None)
+    except ValueError as exc:  # no readable vault path: answer "duplicate", as for any file already stored
+        log.warning("document.retry_not_possible", document_id=document_id, error=str(exc))
+        return None
+    # Conditional, so two uploads of the file at once start one run.
+    claim = await asyncio.to_thread(
+        lambda: supabase.table("extraction_jobs").update({"pipeline_stage": "queued", "progress_pct": 0, "error": None})
+        .eq("job_id", job["job_id"]).eq("pipeline_stage", "failed").execute()
+    )
+    if not claim.data:
+        return None
+    try:
+        await temporal.start_workflow(
+            DocumentIngestionWorkflow.run, args=[params],
+            id=f"retry-{document_id}-{shortuuid.uuid()[:8]}", task_queue=settings.TEMPORAL_TASK_QUEUE,
+        )
+    except Exception as exc:
+        log.error("document.retry_workflow_failed", document_id=document_id, error=str(exc))
+        await asyncio.to_thread(
+            lambda: supabase.table("extraction_jobs").update({"pipeline_stage": "failed", "error": job.get("error")})
+            .eq("job_id", job["job_id"]).execute()
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The extraction service is unavailable. The file is safe in the vault. Try again.",
+        ) from exc
+    log.info("document.extraction_retried", document_id=document_id, job_id=job["job_id"])
+    return str(job["job_id"])
+
+
 class OcrReviewDecision(BaseModel):
     note: str | None = Field(None, max_length=1000, description="Why the reviewer released or rejected the scan")
 
@@ -661,6 +744,17 @@ async def _held_job(supabase, document_id: str) -> dict:
             detail=f"Document '{document_id}' is not held for OCR review.",
         )
     return job
+
+
+async def _claim_held(supabase, job: dict) -> None:
+    """Take the held job off review, conditionally: a release racing a reject (or a double release)
+    each read it held and went on, starting extraction on a rejected scan or two workflows."""
+    claim = await asyncio.to_thread(
+        lambda: supabase.table("extraction_jobs").update({"review_pending": 0})
+        .eq("job_id", job["job_id"]).eq("review_pending", 1).execute()
+    )
+    if not claim.data:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Another reviewer decided this document first.")
 
 
 async def _audit(supabase, action: str, document_id: str, user_id: str, details: dict) -> None:
@@ -744,11 +838,15 @@ async def release_held_document(
 
     doc_result = await asyncio.to_thread(
         lambda: supabase.table("documents")
-        .select("document_id, vault_url, mime_type, document_type, authority_level")
+        .select("document_id, vault_url, mime_type, document_type, authority_level, status")
         .eq("document_id", document_id).limit(1).execute()
     )
     if not doc_result.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Document '{document_id}' not found")
+    if doc_result.data[0].get("status") == "superseded":
+        # Releasing it would index and link a replaced version as if it were current.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Document '{document_id}' has been superseded. Reject it, its replacement is the one to read.")
     link_result = await asyncio.to_thread(
         lambda: supabase.table("document_asset_links").select("asset_id").eq("document_id", document_id).limit(1).execute()
     )
@@ -759,12 +857,20 @@ async def release_held_document(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
-    job_result = await asyncio.to_thread(
-        lambda: supabase.table("extraction_jobs").insert({
-            "document_id": document_id, "pipeline_stage": "queued", "progress_pct": 0,
-            "created_at": datetime.now(UTC).isoformat(),
-        }).execute()
-    )
+    await _claim_held(supabase, held)
+    try:
+        job_result = await asyncio.to_thread(
+            lambda: supabase.table("extraction_jobs").insert({
+                "document_id": document_id, "pipeline_stage": "queued", "progress_pct": 0,
+                "created_at": datetime.now(UTC).isoformat(),
+            }).execute()
+        )
+    except Exception:
+        # Nothing was started, so the document goes back to being held.
+        await asyncio.to_thread(
+            lambda: supabase.table("extraction_jobs").update({"review_pending": 1}).eq("job_id", held["job_id"]).execute()
+        )
+        raise
     job_id = str(job_result.data[0]["job_id"])
     params["job_id"] = job_id
 
@@ -812,13 +918,15 @@ async def reject_held_document(
     held = await _held_job(supabase, document_id)
     reviewer = current_user.get("user_id", "unknown")
     note = (decision.note if decision else None) or "scan unreadable"
-    await asyncio.to_thread(
+    rejected = await asyncio.to_thread(
         lambda: supabase.table("extraction_jobs").update({
             "pipeline_stage": "rejected", "review_pending": 0,
             "error": f"Rejected at OCR review: {note}",
             "completed_at": datetime.now(UTC).isoformat(),
-        }).eq("job_id", held["job_id"]).execute()
+        }).eq("job_id", held["job_id"]).eq("review_pending", 1).execute()
     )
+    if not rejected.data:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Another reviewer decided this document first.")
     await _audit(supabase, "ocr_review_rejected", document_id, reviewer, {
         "note": note, "job_id": held.get("job_id"), "gate_reason": held.get("error"),
     })
@@ -838,12 +946,10 @@ async def get_artifact_url(
     supabase: SupabaseDep,
     inline: bool = Query(False, description="Open in the browser when the type is safe to render"),
 ) -> dict:
-    """
-    Private vault buckets can't be opened by a plain browser navigation — the stored
-    `/object/authenticated/` URL requires an Authorization header a browser can't send
-    (Supabase returns 400 "headers must have required property 'authorization'"). Return
-    a short-lived signed URL instead: the token rides in the query string, so `window.open`
-    works without a header.
+    """A link that opens the original file in a browser, for a short time.
+
+    The vault is private and its stored address needs an Authorization header, which a plain browser
+    navigation cannot send. Here the token is in the link itself.
     """
     doc_result = await asyncio.to_thread(
         lambda: supabase.table("documents")
@@ -960,11 +1066,18 @@ async def verify_document_topology(
             detail="This topology is a stand-in fixture, not extracted from the drawing, so it cannot be verified.",
         )
     svc = TopologyVerificationService(supabase, GraphService(driver))
-    result = await svc.verify_elements(
-        document_id=document_id,
-        decisions=[d.model_dump() for d in payload.decisions],
-        reviewer_id=current_user.get("user_id", ""),
-    )
+    try:
+        result = await svc.verify_elements(
+            document_id=document_id,
+            decisions=[d.model_dump() for d in payload.decisions],
+            reviewer_id=current_user.get("user_id", ""),
+        )
+    except TopologyGraphUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"The graph could not record the decision on {exc.element_id}, so it was not saved. "
+                   f"Saved before it: {', '.join(exc.applied) or 'none'}. Try again.",
+        ) from exc
     if not result["applied"] and result["unknown_elements"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1035,6 +1148,7 @@ async def get_document(
         # Was hardcoded `[]` — the field existed on the response model and was never populated
         # from anything, so the artifact always reported no access tags.
         access_tags=doc.get("access_tags") or {},
+        showcase=tenant.is_demo_document(doc),
     )
 
 
@@ -1046,18 +1160,15 @@ async def get_redacted_document(
     supabase: SupabaseDep,
     driver: Neo4jDep,
 ) -> dict:
-    """
-    A POST, not a GET: every export writes an audit row and can fall back to a NER model call,
-    so a prefetch, crawler or read-only sweep must never trigger one.
+    """The document's text with names, emails, phone numbers and ID numbers masked, for sharing outside the plant
+    (DPDP Act 2023). The stored copy is never changed.
 
-    Returns the document's extracted text with personal identifiers masked — the
-    DPDP Act 2023 export boundary for cross-site knowledge sharing.
+    A POST, not a GET: every export writes an audit row and can fall back to a NER model call, so a
+    prefetch or a read-only sweep must never trigger one.
 
-    Names come from the Person nodes the pipeline already linked to this document
-    (`MENTIONS_PERSON`), which is the same NER output computed once at ingestion. Re-running
-    NER here took up to two minutes per export; it is kept only as the fallback for a document
-    that never reached the graph. Structured identifiers (email, phone, Aadhaar, PAN,
-    employee/shift IDs) are matched by pattern. The vault copy is never modified.
+    Names come from the Person nodes the pipeline linked to this document (`MENTIONS_PERSON`). Running
+    NER again takes up to two minutes, so it is only the fallback for a document that never reached the
+    graph. Structured identifiers are matched by pattern.
     """
     await tenant.guard_row(supabase, current_user, "documents", document_id)  # demo: showcase documents only
     # The document may be real or showcase; the id is unique across both, so look in both.
@@ -1090,7 +1201,7 @@ async def get_redacted_document(
             e["text"] for e in ner_result.get("entities", []) if e.get("entity_type") == "PERSON"
         ]
 
-    redaction = PIIService().redact(text, person_names)
+    redaction = await asyncio.to_thread(PIIService().redact, text, person_names)  # a long document is seconds of regex
 
     log.info(
         "document.redacted_export",
@@ -1192,18 +1303,24 @@ async def supersede_document(
     await tenant.guard_row(supabase, current_user, "documents", new_document_id)
     # A showcase MoC carries a showcase asset, so it is recognised as showcase (a NULL asset means real).
     moc_asset = await _showcase_asset(supabase, document_id) if showcase else None
-    if old_result.data[0]["status"] == "superseded":
+    new_result = await asyncio.to_thread(
+        lambda: supabase.table("documents")
+        .select("document_id, status, authority_level, ingested_by, version_chain")
+        .eq("document_id", new_document_id)
+        .execute()
+    )
+    # Repeating an applied supersession re-runs its effects (edges, indexes): the response asks for
+    # exactly that when an index was unreachable, and it used to answer 409 "already superseded".
+    reapply = (
+        old_result.data[0]["status"] == "superseded"
+        and bool(new_result.data)
+        and new_result.data[0].get("version_chain") == document_id
+    )
+    if old_result.data[0]["status"] == "superseded" and not reapply:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Document '{document_id}' is already superseded.",
         )
-
-    new_result = await asyncio.to_thread(
-        lambda: supabase.table("documents")
-        .select("document_id, status, authority_level, ingested_by")
-        .eq("document_id", new_document_id)
-        .execute()
-    )
     if not new_result.data:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1275,21 +1392,23 @@ async def supersede_document(
 
     now = datetime.now(UTC)
 
-    # Mark old document superseded in Supabase; link to new version via version_chain
-    await asyncio.to_thread(
-        lambda: supabase.table("documents").update({
-            "status": "superseded",
-        }).eq("document_id", document_id).execute()
-    )
+    # Graph first, vault status last: superseded first, a graph failure left the old edges open and
+    # the retry refused. Closing only touches open edges, so a repeat is safe.
+    graph = GraphService(driver)
+    closed_count = await graph.close_validity_windows_for_document(document_id, now)
     await asyncio.to_thread(
         lambda: supabase.table("documents").update({
             "version_chain": document_id,
         }).eq("document_id", new_document_id).execute()
     )
-
-    # Close all active Neo4j knowledge edges that reference the old document
-    graph = GraphService(driver)
-    closed_count = await graph.close_validity_windows_for_document(document_id, now)
+    await asyncio.to_thread(
+        lambda: supabase.table("documents").update({
+            "status": "superseded",
+        }).eq("document_id", document_id).execute()
+    )
+    # Again, for an extraction that wrote its edges after the first close and finished before the status
+    # changed. One that finishes later reads the status and closes its own (`_reapply_supersession`).
+    closed_count += await graph.close_validity_windows_for_document(document_id, now)
 
     # Propagate the status to the retrieval indexes. Supabase stays the source of truth, so a
     # failure here is reported rather than raised — but it is NOT swallowed: an un-flagged index
@@ -1324,7 +1443,7 @@ async def supersede_document(
         for edge in blast.get("affected", [])
     )
     moc_id = approved_moc_id
-    if moc_required and approved_moc_id is None:
+    if moc_required and approved_moc_id is None and not reapply:
         moc_id = f"MOC-{shortuuid.uuid()[:8].upper()}"
         await asyncio.to_thread(
             lambda: supabase.table("moc_items").insert({
@@ -1344,7 +1463,7 @@ async def supersede_document(
     # Audit trail
     await asyncio.to_thread(
         lambda: supabase.table("audit_log").insert({
-            "action": "document_superseded",
+            "action": "document_supersede_reapplied" if reapply else "document_superseded",
             "entity_type": "document",
             "entity_id": document_id,
             "performed_by": actor,

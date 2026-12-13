@@ -244,13 +244,17 @@ async def test_supersede_document(admin_client):
 
 
 async def test_supersede_already_superseded_returns_409(admin_client):
+    """The same pair again re-applies (the retry an unreachable index asks for); another replacement is 409."""
     old = await _ingest(admin_client, content=f"old2 {uid()}".encode())
     new = await _ingest(admin_client, content=f"new2 {uid()}".encode())
+    other = await _ingest(admin_client, content=f"other2 {uid()}".encode())
     old_id = old.json()["document_id"]
     new_id = new.json()["document_id"]
 
     await admin_client.post(f"/documents/{old_id}/supersede", json={"new_document_id": new_id})
-    r2 = await admin_client.post(f"/documents/{old_id}/supersede", json={"new_document_id": new_id})
+    again = await admin_client.post(f"/documents/{old_id}/supersede", json={"new_document_id": new_id})
+    assert again.status_code == 200
+    r2 = await admin_client.post(f"/documents/{old_id}/supersede", json={"new_document_id": other.json()["document_id"]})
     assert r2.status_code == 409
 
 

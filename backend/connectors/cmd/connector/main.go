@@ -271,9 +271,13 @@ func syncEAMAssets(c *gin.Context) {
 		return
 	}
 
+	// Under the server's 30 s write timeout: past it the caller got a dropped connection instead of
+	// the per-asset result, and could not tell which assets were registered.
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
 	results := make([]gin.H, 0, len(assets))
 	for _, asset := range assets {
-		result := postAssetToFastAPI(c.Request.Context(), asset)
+		result := postAssetToFastAPI(ctx, asset)
 		results = append(results, result)
 	}
 

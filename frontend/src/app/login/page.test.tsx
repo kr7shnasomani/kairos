@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  push: vi.fn(),
   replace: vi.fn(),
   login: vi.fn(),
   getMe: vi.fn(),
@@ -10,13 +9,12 @@ const mocks = vi.hoisted(() => ({
 
 const search = vi.hoisted(() => ({ value: "" }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
   useSearchParams: () => new URLSearchParams(search.value),
 }));
 vi.mock("@/components/theme-toggle", () => ({ ThemeToggle: () => <span /> }));
 vi.mock("@/lib/auth", () => ({ login: mocks.login, getMe: mocks.getMe }));
 const token = vi.hoisted(() => ({ value: null as string | null }));
-vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), getToken: () => token.value }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), getToken: () => token.value, leaveTo: mocks.replace }));
 
 import LoginPage from "./page";
 
@@ -34,7 +32,6 @@ describe("LoginPage", () => {
   });
 
   beforeEach(() => {
-    mocks.push.mockReset();
     mocks.replace.mockReset();
     mocks.login.mockResolvedValue(undefined);
     mocks.getMe.mockResolvedValue({ role: "engineer" });

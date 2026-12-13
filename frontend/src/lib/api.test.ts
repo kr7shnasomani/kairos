@@ -130,6 +130,21 @@ describe("strict-auth reads", () => {
     expect(localStorage.getItem("kairos-refresh")).toBeNull();
   });
 
+  it("keeps the session when the sign-in service is unavailable", async () => {
+    // A Supabase outage or rate limit used to answer the refresh with 401, and the user was signed out.
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    localStorage.setItem("kairos-token", "stale-token");
+    localStorage.setItem("kairos-refresh", "refresh-token");
+
+    const { ackBrief } = await import("./api");
+    await expect(ackBrief("brief-1", {})).rejects.toThrow("HTTP 503");
+
+    expect(localStorage.getItem("kairos-refresh")).toBe("refresh-token");
+  });
+
   it("clears the session when the refreshed write is also rejected", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
@@ -160,6 +175,67 @@ describe("strict-auth reads", () => {
     expect(fetchMock.mock.calls[2][1]).toEqual(expect.objectContaining({
       headers: expect.objectContaining({ Authorization: "Bearer refreshed-token" }),
     }));
+  });
+});
+
+describe("big uploads", () => {
+  const big = () => new File([new Uint8Array(4 * 1024 * 1024 + 1)], "scan.pdf", { type: "application/pdf" });
+  const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  const form = (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("document_type", "procedure");
+    return fd;
+  };
+
+  beforeEach(() => vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://ref.supabase.co"));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("sends a big file straight to storage, without the session token, then names it to the API", async () => {
+    localStorage.setItem("kairos-token", "secret-token");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(answer({ upload_id: "U1", url: "https://ref.supabase.co/put?token=t" }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(answer({ status: "accepted", document_id: "DOC-1" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const file = big();
+    const { ingestDocument } = await import("./api");
+    await expect(ingestDocument(form(file))).resolves.toMatchObject({ document_id: "DOC-1" });
+
+    const [link, put, ingest] = fetchMock.mock.calls;
+    expect(String(link[0])).toMatch(/\/documents\/upload-link$/);
+    expect(put[0]).toBe("https://ref.supabase.co/put?token=t");
+    expect(put[1]).toMatchObject({ method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    expect(JSON.stringify(put[1].headers)).not.toContain("secret-token");
+    expect(Object.fromEntries(ingest[1].body)).toEqual({
+      document_type: "procedure", upload_id: "U1", file_name: "scan.pdf", content_type: "application/pdf",
+    });
+  });
+
+  it("says storage refused the file and files nothing", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(answer({ upload_id: "U1", url: "https://ref.supabase.co/put" }))
+      .mockResolvedValueOnce(new Response("{}", { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { ingestDocument } = await import("./api");
+    await expect(ingestDocument(form(big()))).rejects.toThrow("File storage refused the file");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["a small file", "https://ref.supabase.co", () => new File(["x"], "a.txt")],
+    ["any file when no storage address is set", "", big],
+  ])("sends %s through the API as before", async (_name, url, file) => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", url);
+    const fetchMock = vi.fn().mockResolvedValue(answer({ status: "accepted", document_id: "DOC-1" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { ingestDocument } = await import("./api");
+    await ingestDocument(form(file()));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].body.get("file")).toBeInstanceOf(File);
   });
 });
 

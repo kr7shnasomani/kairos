@@ -8,8 +8,12 @@ NOTE: The OCR model uses a DIFFERENT base URL and request format than the chat/L
 - OCR/CV:  https://ai.api.nvidia.com/v1/cv/<model-name>           (CV API)
 """
 
+import asyncio
 import base64
+import codecs
 import io
+import re
+from html import unescape
 from typing import Any
 
 import httpx
@@ -30,14 +34,30 @@ _LOW_CONFIDENCE_SPAN = 0.7
 _UNUSABLE_OVERALL = 0.5
 
 
+# Waits before the second and third attempt on a page the OCR service refused or dropped.
+_PAGE_RETRY_DELAYS_S = (2.0, 8.0)
+# A page whose images cover this share of it is a scan, even when a stamp or page number left a little text.
+_SCAN_COVERAGE = 0.5
+_SCAN_MAX_TEXT = 200
+
+
+class PageUnread(Exception):
+    """A page could not be read. Distinct from a blank page, which reads as no text."""
+
+
 def ocr_review_reason(result: dict[str, Any]) -> str | None:
-    """Why an OCR result must stop for human review, or None when it may continue (decision D1 = b).
+    """Why an OCR result must stop for human review, or None when it may continue.
+
+    `page_unread` comes first and is the one reason a reviewer's release cannot override: a release
+    accepts text a person has checked against the scan, and for a missing page there is none to accept.
 
     Gates on *shape*, not only on the mean: a scan whose average passes can still carry one misread
     value ("18.5 bar" for "16.2 bar"), and that single span is the dangerous failure. So any span the
     model itself scores under `_LOW_CONFIDENCE_SPAN` holds the document, whatever the overall score.
     Native text and digital PDFs carry no spans and default to passing.
     """
+    if result.get("page_unread"):
+        return "page_unread"
     if result.get("overall_confidence", 0.0) < _UNUSABLE_OVERALL:
         return "low_ocr_confidence"
     if result.get("low_confidence_spans", 0) > 0:
@@ -88,6 +108,59 @@ _EMAIL_MIMES = ("message/rfc822", "application/mbox", "text/rfc822-headers")
 _EMAIL_HEADERS = ("Date", "From", "To", "Cc", "Subject")
 
 
+_HIDDEN_OPEN = re.compile(r"<(script|style|head)\b", re.I)
+_HIDDEN_CLOSE = {tag: re.compile(rf"</{tag}\s*>", re.I) for tag in ("script", "style", "head")}
+
+
+def _without_hidden(html: str) -> str:
+    """HTML without its script, style and head blocks. As one regex each unclosed opening tag scanned to
+    the end of the text, so a 1 MB mail body held the only ingestion worker for minutes."""
+    out, pos, unclosed = [], 0, set()
+    for m in _HIDDEN_OPEN.finditer(html):
+        tag = m.group(1).lower()
+        if m.start() < pos or tag in unclosed:
+            continue
+        close = _HIDDEN_CLOSE[tag].search(html, m.end())
+        if close is None:
+            unclosed.add(tag)
+            continue
+        out.append(html[pos:m.start()])
+        pos = close.end()
+    return " ".join([*out, html[pos:]])
+
+
+def _html_text(html: str) -> str:
+    """The words of an HTML mail body. Never rendered, only read for entities and search."""
+    html = _without_hidden(html)
+    # `[^<>]`, not `[^>]`: a match that fails stops at the next tag instead of the end of the text.
+    html = re.sub(r"(?i)<br\b[^<>]*>|</(p|div|tr|li|h[1-6])\s*>", "\n", html)
+    lines = (" ".join(line.split()) for line in unescape(re.sub(r"<[^<>]*>", " ", html)).splitlines())
+    return "\n".join(line for line in lines if line)
+
+
+def _decode_text(data: bytes) -> str:
+    """A text file's characters. Windows tools save UTF-16 (Notepad "Unicode") and cp1252 (Excel CSV):
+    read as UTF-8 the first was noise and the second lost every degree and plus-minus sign."""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+def tiff_pages(file_bytes: bytes) -> int | None:
+    """Pages in a TIFF, 1 for any other image, None when it cannot be opened."""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(file_bytes)) as img:
+            return getattr(img, "n_frames", 1) if img.format == "TIFF" else 1
+    except Exception as exc:  # noqa: BLE001 - whatever is wrong with the file, its pages are unknown
+        log.warning("ocr.image_unreadable", error=str(exc))
+        return None
+
+
 class OCRService:
     def __init__(self):
         import os
@@ -98,11 +171,12 @@ class OCRService:
         self,
         file_bytes: bytes,
         mime_type: str = "application/pdf",
-        language_hint: str | None = None,
     ) -> dict[str, Any]:
         # Fast path: plain text files — decode directly, no API cost
         if mime_type in _TEXT_MIMES:
-            text = file_bytes.decode("utf-8", errors="replace").strip()
+            text = _decode_text(file_bytes).strip()
+            if "\x00" in text:  # not text in any encoding we know: held, never indexed as noise
+                return self._empty("text_unreadable")
             if text:
                 return self._native(text, "native_text")
 
@@ -123,29 +197,43 @@ class OCRService:
         # Fast path: native text from digital PDFs — no API cost
         if mime_type == "application/pdf":
             native = self._extract_native_pdf(file_bytes)
-            if native["blocks"]:
+            scanned = native.pop("scanned_pages", [])
+            if native["blocks"] and not scanned:
                 return native
+            blocks = [b for b in native["blocks"] if b["page"] not in scanned]
+        else:
+            scanned, blocks = [], []
 
-        # Scanned/image document — rasterize and send to NIM
+        # Scanned/image document, or the scanned pages of a mixed PDF — rasterize and send to NIM.
         images = self._to_images(file_bytes, mime_type)
         if not images:
             return self._empty("could_not_rasterize")
 
-        blocks = []
-        spans: list[tuple[str, float]] = []
-        for page_num, (img_bytes, img_mime) in enumerate(images):
-            page_text, page_spans = await self._nim_ocr(img_bytes, img_mime)
+        spans: list[tuple[str, float]] = [(b["text"], b["confidence"]) for b in blocks]
+        native_pages = len(blocks)
+        unread: int | None = None
+        for page, (img_bytes, img_mime) in enumerate(images, start=1):
+            if native_pages and page not in scanned:
+                continue
+            try:
+                page_text, page_spans = await self._nim_ocr(img_bytes, img_mime)
+            except PageUnread as exc:
+                log.warning("ocr.page_unread", page=page, pages=len(images), reason=str(exc))
+                # The document is held whatever the other pages say, so a provider outage costs one page's wait.
+                unread = page
+                break
             if page_text:
                 spans.extend(page_spans)
                 blocks.append({
                     "text": page_text,
                     "confidence": self._weighted_confidence(page_spans),
-                    "page": page_num + 1,
+                    "page": page,
                     "extraction_method": "nim_ocr",
                 })
+        blocks.sort(key=lambda b: b["page"])
 
         if not blocks:
-            return self._empty("nim_returned_no_text")
+            return {**self._empty("nim_returned_no_text"), "page_unread": unread, "page_count": len(images)}
 
         full_text = "\n".join(b["text"] for b in blocks)
         confidence = self._weighted_confidence(spans)
@@ -170,9 +258,12 @@ class OCRService:
             "min_span_confidence": round(min((c for _, c in spans), default=0.0), 4),
             "low_confidence_spans": len(weak),
             "span_count": len(spans),
+            # A page that failed is never dropped in silence: the caller holds the whole document.
+            "page_unread": unread,
+            "page_count": len(images),
             "requires_review": False,
             "block_count": len(blocks),
-            "extraction_method": "nim_ocr",
+            "extraction_method": "native_pdf+nim_ocr" if native_pages else "nim_ocr",
             # Layer 3: text that came off an image, not out of a digital document. Scans and
             # field forms are where handwriting lives, so this flag — not a lowered confidence
             # score — is what marks it. Deliberately NOT scaling `overall_confidence`: that would
@@ -198,10 +289,14 @@ class OCRService:
         return round(sum(len(text) * conf for text, conf in spans) / chars, 4)
 
     async def _nim_ocr(self, img_bytes: bytes, img_mime: str) -> tuple[str, list[tuple[str, float]]]:
-        """Returns (joined text, [(span text, span confidence), ...]) — empty on every failure."""
+        """Returns (joined text, [(span text, span confidence), ...]), empty for a page with no text on it.
+
+        Raises `PageUnread` when the page could not be read. A failure used to come back as the same
+        empty result, so one timeout on page 3 of 9 dropped that page and the document still passed.
+        """
         if not self.api_key:
             log.error("ocr.no_nim_key", hint="Set NVIDIA_NIM_API_KEY in .env")
-            return "", []
+            raise PageUnread("no OCR key configured")
 
         b64 = base64.b64encode(img_bytes).decode()
         if len(b64) > _NIM_IMAGE_SIZE_LIMIT:
@@ -209,7 +304,7 @@ class OCRService:
             if shrunk is None:
                 log.error("ocr.image_too_large", b64_len=len(b64), limit=_NIM_IMAGE_SIZE_LIMIT,
                           hint="Could not re-encode under the inline limit; use the NIM assets API")
-                return "", []
+                raise PageUnread("image too large")
             img_bytes, img_mime = shrunk
             b64 = base64.b64encode(img_bytes).decode()
             log.info("ocr.image_downscaled", b64_len=len(b64), limit=_NIM_IMAGE_SIZE_LIMIT, mime=img_mime)
@@ -223,18 +318,26 @@ class OCRService:
         }
 
         try:
-            client = shared_client(60.0)
-            resp = await client.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=60.0,
-            )
-            resp.raise_for_status()
+            for delay in (*_PAGE_RETRY_DELAYS_S, None):
+                try:
+                    resp = await shared_client(60.0).post(
+                        url,
+                        headers={
+                            "Authorization": f"Bearer {self.api_key}",
+                            "Accept": "application/json",
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                        timeout=60.0,
+                    )
+                    resp.raise_for_status()
+                    break
+                except httpx.HTTPError as exc:
+                    code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                    if delay is None or (code is not None and code != 429 and code < 500):
+                        raise
+                    log.info("ocr.page_retry", status=code, error=type(exc).__name__, wait_s=delay)
+                    await asyncio.sleep(delay)
             body = resp.json()
             # CV API response: {"data": [{"index": 0, "text_detections": [...]}]}
             detections = body.get("data", [{}])[0].get("text_detections", [])
@@ -251,13 +354,16 @@ class OCRService:
                 log.error("ocr.detections_unparsed", model=self.model, detection_count=len(detections),
                           observed_keys=sorted({k for d in detections[:3] if isinstance(d, dict) for k in d}),
                           hint="text_detections present but no text field matched — CV schema changed?")
+                raise PageUnread("OCR response not understood")
             return text, spans
+        except PageUnread:
+            raise
         except httpx.HTTPStatusError as exc:
             log.error("ocr.nim_error", status=exc.response.status_code, body=exc.response.text[:200])
-            return "", []
+            raise PageUnread(f"OCR service answered {exc.response.status_code}") from exc
         except Exception as exc:
             log.error("ocr.nim_failed", error=str(exc))
-            return "", []
+            raise PageUnread("OCR request failed") from exc
 
     @staticmethod
     def _detection_text(detection: Any) -> str:
@@ -321,8 +427,11 @@ class OCRService:
                         "requires_review": True, "block_count": 0, "extraction_method": "error",
                         "extraction_path": "unknown", "handwriting_suspect": False}
             blocks = []
+            scanned = []  # pages whose content is a picture: their text layer, if any, is not the page
             for page_num, page in enumerate(doc):
                 text = page.get_text().strip()
+                if self._is_scanned_page(page, text):
+                    scanned.append(page_num + 1)
                 if text:
                     blocks.append({
                         "text": text,
@@ -342,12 +451,27 @@ class OCRService:
                 # Text layer parsed straight out of the PDF — no image was read.
                 "extraction_path": "native",
                 "handwriting_suspect": False,
+                "scanned_pages": scanned,
             }
         except Exception as exc:
             log.error("ocr.native_pdf_failed", error=str(exc))
             return {"text": "", "blocks": [], "overall_confidence": 0.0,
                     "requires_review": True, "block_count": 0, "extraction_method": "error",
                     "extraction_path": "unknown", "handwriting_suspect": False}
+
+    @staticmethod
+    def _is_scanned_page(page: Any, text: str) -> bool:
+        """Whether a PDF page's content is an image its text layer does not carry.
+
+        No text and anything drawn on it, or a near-full-page image with only a stamp's worth of text.
+        A searchable scan (full-page image plus its own OCR text) has plenty of text and is not one.
+        """
+        if not text:
+            return bool(page.get_images() or page.get_drawings())
+        if len(text) > _SCAN_MAX_TEXT:
+            return False
+        covered = sum(abs((i["bbox"][2] - i["bbox"][0]) * (i["bbox"][3] - i["bbox"][1])) for i in page.get_image_info())
+        return covered >= _SCAN_COVERAGE * abs(page.rect.width * page.rect.height)
 
     def _native(self, text: str, method: str) -> dict[str, Any]:
         """Result envelope for extraction paths that need no OCR model."""
@@ -398,13 +522,18 @@ class OCRService:
                     if scanned > MAX_SPREADSHEET_ROWS:
                         log.warning("ocr.spreadsheet_too_large", reason="rows", limit=MAX_SPREADSHEET_ROWS)
                         return ""
+                    if any(c is not None for c in row[MAX_SPREADSHEET_COLUMNS:]):
+                        log.warning("ocr.spreadsheet_too_large", reason="columns", limit=MAX_SPREADSHEET_COLUMNS)
+                        return ""
                     rows.append("\t".join("" if c is None else str(c) for c in row[:MAX_SPREADSHEET_COLUMNS]))
                 rows = [r for r in rows if r.strip()]
                 if rows:
                     lines.append(f"# Sheet: {sheet.title}")
                     lines.extend(rows)
         except Exception as exc:
+            # Half a workbook is not the workbook: unreadable, so it is held, not filed as complete.
             log.warning("ocr.spreadsheet_read_failed", error=str(exc))
+            return ""
         finally:
             wb.close()
 
@@ -435,6 +564,7 @@ class OCRService:
                     parts.append(f"{header}: {value}")
 
             attachments: list[str] = []
+            bodies: dict[str, list[str]] = {"text/plain": [], "text/html": []}
             for part in msg.walk() if msg.is_multipart() else [msg]:
                 disposition = str(part.get("Content-Disposition") or "")
                 if "attachment" in disposition:
@@ -442,15 +572,20 @@ class OCRService:
                     if name:
                         attachments.append(name)
                     continue
-                if part.get_content_type() == "text/plain":
+                if part.get_content_type() in bodies:
+                    payload = part.get_payload(decode=True) or b""
                     try:
-                        payload = part.get_payload(decode=True) or b""
-                        body = payload.decode(part.get_content_charset() or "utf-8", errors="replace").strip()
-                    except Exception:
-                        continue
-                    if body:
-                        parts.append("")
-                        parts.append(body)
+                        body = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+                    except LookupError:  # a charset name Python does not know: the text is still there
+                        body = payload.decode("utf-8", errors="replace")
+                    if body.strip():
+                        bodies[part.get_content_type()].append(body.strip())
+
+            # An HTML-only message (most mail clients) used to be filed as its headers alone.
+            if not bodies["text/plain"]:
+                bodies["text/plain"] = [t for t in map(_html_text, bodies["text/html"]) if t]
+            for body in bodies["text/plain"]:
+                parts += ["", body]
 
             if attachments:
                 parts.append(f"\n[Attachments: {', '.join(attachments)}]")
@@ -495,8 +630,39 @@ class OCRService:
             except Exception as exc:
                 log.error("ocr.rasterize_failed", error=str(exc))
                 return []
-        else:
-            return [(file_bytes, mime_type)]
+        # A scanner saves a whole document as one TIFF. Sent as it was, only its first page was read and
+        # the document passed with the others missing.
+        pages = tiff_pages(file_bytes)
+        if pages is None and mime_type == "image/tiff":
+            return []
+        if pages and pages > 1:
+            return self._tiff_images(file_bytes)
+        return [(file_bytes, mime_type)]
+
+    @staticmethod
+    def _tiff_images(file_bytes: bytes) -> list[tuple]:
+        """Every page of a TIFF as PNG, or none of them when the file is over a ceiling or damaged."""
+        from PIL import Image, ImageSequence
+
+        pages: list[tuple] = []
+        total = 0
+        try:
+            with Image.open(io.BytesIO(file_bytes)) as img:
+                for frame in ImageSequence.Iterator(img):
+                    if len(pages) >= MAX_PDF_PAGES or frame.width * frame.height > MAX_RASTER_PIXELS:
+                        log.warning("ocr.tiff_over_limit", page=len(pages) + 1, width=frame.width, height=frame.height)
+                        return []
+                    out = io.BytesIO()
+                    frame.convert("RGB").save(out, format="PNG")
+                    total += out.tell()
+                    if total > MAX_RASTER_TOTAL_BYTES:
+                        log.warning("ocr.tiff_raster_too_large", limit=MAX_RASTER_TOTAL_BYTES)
+                        return []
+                    pages.append((out.getvalue(), "image/png"))
+        except Exception as exc:  # noqa: BLE001 - a damaged page: the whole document goes to review
+            log.error("ocr.tiff_unreadable", page=len(pages) + 1, error=str(exc))
+            return []
+        return pages
 
     @staticmethod
     def _empty(reason: str) -> dict[str, Any]:

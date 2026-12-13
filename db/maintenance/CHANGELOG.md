@@ -12,6 +12,7 @@ A running record of ad-hoc SQL run directly against the live Supabase project
 | 2026-07-10 | **Full reset** — TRUNCATE every `public` table (schema + auth kept) to wipe all accumulated dev/test data | all domain rows | [`reset_all_data.sql`](./reset_all_data.sql) |
 | 2026-07-11 | Registered demo off-boarding programme (`ramesh.kumar@kairos.local`, 5 sessions) | 1 programme + 5 items | n/a (API pipeline — now seeded by `load_demo_dataset.py`) |
 | 2026-10-18 | Applied `018_moc_draft` (owner-approved): three nullable columns on `moc_items` (`draft`, `draft_generated_at`, `draft_generated_by`) for drafted MoC changes, via the Supabase MCP `apply_migration` | 0 rows (DDL only) | folded into `../schema.sql` (`moc_items`) |
+| 2026-12-12 | Applied `019_close_direct_supabase_access` (owner-approved): dropped four policies that let any login's token round the API, via the Supabase MCP `apply_migration`. To undo, recreate: `authenticated_read` (SELECT) and `authenticated_insert` (INSERT) on `storage.objects` for `authenticated` where `bucket_id = 'kairos-vault'`; `briefs_recipient_isolation` (ALL) on `briefs` where `recipient_user_id = auth.uid()::text`; `quarantine_submitter_isolation` (ALL) on `quarantine_items` where `submitted_by = auth.uid()::text OR auth.jwt()->>'role' = 'admin'` | 0 rows (DDL only) | [`019`](../migrations/019_close_direct_supabase_access.sql), folded into `../schema.sql` |
 
 ## Notes
 

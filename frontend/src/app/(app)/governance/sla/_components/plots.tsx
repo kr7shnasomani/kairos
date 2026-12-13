@@ -17,9 +17,9 @@ export interface CountRow {
 
 /** Horizontal bars — used for both the category ranking and the fixed
  *  days-overdue buckets (rows render in the order given, never re-sorted). */
-export function rankedBars(data: CountRow[], animate: boolean) {
+export function rankedBars(data: CountRow[], animate: boolean, title: string) {
   return (
-    <BarChart data={data} layout="vertical" margin={{ top: 0, right: 32, bottom: 0, left: 0 }} barCategoryGap="24%">
+    <BarChart data={data} layout="vertical" margin={{ top: 0, right: 32, bottom: 0, left: 0 }} barCategoryGap="24%" accessibilityLayer title={title}>
       <XAxis type="number" hide />
       <YAxis
         type="category"
@@ -41,10 +41,10 @@ export function rankedBars(data: CountRow[], animate: boolean) {
 }
 
 /** Conflicts-vs-quarantine composition donut, grand total in the center. */
-export function mixDonut(data: CountRow[], animate: boolean) {
+export function mixDonut(data: CountRow[], animate: boolean, title: string) {
   const total = data.reduce((s, d) => s + d.value, 0);
   return (
-    <PieChart>
+    <PieChart accessibilityLayer title={title}>
       <Pie
         data={data}
         dataKey="value"
@@ -55,6 +55,7 @@ export function mixDonut(data: CountRow[], animate: boolean) {
         paddingAngle={2}
         stroke="none"
         isAnimationActive={animate}
+        rootTabIndex={-1}
       >
         {data.map((d, i) => (
           <Cell key={d.label} fill={d.tone ? TONE_VAR[d.tone] : SERIES[i % SERIES.length]} />

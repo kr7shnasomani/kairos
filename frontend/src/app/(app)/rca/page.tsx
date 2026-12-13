@@ -129,20 +129,21 @@ function RcaWorkspace() {
               className="tabular h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent lg:h-9"
             />
           </label>
+          {/* Before the button in reading and tab order, so the option is met before the pack is built;
+              on wide screens it still sits on its own row below. */}
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-caption text-muted sm:col-span-2 sm:min-h-0 lg:order-last lg:col-span-4 lg:mt-1">
+            <input
+              type="checkbox"
+              checked={includeQuarantine}
+              onChange={(e) => setIncludeQuarantine(e.target.checked)}
+              className="size-3.5 rounded accent-accent"
+            />
+            Include unverified quarantine data (field observations, voice notes)
+          </label>
           <Button variant="primary" type="submit" disabled={loading} className="h-11 sm:col-span-2 lg:col-span-1 lg:h-9">
             Assemble RCA pack
           </Button>
         </div>
-
-        <label className="mt-4 flex min-h-11 cursor-pointer items-center gap-2 text-caption text-muted sm:min-h-0">
-          <input
-            type="checkbox"
-            checked={includeQuarantine}
-            onChange={(e) => setIncludeQuarantine(e.target.checked)}
-            className="size-3.5 rounded accent-accent"
-          />
-          Include unverified quarantine data (field observations, voice notes)
-        </label>
       </form>
 
       <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">

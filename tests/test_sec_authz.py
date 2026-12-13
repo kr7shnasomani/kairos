@@ -843,6 +843,20 @@ def test_voice_upload_path_is_sanitised_and_submitter_is_the_token_user(monkeypa
     assert queued[0]["submitted_by"] == "fw-1" and queued[0]["filename"] == "x_y.wav"
 
 
+def test_a_voice_note_sent_straight_to_storage_is_filed_like_an_attached_one(monkeypatch):
+    client, db, queued = _voice_client(monkeypatch)
+    held = []
+    bucket = FakeStorageBucket(db)
+    bucket.info = lambda path: held.append(path) or {"size": 3}
+    bucket.download = lambda _p: b"abc"
+    bucket.remove = held.extend
+    db.storage = SimpleNamespace(from_=lambda _b: bucket)
+    form = {"upload_id": "A" * 22, "file_name": "x y.wav", "content_type": "audio/wav"}
+    assert client.post("/elicitation/WO-1/voice", data=form).status_code == 202
+    assert held == [f"uploads/fw-1/{'A' * 22}"] * 2  # read from the caller's folder, then removed
+    assert db.uploads == [f"voice_notes/WO-1/{hashlib.sha256(b'abc').hexdigest()[:8]}_x_y.wav"] and len(queued) == 1
+
+
 def test_voice_upload_refuses_a_file_that_is_not_audio(monkeypatch):
     client, db, queued = _voice_client(monkeypatch)
     r = client.post("/elicitation/WO-1/voice", files={"file": ("notes.txt", io.BytesIO(b"abc"), "text/plain")})
@@ -881,30 +895,30 @@ def test_inbox_filters_recipients_with_in_not_an_or_string():
 
 
 def test_ack_is_final():
-    db = FakeSupabase(rows={"briefs": [{"brief_id": "b-1", "requires_countersignature": False,
+    db = FakeSupabase(rows={"briefs": [{"brief_id": "5b1f2c3d-0000-4000-8000-0000000000b1", "requires_countersignature": False,
                                         "acknowledged_by": "fw-1", "acknowledged_at": "2026-01-01T00:00:00Z"}]})
     client = _client(briefs_router.router, "/briefs", FIELD, db)
-    assert client.post("/briefs/b-1/ack").status_code == 409
+    assert client.post("/briefs/5b1f2c3d-0000-4000-8000-0000000000b1/ack").status_code == 409
     assert not db.writes
 
 
 def test_ack_of_an_unacknowledged_brief_still_works():
-    db = FakeSupabase(rows={"briefs": [{"brief_id": "b-1", "requires_countersignature": False,
+    db = FakeSupabase(rows={"briefs": [{"brief_id": "5b1f2c3d-0000-4000-8000-0000000000b1", "requires_countersignature": False,
                                         "acknowledged_by": None, "acknowledged_at": None}]})
     client = _client(briefs_router.router, "/briefs", FIELD, db)
-    assert client.post("/briefs/b-1/ack").json()["status"] == "acknowledged"
+    assert client.post("/briefs/5b1f2c3d-0000-4000-8000-0000000000b1/ack").json()["status"] == "acknowledged"
 
 
 def test_feedback_requires_being_able_to_read_the_brief():
-    brief = {"brief_id": "b-1", "recipient_user_id": "someone-else", "requires_countersignature": False}
+    brief = {"brief_id": "5b1f2c3d-0000-4000-8000-0000000000b1", "recipient_user_id": "someone-else", "requires_countersignature": False}
     body = {"rating": "accurate"}
     db = FakeSupabase(rows={"briefs": [brief]})
-    assert _client(briefs_router.router, "/briefs", FIELD, db).post("/briefs/b-1/feedback", json=body).status_code == 404
+    assert _client(briefs_router.router, "/briefs", FIELD, db).post("/briefs/5b1f2c3d-0000-4000-8000-0000000000b1/feedback", json=body).status_code == 404
     assert not db.inserted("brief_feedback")
 
     mine = {**brief, "recipient_user_id": "fw-1"}
     db = FakeSupabase(rows={"briefs": [mine]})
-    assert _client(briefs_router.router, "/briefs", FIELD, db).post("/briefs/b-1/feedback", json=body).status_code == 200
+    assert _client(briefs_router.router, "/briefs", FIELD, db).post("/briefs/5b1f2c3d-0000-4000-8000-0000000000b1/feedback", json=body).status_code == 200
     assert db.inserted("brief_feedback")
 
 
@@ -1051,6 +1065,13 @@ def test_opa_action_is_computed_from_the_routed_path_even_with_a_poisoned_host()
         assert client.post("/events/work-order", headers={"Host": host}).status_code == 401, host
 
 
+def _returns(value):
+    async def get(_settings):
+        return value
+
+    return get
+
+
 def test_ratelimit_exemption_cannot_be_forged_through_the_host_header(monkeypatch):
     import api.middleware.ratelimit as rl
 
@@ -1064,8 +1085,8 @@ def test_ratelimit_exemption_cannot_be_forged_through_the_host_header(monkeypatc
         async def expire(self, *_a):
             return True
 
-    monkeypatch.setattr(rl.aioredis, "from_url", lambda *a, **k: Redis())
-    client = _middleware_client(rl.RateLimitMiddleware, redis_url="redis://unused", limit_per_minute=10)
+    monkeypatch.setattr(rl, "get_redis", _returns(Redis()))
+    client = _middleware_client(rl.RateLimitMiddleware, settings=None, limit_per_minute=10)
     assert client.post("/events/work-order", headers={"Host": "x/health"}).status_code == 200
     assert len(hits) == 1, "a Host-poisoned request must still be counted"
 
@@ -1083,11 +1104,11 @@ def test_detailed_health_is_rate_limited_and_liveness_is_not(monkeypatch):
         async def expire(self, *_a):
             return True
 
-    monkeypatch.setattr(rl.aioredis, "from_url", lambda *a, **k: Redis())
+    monkeypatch.setattr(rl, "get_redis", _returns(Redis()))
     app = FastAPI()
     app.get("/health/")(lambda: {"ok": True})
     app.get("/health/detailed")(lambda: {"ok": True})
-    app.add_middleware(rl.RateLimitMiddleware, redis_url="redis://unused", limit_per_minute=1)
+    app.add_middleware(rl.RateLimitMiddleware, settings=None, limit_per_minute=1)
     client = TestClient(app)
 
     # Five store round-trips per call: a loop on it drained the free cloud quotas.
@@ -1372,6 +1393,39 @@ def test_push_volume_gate_reports_each_operator_even_when_the_ceiling_holds():
     }
     # Only exempt briefs: counted, but no governed hour to report.
     assert ops["op-3"]["briefs"] == 1 and ops["op-3"]["peak_per_hour"] == 0 and ops["op-3"]["busiest_hour"] is None
+
+
+def test_push_volume_gate_names_site_queues_and_caps_the_operator_list():
+    """A brief with no technician goes to its site's queue (`site-<SITE_ID>`); the page showed that
+    as a person, "Operator site-SIT", the same for every site."""
+    def brief(user, hour):
+        return {"recipient_user_id": user, "delivered_at": f"2026-12-01T{hour}:05:00+00:00", "priority": "high", "requires_countersignature": False}
+
+    rows = [brief(f"op-{i:02d}", "08") for i in range(24)]
+    rows += [brief("site-SITE_DEMO", "09"), brief("site-SITE_DEMO", "11"), brief(None, "10")]
+    db = FakeSupabase(rows={"briefs": rows})
+    body = _client(governance_router.router, "/governance", ENGINEER, db).get("/governance/push-volume-gate").json()
+    # 24 people, the site queue and "unknown" (the brief with no recipient, counted, not dropped).
+    assert body["operator_count"] == 26 and len(body["operators"]) == 25
+    queue = body["operators"][0]
+    # Two hours at the same peak: the later one is the busiest; the queue has the most briefs.
+    assert queue["recipient_user_id"] == "site-SITE_DEMO" and queue["busiest_hour"] == "2026-12-01T11"
+    assert queue["recipient_name"] == "Bharuch Complex site queue"
+
+
+def test_push_volume_gate_never_shows_the_demo_role_a_real_account_id():
+    """A real account id let a demo visitor address briefs to that operator. Names still show."""
+    real = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+    rows = [{"recipient_user_id": u, "delivered_at": "2026-12-01T08:05:00+00:00", "priority": "high",
+             "requires_countersignature": False, "asset_id": None} for u in (real, "site-SITE_DEMO", "u-demo")]
+    demo = {"user_id": "u-demo", "role": "demo", "site_id": "SITE_DEMO"}
+    body = _client(governance_router.router, "/governance", demo, FakeSupabase(rows={"briefs": rows})).get(
+        "/governance/push-volume-gate").json()
+    ids = {o["recipient_user_id"] for o in body["operators"]}
+    assert real not in ids and {"site-SITE_DEMO", "u-demo"} <= ids and len(ids) == 3
+    seen = _client(governance_router.router, "/governance", ENGINEER, FakeSupabase(rows={"briefs": rows})).get(
+        "/governance/push-volume-gate").json()
+    assert real in {o["recipient_user_id"] for o in seen["operators"]}
 
 
 def test_timestamp_drift_report_never_writes_even_when_enforcing():
@@ -1673,3 +1727,24 @@ def test_detailed_health_reports_a_temporal_outage_instead_of_failing(monkeypatc
     assert r.status_code == 503
     assert r.json()["checks"]["temporal"] == "error"
     assert r.json()["checks"]["supabase"] == "ok"
+
+
+def test_a_malformed_brief_or_conflict_id_is_a_404_not_a_500():
+    """The columns are UUIDs, so PostgREST raised 22P02 and the caller got a server error."""
+    from api.dependencies import valid_brief_id, valid_conflict_id
+
+    for check in (valid_brief_id, valid_conflict_id):
+        with pytest.raises(HTTPException) as exc:
+            check("not-a-uuid")
+        assert exc.value.status_code == 404
+    assert valid_brief_id("5b1f2c3d-0000-4000-8000-0000000000b1")
+
+
+def test_brief_feedback_takes_only_the_three_ratings():
+    from pydantic import ValidationError
+
+    from api.models.brief import BriefFeedback
+
+    with pytest.raises(ValidationError):
+        BriefFeedback(rating="great")
+    assert BriefFeedback(rating="incorrect").rating == "incorrect"

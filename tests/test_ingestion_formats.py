@@ -85,3 +85,29 @@ async def test_mbox_archive_yields_every_message():
     assert result["extraction_method"] == "email"
     assert "EQ-101" in result["text"] and "HE-301" in result["text"]
     assert result["text"].count("Subject:") == 2
+
+
+async def test_a_workbook_that_cannot_be_read_whole_is_not_filed_as_whole():
+    """A sheet wider than the limit lost its last columns, with nothing saying so."""
+    import openpyxl
+
+    from api.services import ocr
+
+    wb = openpyxl.Workbook()
+    wb.active.cell(row=1, column=ocr.MAX_SPREADSHEET_COLUMNS + 1, value="lost")
+    buf = io.BytesIO()
+    wb.save(buf)
+    result = await OCRService().extract_text(
+        buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert ocr.ocr_review_reason(result) is not None
+
+
+async def test_an_html_only_email_keeps_its_body():
+    """Most mail clients send HTML; such a message was filed as its headers alone at confidence 1.0."""
+    msg = EmailMessage()
+    msg["Subject"] = "Seal"
+    msg.set_content("<html><head><style>p{color:red}</style></head><p>Seal on P-101 &amp; P-102<br>weeps</p></html>", subtype="html")
+    text = (await OCRService().extract_text(msg.as_bytes(), "message/rfc822"))["text"]
+    assert "Seal on P-101 & P-102" in text and "weeps" in text
+    assert "color" not in text and "<p>" not in text

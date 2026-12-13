@@ -67,6 +67,8 @@ export default function Error({
         expireSession();
         router.replace(loginUrl(true)); // back to this page after signing in, with the "session expired" note
       }
+    }).catch(() => {
+      // Sign-in service unavailable: the session may still be good, so stay here with the retry.
     });
   }, [error, recoverable, router]);
 

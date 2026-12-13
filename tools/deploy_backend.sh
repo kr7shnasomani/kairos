@@ -5,17 +5,20 @@
 #   tools/deploy_backend.sh --yes     # no prompt
 #   tools/deploy_backend.sh --files   # copy files only (docs, tools, compose): no rebuild, no restart
 #
-# Steps: backup the server tree (without any .env file) and tag the running images, rsync (never
-# touches the server's .env), rebuild and restart with `make prod`, restart OPA and Caddy (the two
-# things `make prod` does not pick up, see docs/status.md Known Pitfalls), verify, then prune: only
-# the newest $KEEP backups and rollback images stay, and build cache unused for a week goes.
+# Steps: build and check the Lambda packages, back up the server tree (without any .env file) and tag the
+# running images, rsync, write the server's .env from Parameter Store (tools/settings.sh), rebuild and
+# restart with `make prod`, restart OPA and Caddy (`make prod` does not pick up their files, see
+# docs/status.md Known Pitfalls), update the API and connector on Lambda, verify, then prune: only the
+# newest $KEEP backups and rollback images stay, and build cache unused for a week goes.
 #
-# Rollback: re-tag the two `rollback-*` images and restore the backup directory it prints with
+# Rollback, server: re-tag the `rollback-*` images and restore the backup directory it prints with
 #   rsync -a --delete --exclude .env --exclude '.env.bak*' ~/kairos.bak-<TS>/ ~/kairos/
 # which keeps the server's current .env. Never move the backup over ~/kairos: it holds no .env.
+# Rollback, Lambda: check out the earlier commit, then tools/lambda_package.sh and tools/lambda_deploy.sh.
 #
 # Needs: the `kairos-ssm` Session Manager alias (docs/DEPLOY.md) and the key at $SSH_KEY, or, without
-# the alias, SSH on port 22 open to your current IP in the security group.
+# the alias, SSH on port 22 open to your current IP in the security group; Docker here, and the AWS
+# credentials tools/lambda_deploy.sh names.
 set -euo pipefail
 # shellcheck source=tools/_deploy_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_deploy_common.sh"
@@ -40,34 +43,46 @@ for k in MOC_WEBHOOK_SECRET CONNECTOR_SHARED_SECRET; do
   remote "grep -q '^$k=' ~/kairos/.env" || { echo "server .env is missing $k: the API or connector would refuse to start" >&2; exit 3; }
 done
 
-TS=$(date +%Y%m%d-%H%M%S)
-echo "1/7 backup ~/kairos.bak-$TS and tag rollback images"
-remote "rsync -a --exclude .env --exclude '.env.bak*' ~/kairos/ ~/kairos.bak-$TS/ && docker tag kairos-backend:local kairos-backend:rollback-$TS && docker tag kairos-connector:local kairos-connector:rollback-$TS"
+echo "1/8 build and check the Lambda packages (nothing live is touched yet)"
+tools/lambda_package.sh
 
-echo "2/7 copy the code"
+TS=$(date +%Y%m%d-%H%M%S)
+echo "2/8 backup ~/kairos.bak-$TS and tag rollback images"
+remote "rsync -a --exclude .env --exclude '.env.bak*' ~/kairos/ ~/kairos.bak-$TS/ && docker tag kairos-backend:local kairos-backend:rollback-$TS &&
+  if docker image inspect kairos-connector:local > /dev/null 2>&1; then docker tag kairos-connector:local kairos-connector:rollback-$TS; fi"
+
+echo "3/8 copy the code"
 rsync -az --delete "${RSYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" ./ "$SERVER:~/kairos/"
 
-echo "3/7 validate the compose file with the server's real .env"
+echo "4/8 write the server's .env from Parameter Store and validate the compose file with it"
+tools/settings.sh server
 remote "cd ~/kairos && docker compose -f docker-compose.yml --profile prod config -q"
 
-echo "4/7 rebuild and restart (make prod)"
+echo "5/8 rebuild and restart (make prod)"
 remote "cd ~/kairos && make prod > ~/deploy-$TS.log 2>&1" || { echo "make prod failed, log: ~/deploy-$TS.log on the server" >&2; exit 4; }
 
-echo "5/7 restart OPA and Caddy so the new policy and Caddyfile load"
-remote "docker restart kairos-opa kairos-caddy >/dev/null"
+echo "6/8 restart Caddy, and OPA where it runs, so the new Caddyfile and policy load"
+remote "docker ps -q --filter name=kairos-opa --filter name=kairos-caddy | xargs docker restart > /dev/null"
 
-echo "6/7 verify"
-for i in $(seq 1 40); do
-  [ "$(remote 'docker inspect -f "{{.State.Health.Status}}" kairos-backend-api 2>/dev/null')" = "healthy" ] && break; sleep 4
-done
-code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$API_URL/health/")
+echo "7/8 update the API and the connector on Lambda"
+tools/lambda_deploy.sh
+
+echo "8/8 verify, then prune old backups, rollback images and build cache"
+code=$(curl -s -m 20 --retry 40 --retry-delay 4 --retry-all-errors -f -o /dev/null -w '%{http_code}' "$API_URL/health/" || true)
 [ "$code" = "200" ] || { echo "API health returned $code. Roll back: see the header of this script, backup ~/kairos.bak-$TS" >&2; exit 5; }
+
+# 401 is the lock answering. Without it the API on Lambda has no search and cannot start a document's extraction.
+code=$(curl -s -m 20 --retry 5 --retry-delay 4 --retry-connrefused -o /dev/null -w '%{http_code}' "https://es.$SERVER_HOST/" || true)
+[ "$code" = "401" ] || { echo "the Elasticsearch address returned $code, not 401: check kairos-caddy and tools/store_access.sh" >&2; exit 5; }
+
+# The API answering says nothing about the workers: one that crash-loops would still pass the check above.
+bad=$(remote "docker ps -a --filter name=kairos- --format '{{.Names}} {{.Status}}' | grep -vE ' Up ' ; docker ps --filter name=kairos- --filter health=unhealthy --format '{{.Names}} unhealthy'" || true)
+[ -z "$bad" ] || { printf 'these containers are not running:\n%s\nRoll back: see the header of this script, backup ~/kairos.bak-%s\n' "$bad" "$TS" >&2; exit 5; }
 
 # Only after a healthy deploy, so a failed one never removes a rollback point. The [0-9] patterns
 # leave hand-named backups and tags (kairos.bak-pre-security) alone.
 # shortcut: keeps by age, so $KEEP failed deploys in a row age out the last good backup at the next
 # healthy one; mark verified backups if that ever happens.
-echo "7/7 prune old backups, rollback images and build cache"
 old="tail -n +$((KEEP + 1))"
 remote "ls -1d ~/kairos.bak-[0-9]* | sort -r | $old | xargs -r -t rm -rf -- &&
   for repo in kairos-backend kairos-connector; do

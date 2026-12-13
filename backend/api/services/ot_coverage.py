@@ -39,7 +39,16 @@ class OtCoverageService:
             .eq("asset_id", asset_id)
             .execute()
         )
-        return [r["document_id"] for r in (result.data or [])]
+        ids = [r["document_id"] for r in (result.data or [])]
+        if not ids:
+            return []
+        # A replaced drawing says nothing about the instruments there now.
+        replaced = await asyncio.to_thread(
+            lambda: self.supabase.table("documents").select("document_id")
+            .in_("document_id", ids).eq("status", "superseded").execute()
+        )
+        gone = {r["document_id"] for r in (replaced.data or [])}
+        return [i for i in ids if i not in gone]
 
     async def _topology_for_document(self, document_id: str) -> dict[str, Any] | None:
         result = await asyncio.to_thread(

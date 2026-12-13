@@ -14,6 +14,7 @@ import httpx
 import structlog
 from supabase import create_client
 
+from api.services import tenant
 from api.utils.failure_families import FAILURE_FAMILIES as _FAILURE_FAMILIES
 from workers.celery_app import celery_app
 
@@ -67,7 +68,7 @@ def evaluate_outcome(event_id: str, asset_id: str) -> dict[str, Any]:
                 "entity_type": "work_order",
                 "entity_id": event_id,
                 "performed_by": "attribution_worker",
-                "details": result,
+                "details": {**result, **tenant.audit_marker(asset_id)},
             }).execute()
         except Exception as exc:
             log.error("attribution.audit_log_failed", error=str(exc))

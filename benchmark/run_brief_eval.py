@@ -1,6 +1,4 @@
-"""STAGED — copy to benchmark/run_brief_eval.py after SOAK_DONE.
-
-Proactive-brief quality (Layer 8) — the eval the suite was missing.
+"""Proactive-brief quality (Layer 8) — the eval the suite was missing.
 
 WHY THIS EXISTS. Every other benchmark measures retrieval and Q&A: whether Kairos answers a
 question well. But the project's thesis is that *retrieval is the wrong paradigm* and the unit of

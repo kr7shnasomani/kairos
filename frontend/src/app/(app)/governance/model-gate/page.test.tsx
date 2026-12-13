@@ -17,7 +17,6 @@ vi.mock("@/components/use-role", () => ({
   useIsDemo: () => false,
   visibleTo: (roles: string[], role: string) => role === "demo" || roles.includes(role),
   useRole: () => "admin",
-  ADMIN_ROLES: ["admin"],
   ADMIN_VIEW_ROLES: ["admin", "demo"],
 }));
 

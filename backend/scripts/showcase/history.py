@@ -26,10 +26,6 @@ from scripts.showcase.spec import EXPERTS, PERSON, SITE_A, SITE_B, SITE_NAME, As
 
 IST = timedelta(hours=5, minutes=30)
 
-# Failure codes grouped as `utils/failure_families.py` groups them, so recurrence is real.
-SEAL = ("SEAL-FAIL", "LEAK-MECH")
-MECH = ("BEARING-FAIL", "VIBE-HIGH", "MISALIGN")
-PROC = ("LOW-FLOW", "HIGH-TEMP", "PRESSURE-LOSS")
 CLOSE = (
     "Replaced the worn part, ran the equipment for one hour and checked for leaks.",
     "Cleaned and adjusted, no further action. Monitoring for one week.",
@@ -115,7 +111,7 @@ def build_showcase(assets: list[Asset], anchor: datetime, demo_user_id: str, doc
         local = base.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=h, minutes=rng.randint(0, 59))
         return local - IST
 
-    n_wo = n_ins = n_alarm = n_ptw = n_tag = n_shift = n_comp = 0
+    n_wo = n_alarm = n_ptw = n_comp = 0
     techs = [PERSON[k].name for k in ("tech-1", "tech-2", "tech-3", "tech-4")]
 
     def event(etype: str, source: str, site: str, asset: str | None, payload: dict, when: datetime, subtype=None,
@@ -163,7 +159,6 @@ def build_showcase(assets: list[Asset], anchor: datetime, demo_user_id: str, doc
     # --- Inspections, alarms, permits, tag-outs, shift handovers -------------------------------
     inspectable = list(equipment)  # every asset is inspected at least once; a few are inspected again
     for a in inspectable + rng.sample(inspectable, 40):
-        n_ins += 1
         result = rng.choices(("passed", "conditional", "failed"), (0.72, 0.2, 0.08))[0]
         event("inspection_complete", "EAM_INSPECTION", a.site_id, a.asset_id, {
             "inspection_type": rng.choice(("visual", "thickness", "functional test", "calibration check")),
@@ -192,7 +187,6 @@ def build_showcase(assets: list[Asset], anchor: datetime, demo_user_id: str, doc
         }, at(rng.uniform(2, 88)))
     for _ in range(24):
         a = rng.choice(site_a_eq)
-        n_tag += 1
         event("equipment_tag_out", "CMMS", a.site_id, a.asset_id, {
             "tag_out_reason": rng.choice(("Seal replacement", "Bearing replacement", "Calibration", "Inspection access")),
             "performed_by": rng.choice(techs), "expected_return_date": _iso(anchor + timedelta(days=rng.randint(1, 6))),
@@ -201,7 +195,6 @@ def build_showcase(assets: list[Asset], anchor: datetime, demo_user_id: str, doc
     for d in range(30, 0, -1):
         for s, hour in enumerate((6, 14, 22)):
             site = SITE_A if (d + s) % 6 else SITE_B
-            n_shift += 1
             out_l, in_l = leads[s % 3], leads[(s + 1) % 3]
             when = at(d, hour)
             event("shift_handover", "SHIFT_SCHEDULING", site, None, {

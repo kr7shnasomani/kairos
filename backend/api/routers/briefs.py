@@ -12,9 +12,10 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from api.config import settings as app_settings
-from api.dependencies import CurrentUserDep, RedisDep, SettingsDep, SupabaseDep, require_role, site_scope
+from api.dependencies import BriefIdDep, CurrentUserDep, RedisDep, SettingsDep, SupabaseDep, require_role, site_scope
 from api.models.brief import BriefFeedback
 from api.services import tenant
+from api.services.brief_engine import distinct_sources
 from api.services.event_bus import EventBusService, governor_exempt
 from api.services.identity import display_names, readable_signer
 from api.services.metrics import governor_suppressed
@@ -22,10 +23,6 @@ from api.services.metrics import governor_suppressed
 log = structlog.get_logger(__name__)
 
 router = APIRouter()
-
-# The event loop holds only a weak reference to a task, so a fire-and-forget one can be garbage
-# collected before it runs. Keep each until it is done.
-_background_tasks: set[asyncio.Task] = set()
 
 # Inbox fetch headroom. The row limit is applied AFTER the frozen/governor filters,
 # so the query fetches wider than the caller's `limit` and the page is trimmed once
@@ -208,6 +205,12 @@ async def _on_callers_site(supabase, brief: dict, current_user: dict) -> bool:
     return tenant.on_visible_site(current_user, site, pinned)
 
 
+def _present(brief: dict) -> dict:
+    """A stored brief as the UI shows it. Briefs stored before `distinct_sources` repeat a document."""
+    brief["sources"] = distinct_sources(brief.get("sources") or [])
+    return tenant.present_asset(brief)
+
+
 @router.get("/", summary="Get pending briefs for the current user")
 async def get_my_briefs(
     current_user: CurrentUserDep,
@@ -215,13 +218,12 @@ async def get_my_briefs(
     redis: RedisDep,
     settings: SettingsDep,
     unacknowledged_only: bool = Query(True),
-    limit: int = Query(10, le=50),
+    limit: int = Query(10, ge=1, le=50),
 ) -> dict:
-    """
-    Returns pending briefs for the authenticated user.
-    EEMUA 191 governor: PTW (priority=critical) briefs always returned; all other
-    priorities suppressed when push_count_last_hour >= ceiling (default 6).
-    Calls record_push for every brief actually delivered to the operator.
+    """Your briefs, plus the ones for your whole site. At most six an hour are delivered to one person; the rest
+    are listed in `suppressed_held`. Permit briefs always come through.
+
+    A brief counts against the hour once, however often the inbox is opened.
     """
     user_id = current_user.get("user_id", "")
     bus = EventBusService(redis, settings)
@@ -311,10 +313,10 @@ async def get_my_briefs(
         )
 
     return {
-        "briefs": [tenant.present_asset(b) for b in delivered + frozen_page + page["acknowledged_page"]],
+        "briefs": [_present(b) for b in delivered + frozen_page + page["acknowledged_page"]],
         "total_pending": page["total_pending"],
         "suppressed_count": suppressed_count,
-        "suppressed_held": [tenant.present_asset(b) for b in page["suppressed_held"]],
+        "suppressed_held": [_present(b) for b in page["suppressed_held"]],
         "governor_state": {
             "push_count_last_hour": gov["push_count_last_hour"],
             "ceiling": gov["ceiling"],
@@ -338,7 +340,7 @@ async def get_governor_status(
 
 @router.get("/{brief_id}", summary="Get a specific brief")
 async def get_brief(
-    brief_id: str,
+    brief_id: BriefIdDep,
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
@@ -354,7 +356,7 @@ async def get_brief(
 
     The exception is narrow: PTW briefs only, staff roles only. It does not widen the inbox
     listing, and it does not grant the right to *sign* — countersigning remains reliability/admin
-    (`require_role` + OPA `can_countersign_brief`)."""
+    (`require_role` + OPA `countersign_brief`)."""
     result = await asyncio.to_thread(
         lambda: supabase.table("briefs")
         .select("*")
@@ -365,7 +367,7 @@ async def get_brief(
     if not result.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief '{brief_id}' not found")
 
-    brief = tenant.present_asset(result.data[0])
+    brief = _present(result.data[0])
     if not _may_read(brief, current_user) or not await _on_callers_site(supabase, result.data[0], current_user):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief '{brief_id}' not found")
     # Signers are stored as auth UUIDs; the sign-off panel shows who signed, not an opaque id.
@@ -384,7 +386,7 @@ async def get_brief(
 
 @router.post("/{brief_id}/ack", summary="Acknowledge a brief (required for PTW / safety-critical)")
 async def ack_brief(
-    brief_id: str,
+    brief_id: BriefIdDep,
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
@@ -458,7 +460,7 @@ async def ack_brief(
 
 @router.post("/{brief_id}/countersign", summary="Countersign a PTW brief (second authority)")
 async def countersign_brief(
-    brief_id: str,
+    brief_id: BriefIdDep,
     supabase: SupabaseDep,
     current_user: dict = Depends(require_role("reliability", "admin")),
 ) -> dict:
@@ -481,7 +483,7 @@ async def countersign_brief(
     # a second authority countersign. Scoping this read the way `ack` scopes its own made the
     # entire flow impossible: the second authority is never in `_brief_recipients`, so every
     # countersign attempt 404'd. Authorisation here is by role (`require_role` above, mirrored by
-    # OPA's `can_countersign_brief`), not by delivery address.
+    # OPA's `countersign_brief`), not by delivery address.
     #
     # Site-scoped below via the brief's address or asset (`_on_callers_site`).
     result = await asyncio.to_thread(
@@ -571,16 +573,12 @@ async def countersign_brief(
 
 @router.post("/{brief_id}/feedback", summary="Submit feedback on brief accuracy")
 async def submit_feedback(
-    brief_id: str,
+    brief_id: BriefIdDep,
     payload: BriefFeedback,
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
-    """
-    Mandatory feedback interface: accurate / missing_context / incorrect.
-    'incorrect' rating queues a background confidence recheck for all source documents
-    cited in the brief. Task 16 attribution worker performs the actual adjustment.
-    """
+    """Stores a person's rating of a brief. `incorrect` also starts a new check of the documents it cited."""
     user_id = current_user.get("user_id", "")
     await tenant.guard_row(supabase, current_user, "briefs", brief_id)
     # Same visibility rule as reading the brief: feedback on a brief you cannot open is a 404.
@@ -600,7 +598,7 @@ async def submit_feedback(
                 "submitted_by": user_id,
                 "rating": payload.rating,
                 "notes": payload.notes,
-                "submitted_at": payload.submitted_at.isoformat(),
+                "submitted_at": datetime.now(UTC).isoformat(),
             }).execute()
         )
     except Exception as exc:
@@ -610,16 +608,15 @@ async def submit_feedback(
         raise
 
     if payload.rating == "incorrect":
-        task = asyncio.create_task(_recheck_brief_sources(brief_id, user_id, supabase))
-        _background_tasks.add(task)
-        task.add_done_callback(_background_tasks.discard)
+        # Before the reply: work left running after it is lost on a host that freezes between requests.
+        await _recheck_brief_sources(brief_id, user_id, supabase)
 
     return {"status": "received", "brief_id": brief_id, "rating": payload.rating}
 
 
 async def _recheck_brief_sources(brief_id: str, submitted_by: str, supabase) -> None:
     """
-    Background task: fetches source document IDs from the brief and queues a confidence
+    Fetches source document IDs from the brief and queues a confidence
     recheck entry in audit_log. Task 16 attribution worker reads these entries and applies
     the actual Neo4j edge confidence adjustment.
     """

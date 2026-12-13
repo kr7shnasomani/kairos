@@ -1,8 +1,9 @@
-"""Service-free: security-review fixes (docs/status.md) for documents, ingestion and storage (H5, H6, M11-M13, L9, L10, L12, L6).
+"""Service-free: security-review fixes for documents, ingestion and storage (H5, H6, M11-M13, L9, L10, L12, L6).
 
 No stack, secrets or network: Supabase, Neo4j and Temporal are replaced by in-memory fakes.
 """
 
+import hashlib
 import io
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -173,6 +174,14 @@ async def test_a_non_designated_role_is_capped_to_level_four_and_it_is_disclosed
     assert audit["authority_asserted_by"] == "u-1" and audit["uploader_role"] == role
 
 
+async def test_the_public_demo_account_is_capped_on_a_showcase_asset():
+    """`has_role` lets demo pass as reliability, so it filed authority 1 documents that cleared the
+    safety gate for every account reading the showcase plant."""
+    db = FakeSupabase(assets=[{"asset_id": "DEMO-P-1101A"}])
+    result, _ = await ingest(db, user("demo"), asset_id="DEMO-P-1101A", authority_level=1)
+    assert result["authority_level"] == 4 and result["authority_capped"] is True
+
+
 @pytest.mark.parametrize("role", ["admin", "reliability"])
 async def test_a_designated_role_may_assert_levels_one_to_three_and_is_recorded(role):
     db = FakeSupabase()
@@ -253,6 +262,68 @@ async def test_a_storage_failure_returns_no_exception_text():
     with pytest.raises(HTTPException) as exc:
         await ingest(Boom(), user("admin"))
     assert exc.value.status_code == 502 and "secret-bucket-detail" not in exc.value.detail
+
+
+class _FailingInsert(FakeSupabase):
+    """Fails the insert into one table, as a dropped connection would."""
+
+    def __init__(self, failing):
+        super().__init__()
+        self.failing = failing
+
+    def table(self, name):
+        query = super().table(name)
+        if name == self.failing:
+            def insert(_row):
+                return SimpleNamespace(execute=lambda: (_ for _ in ()).throw(RuntimeError("connection reset")))
+            query.insert = insert
+        return query
+
+
+async def test_a_failed_vault_insert_removes_the_orphaned_file():
+    db = _FailingInsert("documents")
+    with pytest.raises(HTTPException) as exc:
+        await ingest(db, user("admin"))
+    assert exc.value.status_code == 500 and db.removed == [db.uploads[0][0]]
+
+
+async def test_a_failed_job_insert_keeps_the_file_of_a_stored_document():
+    """The vault record already points at the file; removing it left an active record with no file."""
+    db = _FailingInsert("extraction_jobs")
+    with pytest.raises(HTTPException) as exc:
+        await ingest(db, user("admin"))
+    assert db.inserted("documents") and db.removed == []
+    assert exc.value.status_code == 500 and db.inserted("documents")[0]["document_id"] in exc.value.detail
+
+
+class _DuplicateInsert(_FailingInsert):
+    def table(self, name):
+        query = FakeSupabase.table(self, name)
+        if name == self.failing:
+            query.insert = lambda _row: SimpleNamespace(
+                execute=lambda: (_ for _ in ()).throw(RuntimeError("{'code': '23505', 'message': 'duplicate key'}")))
+        return query
+
+
+async def test_the_same_file_filed_twice_at_once_is_a_conflict_not_a_server_error():
+    db = _DuplicateInsert("documents")
+    with pytest.raises(HTTPException) as exc:
+        await ingest(db, user("admin"))
+    assert exc.value.status_code == 409 and db.removed == [db.uploads[0][0]]
+
+
+async def test_a_showcase_copy_does_not_stop_the_real_plant_filing_its_own():
+    import hashlib
+
+    demo_copy = {"document_id": "DOC-DEMO", "sha256_hash": hashlib.sha256(b"hello").hexdigest(), "file_name": "m.txt",
+                 "status": "active", "access_tags": {"site_id": "SITE_DEMO"}}
+    db = FakeSupabase(documents=[demo_copy])
+    result, _ = await ingest(db, user("admin"))
+    assert result["status"] == "accepted" and db.inserted("documents")
+    # The same plant's own copy is still a duplicate.
+    db = FakeSupabase(documents=[{**demo_copy, "document_id": "DOC-REAL", "access_tags": {}}])
+    result, _ = await ingest(db, user("admin"))
+    assert result["status"] == "duplicate" and not db.inserted("documents")
 
 
 # ---------------------------------------------------------------------------
@@ -354,7 +425,7 @@ async def test_an_approved_moc_lets_the_supersession_apply(supersede_env):
     body, _ = await supersede(db, "admin")
 
     assert body["status"] == "superseded" and body["moc_id"] == moc_id
-    assert FakeGraph.closed == ["DOC-OLD"]
+    assert set(FakeGraph.closed) == {"DOC-OLD"}
     assert {"status": "superseded"} in db.updated("documents")
 
 
@@ -369,7 +440,7 @@ async def test_a_rejected_moc_blocks_the_supersession(supersede_env):
 async def test_an_operational_document_still_supersedes_immediately(supersede_env):
     db = vault(old_authority=4)
     body, _ = await supersede(db, "engineer")
-    assert body["status"] == "superseded" and FakeGraph.closed == ["DOC-OLD"]
+    assert body["status"] == "superseded" and set(FakeGraph.closed) == {"DOC-OLD"}
 
 
 # ---------------------------------------------------------------------------
@@ -476,6 +547,36 @@ async def test_the_pipeline_loads_confirmed_aliases_only(monkeypatch):
     assert ("asset_alias_map", "confirmed", True) in db.eq_calls
 
 
+@pytest.mark.parametrize("tags, own, linked", [
+    ({}, [], []), ({}, [{"asset_id": "P-1101A"}], ["P-1101A"]), ({"site_id": "SITE_DEMO"}, [], ["DEMO-P-1101A"]),
+])
+async def test_a_showcase_alias_captures_a_tag_only_in_a_showcase_document(monkeypatch, tags, own, linked):
+    """`asset_alias_map` is shared, so a real document naming P-1101A was linked to DEMO-P-1101A."""
+    db = FakeSupabase(
+        documents=[{"document_id": "DOC-1", "document_type": "procedure", "access_tags": tags}],
+        asset_alias_map=[{"alias": "P-1101A", "canonical_asset_id": "DEMO-P-1101A", "confirmed": True}], assets=own,
+    )
+    edges = []
+
+    class Graph:
+        def __init__(self, driver):
+            pass
+
+        async def merge_document_node(self, *a, **k):
+            return None
+
+        async def create_knowledge_edge(self, **kw):
+            edges.append(kw["source_id"])
+            return {"edge_id": "e", "conflict": None, "written": True}
+
+    monkeypatch.setattr(pipeline, "_get_supabase", lambda: db)
+    monkeypatch.setattr(pipeline, "_get_neo4j_driver", lambda: None)
+    monkeypatch.setattr("api.services.graph.GraphService", Graph)
+    entity = {"text": "P-1101A", "entity_type": "ASSET_TAG", "confidence": 0.95}
+    await pipeline.link_to_graph("DOC-1", [entity], None, 4, "job-1")
+    assert sorted(set(edges)) == linked
+
+
 def test_an_unconfirmed_alias_never_overwrites_an_existing_one():
     source = open(pipeline.__file__).read()
     assert 'on_conflict="alias", ignore_duplicates=True' in source
@@ -553,6 +654,12 @@ async def test_a_duplicate_upload_does_not_name_another_sites_document():
         def eq(self, *_a):
             return self
 
+        def order(self, *_a, **_k):
+            return self
+
+        def limit(self, *_a):
+            return self
+
         def execute(self):
             return SimpleNamespace(data=[stored])
 
@@ -569,3 +676,327 @@ async def test_a_duplicate_upload_does_not_name_another_sites_document():
     same = await upload({"user_id": "e-b", "role": "engineer", "site_id": "SITE_B"})
     assert other["status"] == "duplicate" and other["document_id"] is None
     assert same["document_id"] == "DOC-SITE-B"
+
+
+async def test_a_failed_showcase_lookup_is_raised_not_guessed_real(monkeypatch):
+    """Guessing "real" indexed a showcase document into the real collection; raising lets the
+    indexing activity retry."""
+    def broken():
+        raise RuntimeError("supabase unavailable")
+
+    monkeypatch.setattr(pipeline, "_get_supabase", broken)
+    with pytest.raises(RuntimeError):
+        await pipeline._is_showcase("DOC-1", {})
+    assert await pipeline._is_showcase("DOC-2", {"asset_id": "DEMO-P-101"}) is True  # the asset alone decides
+
+
+# ---------------------------------------------------------------------------
+# Round 3: names masked whole, other identifier shapes, supersede that can be finished
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, leaked", [
+    ("Mr. Ravi Kumar checked the seal.", "umar"),  # the optional initial took the surname's "K"
+    ("Signed by: Anil Sharma", "harma"),
+    ("Inspector - Priya Nair Menon", "Menon"),
+    ("Prepared by: RAVI KUMAR", "KUMAR"),
+    ("PREPARED BY: Ravi Kumar", "Kumar"),
+    ("Approved by: ravi kumar", "kumar"),
+    ("Dr. A. Kumar", "Kumar"),
+    ("Mr. O'Brien", "Brien"),
+    ("Call 0265-2345678.", "2345678"),
+    ("Call +1 415 555 0100.", "555 0100"),
+    ("Employee ID: E-4521", "4521"),
+])
+def test_a_name_or_identifier_is_masked_whole(text, leaked):
+    assert leaked not in PIIService().redact(text)["redacted_text"]
+
+
+def test_a_known_name_index_matches_whole_words_in_any_case():
+    from api.services.pii import name_index
+
+    idx = name_index(["Kiran Joshi"])
+    spans = PIIService().detect("kiran joshi met Kiran Joshii", idx)
+    assert [s["text"] for s in spans] == ["kiran joshi"]
+
+
+def test_the_audit_export_masks_a_performer_recorded_by_name():
+    from api.routers.audit_log import _kept_plain
+
+    assert _kept_plain("performed_by", "3f2504e0-4f89-11d3-9a0c-0305e82c3301")
+    assert not _kept_plain("performed_by", "Suresh Yadav")
+    assert not _kept_plain("performed_by", "suresh@plant.example")
+    assert not _kept_plain("details", "anything")
+
+
+class _SupersedeGraph:
+    fail = False
+
+    def __init__(self, *_a):
+        pass
+
+    async def close_validity_windows_for_document(self, *_a):
+        if self.fail:
+            raise RuntimeError("neo4j unreachable")
+        return 2
+
+    async def get_blast_radius(self, document_id):
+        return {"document_id": document_id, "affected_count": 0, "affected": []}
+
+
+class _Store:
+    def __init__(self):
+        self.calls = []
+
+    async def update(self, **kw):
+        self.calls.append(kw)
+
+    async def mark_superseded(self, *a):
+        self.calls.append(a)
+
+
+def _supersede(monkeypatch, old_status="active", chain=None, graph_fails=False):
+    graph = type("G", (_SupersedeGraph,), {"fail": graph_fails})
+    store = _Store()
+    monkeypatch.setattr(docs, "GraphService", graph)
+    monkeypatch.setattr(docs, "VectorStoreService", lambda *_a: store)
+    db = FakeSupabase(documents=[
+        {"document_id": "DOC-OLD", "status": old_status, "authority_level": 5, "access_tags": {}},
+        {"document_id": "DOC-NEW", "status": "active", "authority_level": 5, "ingested_by": "u-1", "version_chain": chain},
+    ])
+    settings = SimpleNamespace(ELASTICSEARCH_INDEX_DOCUMENTS="docs", QDRANT_COLLECTION_DOCUMENTS="docs")
+    call = docs.supersede_document("DOC-OLD", user("admin"), Response(), db, None, store, None, settings, new_document_id="DOC-NEW")
+    return db, store, call
+
+
+async def test_a_supersede_whose_graph_step_fails_leaves_the_document_active(monkeypatch):
+    """Superseded first, a graph failure left the old edges open and the retry refused as done."""
+    db, _store, call = _supersede(monkeypatch, graph_fails=True)
+    with pytest.raises(RuntimeError):
+        await call
+    assert not [u for u in db.updated("documents") if u.get("status") == "superseded"]
+
+
+async def test_repeating_an_applied_supersede_re_flags_the_indexes(monkeypatch):
+    """Its response asks for a re-run when an index was unreachable; that re-run answered 409."""
+    db, store, call = _supersede(monkeypatch, old_status="superseded", chain="DOC-OLD")
+    out = await call
+    assert out["status"] == "superseded" and store.calls
+    assert [a["action"] for a in db.inserted("audit_log")] == ["document_supersede_reapplied"]
+    assert not db.inserted("moc_items")
+
+
+async def test_superseding_again_with_another_replacement_is_refused(monkeypatch):
+    _db, _store, call = _supersede(monkeypatch, old_status="superseded", chain=None)
+    with pytest.raises(HTTPException) as exc:
+        await call
+    assert exc.value.status_code == 409
+
+
+async def test_a_drawing_set_is_refused_rather_than_read_in_part():
+    """Only the first sheet was read, so permits listed the isolation points of one sheet as if complete."""
+    import io
+
+    from fastapi import HTTPException, UploadFile
+    from starlette.datastructures import Headers
+
+    from api.routers import documents as documents_router
+
+    with pytest.raises(HTTPException) as exc:
+        await documents_router.ingest_document(
+            current_user={"user_id": "e", "role": "engineer", "site_id": "SITE_A"}, supabase=None, temporal=None,
+            file=UploadFile(io.BytesIO(pdf_bytes(3)), filename="set.pdf", headers=Headers({"content-type": "application/pdf"})),
+            asset_id=None, document_type="pid_drawing", source_system="manual_upload", authority_level=4, occurred_at=None,
+        )
+    assert exc.value.status_code == 422 and "has 3" in exc.value.detail
+    with pytest.raises(HTTPException) as exc:
+        await ingest(None, {"user_id": "e", "role": "engineer", "site_id": "SITE_A"}, document_type="pid_drawing",
+                     file=upload("set.tif", tiff_bytes(3), "image/tiff"))
+    assert exc.value.status_code == 422 and "has 3" in exc.value.detail
+
+
+def tiff_bytes(pages):
+    from PIL import Image
+
+    out = io.BytesIO()
+    sheets = [Image.new("L", (40, 30), 40 * n) for n in range(pages)]
+    sheets[0].save(out, format="TIFF", save_all=True, append_images=sheets[1:])
+    return out.getvalue()
+
+
+async def test_the_worker_refuses_a_drawing_set_the_upload_route_could_not_count(monkeypatch):
+    """The route counts PDF sheets only where the PDF library is installed, so the worker checks too."""
+    from temporalio.exceptions import ActivityError, ApplicationError
+
+    db = FakeSupabase(documents=[{"document_id": "DOC-1", "authority_level": 4, "access_tags": {}}], quarantine_items=[])
+    db.storage = SimpleNamespace(from_=lambda _b: SimpleNamespace(download=lambda _p: pdf_bytes(3)))
+    monkeypatch.setattr(pipeline, "_get_supabase", lambda: db)
+
+    async def model_call(*_a):
+        raise AssertionError("no model call for a file that is refused")
+
+    monkeypatch.setattr(PIDService, "extract_topology", model_call)
+    with pytest.raises(ApplicationError) as exc:
+        await pipeline.run_ocr("DOC-1", "p", "application/pdf", "job", "pid_drawing")
+    assert exc.value.non_retryable
+
+    failed = ActivityError("x", scheduled_event_id=1, started_event_id=1, identity="", activity_type="run_ocr",
+                           activity_id="1", retry_state=None)
+    failed.__cause__ = exc.value
+    assert "Split it" in pipeline._failure_reason(failed)  # not "upload the same file again", which fails again
+
+
+def test_every_page_of_a_tiff_is_read(monkeypatch):
+    """Scanners save a whole document as one TIFF. Only page 1 was sent and the document passed."""
+    from api.services import ocr
+
+    service = ocr.OCRService.__new__(ocr.OCRService)
+    pages = service._to_images(tiff_bytes(3), "image/tiff")
+    assert len(pages) == 3 and all(mime == "image/png" for _b, mime in pages)
+    one = tiff_bytes(1)
+    assert service._to_images(one, "image/tiff") == [(one, "image/tiff")]
+    assert service._to_images(b"not an image", "image/tiff") == []
+    monkeypatch.setattr(ocr, "MAX_PDF_PAGES", 2)
+    assert service._to_images(tiff_bytes(3), "image/tiff") == []  # over the limit: held, never cut short
+
+
+def test_a_hostile_html_mail_body_is_read_in_linear_time():
+    import time
+
+    from api.services.ocr import _html_text
+
+    start = time.perf_counter()
+    for unit in ("<", "<style ", "<script>", "<br", "</p"):
+        _html_text(unit * (400_000 // len(unit)))
+    assert time.perf_counter() - start < 5  # 16 times over 3 s each before
+    page = "<head><title>t</title></head><STYLE>p{}</style ><p>Pump<br/>tripped</p><script>x()</script>at 5 &lt; 6 bar"
+    assert _html_text(page).split() == ["Pump", "tripped", "at", "5", "<", "6", "bar"]
+
+
+@pytest.mark.parametrize("data", ["85 °C ± 2".encode("cp1252"), "85 °C ± 2".encode("utf-16"),
+                                  "85 °C ± 2".encode("utf-8-sig"), "85 °C ± 2".encode()])
+def test_a_text_file_saved_by_a_windows_tool_keeps_its_characters(data):
+    from api.services.ocr import _decode_text
+
+    assert _decode_text(data) == "85 °C ± 2"
+
+
+async def test_supersede_closes_the_graph_again_after_the_status_changes(monkeypatch):
+    """An extraction that wrote its edges between the first close and the status change read "active"
+    and left them open, so the replaced document stayed current in the graph."""
+    db, _store, call = _supersede(monkeypatch)
+    seen = []
+
+    async def close(self, *_a):
+        seen.append(any(u.get("status") == "superseded" for u in db.updated("documents")))
+        return 1
+
+    monkeypatch.setattr(docs.GraphService, "close_validity_windows_for_document", close)
+    out = await call
+    assert seen == [False, True] and out["edges_closed"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Direct uploads: the browser puts a big file in a holding folder, the API reads it from there
+# ---------------------------------------------------------------------------
+
+
+class HoldingBucket(FakeBucket):
+    """Storage that keeps its files, with the calls a direct upload makes."""
+
+    def __init__(self, db, files):
+        super().__init__(db)
+        self.files = files  # path -> (bytes, created_at)
+
+    def create_signed_upload_url(self, path):
+        return {"signed_url": f"https://x.supabase.co/storage/v1/object/upload/sign/kairos-vault/{path}?token=t"}
+
+    def list(self, folder):
+        return [{"name": p.rsplit("/", 1)[1], "created_at": c} for p, (_, c) in self.files.items() if p.rsplit("/", 1)[0] == folder]
+
+    def info(self, path):
+        from storage3.exceptions import StorageApiError
+
+        if path not in self.files:
+            raise StorageApiError("Object not found", "not_found", 404)
+        return {"size": len(self.files[path][0])}
+
+    def download(self, path):
+        return self.files[path][0]
+
+    def remove(self, paths):
+        super().remove(paths)
+        for path in paths:
+            self.files.pop(path, None)
+
+
+UPLOAD_ID = "A" * 22
+
+
+def _upload_client(files, user_id="u-1", max_mb=25):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import dependencies as deps
+    from api.config import Settings
+
+    db, temporal = FakeSupabase(), FakeTemporal()
+    db.storage = SimpleNamespace(from_=lambda _b: HoldingBucket(db, files))
+    app = FastAPI()
+    app.include_router(docs.router, prefix="/documents")
+    app.dependency_overrides.update({
+        deps.get_current_user: lambda: user("engineer", user_id), deps.get_supabase: lambda: db,
+        deps.get_temporal_client: lambda: temporal, deps.get_redis: lambda: None,
+        deps.get_settings: lambda: Settings(MAX_UPLOAD_MB=max_mb),
+    })
+    return TestClient(app), db, temporal
+
+
+def _ingest_held(client, upload_id=UPLOAD_ID, name="../../big report.pdf", content_type="text/html"):
+    return client.post("/documents/ingest", data={
+        "document_type": "procedure", "upload_id": upload_id, "file_name": name, "content_type": content_type,
+    })
+
+
+def test_a_held_file_is_filed_exactly_like_an_attached_one_and_leaves_the_holding_folder():
+    now = datetime.now(UTC).isoformat()
+    files = {f"uploads/u-1/{UPLOAD_ID}": (b"step 1: isolate", now)}
+    client, db, temporal = _upload_client(files)
+    out = _ingest_held(client)
+    assert out.status_code == 202, out.text
+    assert out.json()["sha256"] == hashlib.sha256(b"step 1: isolate").hexdigest()
+    path, options = db.uploads[0]
+    assert path.startswith("procedure/DOC-") and path.endswith("/big_report.pdf")
+    assert options == {"content-type": "application/octet-stream"}  # the caller's text/html is not kept
+    assert files == {} and len(temporal.started) == 1
+    assert _ingest_held(client).status_code == 422  # used once
+
+
+def test_a_held_file_can_only_be_named_by_the_user_who_put_it_there():
+    now = datetime.now(UTC).isoformat()
+    files = {f"uploads/u-1/{UPLOAD_ID}": (b"x", now), "procedure/DOC-1/sop.txt": (b"vault", now)}
+    client, db, _ = _upload_client(files, user_id="u-2")
+    assert _ingest_held(client).status_code == 422
+    for path in ("../u-1/" + UPLOAD_ID, "../../procedure/DOC-1/sop.txt", "A" * 21, ""):
+        assert _ingest_held(client, upload_id=path).status_code == 422, path
+    assert len(files) == 2 and not db.uploads and not db.removed
+
+
+def test_a_held_file_over_the_limit_is_refused_unread_and_removed():
+    files = {f"uploads/u-1/{UPLOAD_ID}": (b"\0" * (1024 * 1024 + 1), datetime.now(UTC).isoformat())}
+    client, db, _ = _upload_client(files, max_mb=1)
+    assert _ingest_held(client).status_code == 413
+    assert files == {} and not db.uploads
+
+
+def test_an_upload_link_points_at_the_callers_folder_and_clears_only_abandoned_files():
+    old, new = datetime(2026, 1, 1, tzinfo=UTC).isoformat(), datetime.now(UTC).isoformat()
+    files = {"uploads/u-1/old": (b"", old), "uploads/u-1/new": (b"", new), "uploads/u-2/old": (b"", old)}
+    client, _, _ = _upload_client(files)
+    link = client.post("/documents/upload-link").json()
+    assert f"/kairos-vault/uploads/u-1/{link['upload_id']}?token=" in link["url"]
+    assert set(files) == {"uploads/u-1/new", "uploads/u-2/old"}
+
+
+def test_an_upload_with_no_file_at_all_is_refused():
+    client, _, _ = _upload_client({})
+    assert client.post("/documents/ingest", data={"document_type": "procedure"}).status_code == 422

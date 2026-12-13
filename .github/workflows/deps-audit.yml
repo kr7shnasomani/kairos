@@ -53,28 +53,7 @@ jobs:
       # Audits the pinned manifest rather than a resolved environment: the manifest is what the
       # image builds from, so that is the thing whose CVEs actually ship.
       #
-      # BASELINE (measured 2026-08-22): 16 advisories across 4 packages are suppressed below, so
-      # this job gates *new* vulnerabilities rather than being red from day one. A check that can
-      # never go green gets ignored, which is worse than not running it. Every suppression names
-      # what unblocks it; none is "won't fix" except where upstream has no fix at all.
-      #
-      #   ecdsa 0.19.2      — fix_versions is EMPTY: no released fix exists. Arrives via
-      #                       python-jose[cryptography]; the cryptography backend is what actually
-      #                       verifies our ES256 tokens. Re-check when upstream ships a fix.
-      #   starlette 0.37.2  — pinned transitively by fastapi==0.111.1 (>=0.37.2,<0.38.0). Fixes
-      #                       need 0.40.0 through 1.3.1, so this is a FastAPI major upgrade, not a
-      #                       bump. Tracked in docs/status.md, Backlog #2.
-      #
-      #   CLEARED 2026-08-23 — protobuf and setuptools, in one coupled change:
-      #     setuptools was NOT a stale cap. OTEL 0.45b0's instrumentation imported `pkg_resources`,
-      #     which setuptools 78+ removes, so lifting the cap alone crashed `api.main` on import.
-      #     OTEL >=0.49b0 dropped `pkg_resources` but requires protobuf 5, which `grpcio-tools
-      #     1.62.3` (transitive via qdrant-client) forbade. Pinning `grpcio-tools>=1.66` released
-      #     protobuf to 5.29.6, which unblocked OTEL 1.28.0/0.49b0, which unpinned setuptools.
-      #     qdrant-client and temporalio were NOT upgraded. 16 advisories -> 10.
-      #
-      # No advisories are ignored (re-checked 2026-10-01 after the fastapi, starlette and anyio bumps and
-      # the removal of python-jose). Do not add an --ignore-vuln without a reason on the same line.
+      # No advisories are ignored. Do not add an --ignore-vuln without a reason on the same line.
       - name: Audit backend/requirements.txt
         run: |
           pip-audit --requirement backend/requirements.txt --require-hashes --disable-pip --strict --progress-spinner off
@@ -114,7 +93,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26'
           # The runner's cached 1.26.x can lag the patch that carries a fix (1.26.8 was served when

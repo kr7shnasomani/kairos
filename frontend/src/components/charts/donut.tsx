@@ -25,7 +25,7 @@ export function Donut({
   centerLabel?: string;
   height?: number;
   onSliceClick?: (slice: DonutSlice) => void;
-  /** Dims every other slice so the selected one reads as selected (review item 24). */
+  /** Dims every other slice so the selected one reads as selected. */
   activeLabel?: string | null;
 }) {
   const reduced = useReducedMotion();
@@ -50,6 +50,8 @@ export function Donut({
           paddingAngle={2}
           stroke="none"
           isAnimationActive={!reduced}
+          // Recharts 3 also makes the pie layer a tab stop of its own, nameless and inert.
+          rootTabIndex={-1}
         >
           {/* ponytail: palette cycles past 4 slices — fold small slices into "Other" upstream if a page ever sends more. */}
           {/* Click is a MOUSE SHORTCUT, not the only way in. Recharts forces

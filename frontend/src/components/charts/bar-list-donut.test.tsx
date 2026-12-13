@@ -13,7 +13,7 @@ vi.mock("recharts", () => ({
   XAxis: () => null,
   YAxis: () => null,
   PieChart: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  Pie: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Pie: ({ children, rootTabIndex }: { children: React.ReactNode; rootTabIndex?: number }) => <div data-testid="pie" data-root-tab-index={rootTabIndex}>{children}</div>,
   Legend: () => null,
 }));
 
@@ -60,6 +60,14 @@ describe("shared chart accessibility", () => {
     const cells = screen.getAllByTestId("chart-cell");
     expect(cells[0].getAttribute("fillopacity") ?? cells[0].getAttribute("fill-opacity")).toBe("1");
     expect(cells[1].getAttribute("fillopacity") ?? cells[1].getAttribute("fill-opacity")).toBe("0.28");
+  });
+
+  it("keeps the pie layer out of the tab order", () => {
+    // Recharts 3 gives the pie layer tabIndex 0 by default: a nameless stop inside role="img" that
+    // did nothing (found by tabbing /compliance, 2026-12-12).
+    render(<Donut data={[{ label: "Critical", value: 3 }]} />);
+
+    expect(screen.getByTestId("pie")).toHaveAttribute("data-root-tab-index", "-1");
   });
 
   it("leaves slices non-interactive without a handler", () => {

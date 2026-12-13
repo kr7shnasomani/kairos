@@ -4,7 +4,7 @@
 -- Single source of truth for the relational schema: migrations 001–016 folded
 -- into their base tables. Apply to a fresh database to get the full current schema.
 -- The live applied history is tracked by Supabase in supabase_migrations.schema_migrations.
--- See docs/DATABASE.md for the annotated reference + the per-migration changelog.
+-- docs/DATABASE.md has the rules for writing to these tables.
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -343,15 +343,13 @@ ALTER TABLE validation_corpus          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE offboarding_sessions       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE offboarding_session_items  ENABLE ROW LEVEL SECURITY;
 
--- The FastAPI backend uses the service-role key (bypasses RLS). These policies
--- apply only to direct anon/authenticated Supabase access.
+-- The FastAPI backend uses the service-role key (bypasses RLS). There are no policies for the
+-- anon and authenticated roles on purpose: every Kairos login holds a Supabase token, so a policy
+-- here is a way round the API, its roles and its caps (migration 019).
 DROP POLICY IF EXISTS briefs_recipient_isolation ON briefs;
-CREATE POLICY briefs_recipient_isolation ON briefs
-    FOR SELECT TO authenticated USING (recipient_user_id = (SELECT auth.uid())::text);
-
 DROP POLICY IF EXISTS quarantine_submitter_isolation ON quarantine_items;
-CREATE POLICY quarantine_submitter_isolation ON quarantine_items
-    FOR SELECT TO authenticated USING (submitted_by = (SELECT auth.uid())::text);
+DROP POLICY IF EXISTS authenticated_read ON storage.objects;
+DROP POLICY IF EXISTS authenticated_insert ON storage.objects;
 
 -- ── Storage: immutable vault bucket (migrations 002, 016) ───────────────────
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

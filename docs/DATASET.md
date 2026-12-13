@@ -38,11 +38,13 @@ make load-dataset                 # full pipeline (needs NIM/Groq keys + Tempora
 make load-dataset ARGS=--fast     # structured backbone + events only, no document pipeline
 ```
 
-Everything is idempotent — assets `MERGE`, documents dedup by SHA-256 — so re-running is safe.
+**This writes to the stores named in `.env`.** If they are the live ones, ask the owner first.
+
+Everything is idempotent: assets `MERGE`, documents dedup by SHA-256 — so re-running is safe.
 
 Loader: `backend/scripts/load_demo_dataset.py`. The file → `document_type` / `authority_level` / `asset_id`
 mapping lives in that script (`DOCS`), derived from `dataset_manifest.csv` and the canon. The loader also
-registers a demo **off-boarding programme** (departing expert `ramesh.kumar@kairos.local`, 5 equipment-family
+registers a demo **off-boarding programme** (one departing expert, 5 equipment-family
 sessions) via the real `POST /elicitation/offboarding` — idempotent, so re-running it won't duplicate. The
 per-session interview questions are then generated asynchronously by the off-boarding Celery worker (NIM).
 
@@ -68,8 +70,7 @@ yesterday). Re-running on the same day shifts by 0.
 Writes are ordered so a re-run after any failure is safe: Neo4j first with absolute values, then all golden
 events in one bulk upsert (one transaction); per off-boarding programme the retirement date, then its
 interviews in one upsert, with the retirement date put back if that fails. `APPLY=1` modifies the golden
-stores; no benchmark question pins an event date (checked 2026-09-27), but re-run the benchmark after the
-first apply.
+stores; no benchmark question depends on an event date.
 
 ## The showcase plant (the demo login's data)
 
@@ -78,7 +79,7 @@ three generated records per piece of equipment, and a dated failure history card
 It lives in the same stores as this dataset, marked by `DEMO-` ids and showcase sites, and every login sees it
 (`SHOWCASE_VISIBLE_TO_ALL=true`; false hides it from everyone but the demo role). The benchmark graders never count it, but
 retrieval for a benchmark run should be measured with the switch off. Nothing in it is shared with the golden dataset (no tag, person, vendor or part
-number), because the graph merges those by text. Design and decisions: `docs/demo-data.md`.
+number), because the graph merges those by text. How the two are kept apart: `docs/demo-data.md`.
 
 ```bash
 make load-showcase                  # dry run: the plan, an audit of every row's marker, what is already loaded
@@ -105,9 +106,24 @@ detection. Query the loaded stack and score responses against the canon. The aut
 exactly this lives in [`benchmark/`](../benchmark) — methodology in [`BENCHMARKS.md`](./BENCHMARKS.md),
 latest run in [`benchmark/RESULTS.md`](../benchmark/RESULTS.md).
 
-## Data hygiene
+## New documents for a live demo
 
-The golden dataset is the *canonical* state. Integration-test entities (prefixed `ASSET-TEST-`,
-`ASSET-DEDUP-`, `WO-*`, `DOC-*`, …) must never mix into it — the suite purges its own residue on teardown,
-and `make purge-test-data` removes any that leak. For a guaranteed-clean rebuild:
-`make nuke && make dev && make init-all && make seed && make load-dataset`. See [`TESTS.md`](./TESTS.md).
+A file can be taken in only once, so a demo that uploads a document needs a new one each time:
+
+```bash
+docker exec kairos-backend-api python /app/scripts/make_demo_docs.py --out /tmp/demo --sets 6
+docker cp kairos-backend-api:/tmp/demo ./demo
+```
+
+Afterwards, see what one upload produced in every store (this only reads):
+
+```bash
+docker exec kairos-backend-api python /app/scripts/verify_ingest.py DOC-…
+```
+
+Every upload is kept for good. Do not start a file name with `test_`, `tmp`, `probe`, `e2e_` or `kairos_`: Kairos treats those as test files and hides them.
+
+## Keeping it clean
+
+The golden dataset must hold only what its files say. Rows left by the integration tests (ids such as `ASSET-TEST-` and `ASSET-DEDUP-`) are hidden from every page, and
+`make purge-test-data` deletes them. To start again from nothing, use **local** stores: `make reset-local` refuses to run against hosted ones. See [`TESTS.md`](./TESTS.md).

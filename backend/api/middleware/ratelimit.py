@@ -7,13 +7,18 @@ minute-boundary abuse ever shows up. Fails OPEN if Redis is unreachable — a ca
 take the whole API down.
 """
 
+import ipaddress
+import json
+import os
 import time
 
-import redis.asyncio as aioredis
 import structlog
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+
+from api.config import Settings
+from api.dependencies import get_redis
 
 log = structlog.get_logger(__name__)
 
@@ -23,17 +28,36 @@ log = structlog.get_logger(__name__)
 _EXEMPT = {"/health", "/health/"}
 
 
+def _lambda_ip(context: str) -> str:
+    """The address Lambda recorded for the call, or "unknown" (one shared bucket, never unlimited).
+
+    An IPv6 caller counts by its /64: one visitor holds that whole block, so a limit per address is
+    no limit.
+    """
+    try:
+        ip = ipaddress.ip_address(json.loads(context)["http"]["sourceIp"])
+    except (ValueError, KeyError, TypeError):
+        return "unknown"
+    return str(ip) if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
+
+
 def client_ip(request: Request) -> str:
     """The caller's IP. Behind Caddy, request.client is the proxy, so trust the first X-Forwarded-For
-    hop (the API is bound to loopback, so only Caddy can set it)."""
+    hop (the API is bound to loopback, so only Caddy can set it).
+
+    A Lambda function URL passes a caller's own X-Forwarded-For through untouched, so there only the
+    request context counts: the web adapter overwrites that header. Behind Caddy it is the caller's to
+    set, so it is read on Lambda alone (the runtime sets AWS_LAMBDA_FUNCTION_NAME)."""
+    if "AWS_LAMBDA_FUNCTION_NAME" in os.environ:
+        return _lambda_ip(request.headers.get("x-amzn-request-context", ""))
     fwd = request.headers.get("x-forwarded-for", "")
     return fwd.split(",")[0].strip() or (request.client.host if request.client else "unknown")
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, redis_url: str, limit_per_minute: int):
+    def __init__(self, app, settings: Settings, limit_per_minute: int):
         super().__init__(app)
-        self._redis = aioredis.from_url(redis_url, decode_responses=True)
+        self._settings = settings
         self._limit = limit_per_minute
 
     async def dispatch(self, request: Request, call_next):
@@ -43,9 +67,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         key = f"ratelimit:{client_ip(request)}:{int(time.time()) // 60}"
 
         try:
-            count = await self._redis.incr(key)
+            redis = await get_redis(self._settings)
+            count = await redis.incr(key)
             if count == 1:
-                await self._redis.expire(key, 60)
+                await redis.expire(key, 60)
         except Exception as exc:  # noqa: BLE001 — fail open, availability over strict limiting
             log.warning("ratelimit.redis_unavailable", error=str(exc))
             return await call_next(request)

@@ -92,7 +92,7 @@ export default function ConflictDetailPage() {
         className="mt-1"
         title={triggerLabel(c.parameter)}
         lede={<>
-          {c.asset_id ? <Link href={`/assets/${encodeURIComponent(c.asset_id)}`} className="tabular font-semibold text-accent hover:underline">{c.asset_id}</Link> : "No asset"}
+          {c.asset_id ? <Link href={`/assets/${encodeURIComponent(c.asset_id)}`} className="tabular font-semibold text-link hover:underline">{c.asset_id}</Link> : "No asset"}
           {", raised "}{relativeTime(c.created_at)}
           {sla && <>, <span className={`tabular font-semibold ${sla.tone}`}>{sla.label}</span></>}
         </>}

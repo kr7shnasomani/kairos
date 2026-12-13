@@ -31,7 +31,7 @@ from api.models.document import (
 )
 from api.routers.assets import scoped_asset
 from api.services import tenant
-from api.services.corpus import document_rows, partition_test_artifacts
+from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts, vault_authority
 from api.services.graph import GraphService
 from api.services.llm import (
     SAFETY_CRITICAL_CATEGORIES,
@@ -45,7 +45,7 @@ from api.services.rca_agent import RcaAgent
 from api.services.search_engine import SearchEngineService
 from api.services.search_service import SearchService
 from api.services.timeline import merge_timeline, rca_window_end
-from api.services.topology import fixture_document_ids, fixture_exclusions
+from api.services.topology import fixture_document_ids, fixture_exclusions, trusted_topology
 from api.services.vector_store import VectorStoreService
 
 log = structlog.get_logger(__name__)
@@ -127,12 +127,12 @@ async def search(
     qdrant: QdrantDep,
     es: ElasticsearchDep,
     supabase: SupabaseDep,
-    q: str = Query(..., description="Natural language or structured query"),
+    q: str = Query(..., max_length=2000, description="Natural language or structured query"),
     asset_id: str | None = Query(None, description="Scope search to a specific asset"),
     authority_min: int = Query(5, ge=1, le=5, description="Minimum authority level to include (1=Regulatory only, 5=all)"),
     include_quarantine: bool = Query(False, description="Include unverified quarantine layer items"),
     as_of: str | None = Query(None, description="ISO8601 timestamp for time-travel search"),
-    limit: int = Query(10, le=50),
+    limit: int = Query(10, ge=1, le=50),
 ) -> SearchResponse:
     """
     Hybrid retrieval using three parallel methods:
@@ -167,13 +167,10 @@ async def search(
         limit=limit,
     )
 
-    # Batch-fetch vault_url so the frontend can render "view source" links; a failed lookup only
-    # drops the links, never the results.
-    doc_ids = [r.document_id for r in results if r.document_id]
-    if doc_ids:
-        vault_map = {row["document_id"]: row.get("vault_url") for row in await document_rows(supabase, doc_ids, "document_id, vault_url")}
-        for r in results:
-            r.vault_url = vault_map.get(r.document_id)
+    # The same lookup gives the site pin and the "view source" links.
+    results, vault_map = await _site_visible(results, supabase, current_user)
+    for r in results:
+        r.vault_url = vault_map.get(r.document_id)
 
     methods = sorted({r.retrieval_method for r in results})
     return SearchResponse(
@@ -194,8 +191,8 @@ async def search_asset(
     es: ElasticsearchDep,
     settings: SettingsDep,
     supabase: SupabaseDep,
-    q: str = Query(...),
-    limit: int = Query(10, le=50),
+    q: str = Query(..., max_length=2000),
+    limit: int = Query(10, ge=1, le=50),
 ) -> SearchResponse:
     """Asset-scoped hybrid search: the main search with asset_id locked."""
     # Same site check as GET /search/?asset_id=: without it a site-pinned role could read another
@@ -217,6 +214,7 @@ async def search_asset(
         as_of=None,
         limit=limit,
     )
+    results, _ = await _site_visible(results, supabase, current_user)
     methods = sorted({r.retrieval_method for r in results})
     return SearchResponse(
         query=q,
@@ -231,7 +229,8 @@ _TOPOLOGY_EVIDENCE_CATEGORIES = {"isolation_interlock_sequence"}
 
 
 async def _verified_topology_evidence(
-    query: str, graph: GraphService, aliases: list[dict[str, str]] | None = None, supabase=None
+    query: str, graph: GraphService, aliases: list[dict[str, str]] | None = None, supabase=None,
+    user: dict | None = None,
 ) -> list[dict]:
     """Engineer-verified P&ID elements for the assets the query names, as gate-eligible evidence.
 
@@ -259,20 +258,22 @@ async def _verified_topology_evidence(
         *[graph.get_verified_topology_for_asset(t) for t in sorted(tags)],
         return_exceptions=True,
     )
-    # A fixture topology is not the drawing's: its elements never count as verified evidence. If we
-    # cannot tell which drawings are fixtures, no topology goes in (fail closed).
-    fixtures = await fixture_document_ids(supabase) if supabase is not None else None
-    if fixtures is None:
-        log.warning("synthesis.topology_evidence_skipped", reason="fixture lookup unavailable")
-        return []
+    pinned = site_scope(user, None) if user else None
     evidence: list[dict] = []
-    for tag, rows in zip(sorted(tags), results, strict=False):
-        if not isinstance(rows, Exception):
-            rows = [r for r in rows if r.get("document_id") not in fixtures]
-        if isinstance(rows, Exception):
-            log.warning("synthesis.topology_evidence_failed", asset=tag, error=str(rows))
+    for tag, found in zip(sorted(tags), results, strict=False):
+        if isinstance(found, Exception):
+            log.warning("synthesis.topology_evidence_failed", asset=tag, error=str(found))
+            continue
+        if user and tenant.is_demo_id(tag) and tenant.hides_demo(user):
+            continue
+        # If we cannot tell which drawings may be trusted, none goes in (fail closed).
+        rows = await trusted_topology(supabase, tag, found) if supabase is not None else None
+        if rows is None:
+            log.warning("synthesis.topology_evidence_skipped", asset=tag, reason="drawing lookup unavailable")
             continue
         for r in rows:
+            if user and not tenant.on_visible_site(user, r.get("site_id"), pinned):
+                continue
             label = r.get("label") or r.get("element_id")
             element_type = (r.get("element_type") or "element").replace("_", " ").rstrip("s")
             evidence.append({
@@ -331,6 +332,28 @@ _PHASE_1_MESSAGE = (
 )
 
 
+async def _site_visible(results: list, supabase, user: dict | None) -> tuple[list, dict]:
+    """The results the caller's site may read, and each document's `vault_url`.
+
+    Search had no site pin while every other read did: a site-pinned account searched, and the Copilot
+    answered from, another real site's documents. A document's site is its `access_tags.site_id`. For a
+    pinned caller a document result with no readable row is dropped (fail closed); a result with no
+    document (a graph fact on an asset the caller already passed `scoped_asset` for) is kept.
+    """
+    doc_ids = [r.document_id for r in results if r.document_id]
+    rows = await document_rows(supabase, doc_ids, "document_id, vault_url, access_tags") if doc_ids else []
+    vault = {row["document_id"]: row.get("vault_url") for row in rows}
+    pinned = site_scope(user, None) if user else None
+    if pinned is None:
+        return results, vault
+    site = {row["document_id"]: (row.get("access_tags") or {}).get("site_id") for row in rows}
+    kept = [
+        r for r in results
+        if not r.document_id or (r.document_id in site and tenant.on_visible_site(user, site[r.document_id], pinned))
+    ]
+    return kept, vault
+
+
 async def _server_evidence(
     payload: SynthesizeRequest,
     settings,
@@ -339,6 +362,7 @@ async def _server_evidence(
     qdrant,
     es,
     include_demo: bool = False,
+    user: dict | None = None,
 ) -> tuple[list[dict], str | None, list[dict[str, str]]]:
     """The evidence, safety category and alias map a synthesis request is judged on.
 
@@ -365,11 +389,7 @@ async def _server_evidence(
         as_of=as_of,
         limit=_SYNTH_EVIDENCE_LIMIT,
     )
-    doc_ids = [r.document_id for r in results if r.document_id]
-    vault_map = (
-        {row["document_id"]: row.get("vault_url") for row in await document_rows(supabase, doc_ids, "document_id, vault_url")}
-        if doc_ids else {}
-    )
+    results, vault_map = await _site_visible(results, supabase, user)
     evidence = [
         {
             "text": r.snippet,
@@ -397,7 +417,7 @@ async def _server_evidence(
     # Admit engineer-verified drawing topology alongside the retrieved documents.
     if category in _TOPOLOGY_EVIDENCE_CATEGORIES:
         evidence += await _verified_topology_evidence(
-            payload.query, GraphService(driver, settings.NEO4J_DATABASE), aliases, supabase
+            payload.query, GraphService(driver, settings.NEO4J_DATABASE), aliases, supabase, user
         )
     return evidence, category, aliases
 
@@ -474,20 +494,18 @@ async def synthesize(
     qdrant: QdrantDep,
     es: ElasticsearchDep,
 ) -> SynthesizeResponse:
-    """
-    Assembles retrieved knowledge into a provenance-backed answer via NIM or Ollama.
-    Safety-critical categories trigger explicit refusal when evidence confidence is low.
-    No-ops cleanly when no LLM is configured (Phase 1 fallback).
+    """Answers a question from the plant's own documents, with sources. A safety question without strong enough
+    evidence is refused.
 
-    The evidence and the safety category are produced by the server (`_server_evidence`); the
-    request's `context` and `query_category` are ignored, so the gate applies to every caller.
+    With no model configured it returns only the sources. The evidence and the safety category are
+    produced by the server (`_server_evidence`); the request's `context` and `query_category` are
+    ignored, so the gate applies to every caller.
 
-    Phase gate (Layer 12): in Phase 1 the deployment is retrieval-only by design — trust in
-    retrieval is established before trust in synthesis is requested. The caller still gets its
-    retrieved sources, so the answer surface degrades rather than breaking.
+    Phase gate (Layer 12): in Phase 1 the deployment is retrieval-only by design, and the caller still
+    gets its sources.
     """
     evidence, category, aliases = await _server_evidence(
-        payload, settings, supabase, driver, qdrant, es, include_demo=tenant.sees_showcase(current_user)
+        payload, settings, supabase, driver, qdrant, es, include_demo=tenant.sees_showcase(current_user), user=current_user
     )
 
     if settings.KAIROS_PHASE < 2:
@@ -510,7 +528,7 @@ async def synthesize_stream(
     qdrant: QdrantDep,
     es: ElasticsearchDep,
 ) -> StreamingResponse:
-    """Same answer as `POST /synthesize`, delivered progressively.
+    """The same answer as `POST /search/synthesize`, sent as it is written.
 
     Exists as a SEPARATE endpoint on purpose. `POST /synthesize` has two consumers of its parse
     contract (`workflows/elicitation_workflow.py` and this router) and a measured answer-quality
@@ -538,7 +556,7 @@ async def synthesize_stream(
     # Before the response starts: a 422 or 500 from retrieval must be a real HTTP status. Inside the
     # generator it arrived as HTTP 200 plus an `error` frame, after the headers were already sent.
     evidence, category, aliases = await _server_evidence(
-        payload, settings, supabase, driver, qdrant, es, include_demo=tenant.sees_showcase(current_user)
+        payload, settings, supabase, driver, qdrant, es, include_demo=tenant.sees_showcase(current_user), user=current_user
     )
 
     async def _events():
@@ -582,15 +600,10 @@ async def submit_answer_feedback(
     current_user: CurrentUserDep,
     supabase: SupabaseDep,
 ) -> dict:
-    """
-    Records the single-tap rating on a synthesized answer: accurate / missing_context / incorrect.
+    """Stores a person's rating of an answer.
 
-    ARCHITECTURE.md Layer 12, Phase 2 calls this "direct input to the outcome attribution system
-    and Layer 0 validation", not UX research. The copilot rendered these buttons but never sent
-    the result anywhere, so the trust loop the phase is built around ended at local state.
-
-    Written to `audit_log` alongside the `synthesis` row the same query already writes — no new
-    table, and the pair (query, rating) is recoverable by `performed_by` + query text.
+    Written to `audit_log`, like the answer's own `synthesis` row, so the pair can be matched by
+    `performed_by` and query text.
     """
     user_id = current_user.get("user_id", "unknown")
     await asyncio.to_thread(
@@ -620,19 +633,13 @@ async def generate_rca_pack(
     supabase: SupabaseDep,
     settings: SettingsDep,
 ) -> RCAPackResponse:
-    """
-    Layer 11 RCA synthesis: assembles failure timeline + ranked hypotheses + supporting documents.
+    """Builds a failure analysis for one incident: a timeline of the 90 days before it, ranked causes with their
+    evidence, and the documents used.
 
-    Three parallel retrieval passes:
-      1. Neo4j — Event nodes linked to asset in 90-day window (chronological timeline)
-      2. Qdrant — semantic search on failure_code + asset_class against kairos_knowledge
-      3. Supabase — operational_events (work orders, alarms, PTWs) in same window
-
-    Passes combined evidence to LLMService for structured RCA synthesis.
-    Falls back to raw timeline + documents when no LLM is configured.
-    Safety-critical failure codes: refused unless confidence >= 0.7 AND a hypothesis cites a verified
-    source of authority 3 or better (`llm.rca_refusal`).
-    Every call written to audit_log.
+    It reads `Event` nodes (Neo4j), document chunks matching the failure (Qdrant) and the stored events
+    (Supabase) in parallel, then asks the model. With no model it returns the timeline and documents.
+    A safety-critical failure code is refused unless confidence >= 0.7 AND a hypothesis cites a verified
+    source of authority 3 or better (`llm.rca_refusal`). Every call is written to `audit_log`.
     """
     window_start = payload.incident_date - timedelta(days=90)
     window_start_iso = window_start.isoformat()
@@ -706,13 +713,6 @@ async def generate_rca_pack(
     embed_query = f"{payload.failure_code} {asset_class}".strip()
     query_vector = await llm.embed(embed_query, task="retrieval.query")
 
-    # `kairos_documents`, not `kairos_knowledge`: the ingestion pipeline only ever writes the
-    # former (`document_pipeline.py`), so the knowledge collection is created by init_qdrant and
-    # then stays empty — measured 2026-08-24, 0 points against 114. RCA was retrieving from it
-    # and logging `evidence_count=0` on every call, which the model then answered honestly with
-    # weight 0.0 on every hypothesis and no sources. That rendered as zero-width bars and read as
-    # a broken chart rather than as "no evidence was found". Same payload shape (`asset_id`,
-    # `authority_level`, `document_id`, `text`, `is_quarantine`), so only the name changes.
     evidence_hits = await vector_store.search(
         collection=settings.QDRANT_COLLECTION_DOCUMENTS,
         query_vector=query_vector,
@@ -735,8 +735,12 @@ async def generate_rca_pack(
     # The vault file name is the title an engineer recognises; without it the pack listed bare
     # "DOC-9V7Z7YCEEXEC" ids under "Supporting documents". The same rows drop test artifacts
     # before synthesis, so a hypothesis can never rest on a test-suite file.
-    doc_rows = await document_rows(supabase, [e["document_id"] for e in evidence if e.get("document_id")], "document_id, file_name, document_type")
+    doc_rows = await document_rows(supabase, [e["document_id"] for e in evidence if e.get("document_id")], "document_id, file_name, document_type, authority_level")
     file_names = {r["document_id"]: r.get("file_name") for r in doc_rows}
+    # The vault's level, not the Qdrant payload's copy: `rca_refusal` trusts it (`corpus.vault_authority`).
+    levels = vault_authority(doc_rows)
+    for e in evidence:
+        e["authority_level"] = levels.get(e["document_id"], UNVERIFIED_AUTHORITY)
     # Fixture P&ID topology is sample data, never evidence (`topology.fixture_document_ids`).
     artifact_ids = partition_test_artifacts(doc_rows) | fixture_exclusions(await fixture_document_ids(supabase), doc_rows)
     if artifact_ids:

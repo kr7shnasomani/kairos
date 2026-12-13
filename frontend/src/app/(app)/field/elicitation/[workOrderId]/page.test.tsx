@@ -54,7 +54,8 @@ describe("ElicitationPage", () => {
   it("tells a missing interview, a failed load, an empty one and an answered one apart", async () => {
     vi.mocked(getElicitationQuestions).mockRejectedValueOnce(new ApiError(404, "No elicitation session (HTTP 404)"));
     render(<ElicitationPage />);
-    expect(await screen.findByText("There are no questions for work order WO-118.")).toBeInTheDocument();
+    expect(await screen.findByText(/There are no questions for work order/)).toHaveTextContent("There are no questions for work order WO-118.");
+    expect(screen.getByText("WO-118")).toHaveClass("whitespace-nowrap"); // its hyphen is not a line break
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     cleanup();
 
@@ -126,6 +127,6 @@ describe("ElicitationPage", () => {
 
     expect(await screen.findByText("Responses saved on this device")).toBeInTheDocument();
     const sent = vi.mocked(submitElicitationResponses).mock.calls[0]![2];
-    expect(enqueueWrite).toHaveBeenCalledWith("/elicitation/WO-118/responses", "POST", expect.objectContaining({ submission_id: sent }));
+    expect(enqueueWrite).toHaveBeenCalledWith("/elicitation/WO-118/responses", "POST", expect.objectContaining({ submission_id: sent }), "work order WO-118");
   });
 });

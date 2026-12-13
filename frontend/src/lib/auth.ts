@@ -1,4 +1,4 @@
-import { API_BASE, clearSession, expireSession, fetchWithSession, getToken, storeSession } from "./api";
+import { API_BASE, clearSession, expireSession, fetchWithSession, getToken, storeSession, wipeCaches } from "./api";
 import type { User } from "./types";
 
 // Real auth against POST /auth/login (Supabase-backed). Tokens live in localStorage;
@@ -36,15 +36,16 @@ export async function login(email: string, password: string): Promise<void> {
     );
   }
   const data = (await res.json()) as LoginResponse;
+  // Saved pages are not keyed by user, so the last user's must be gone before this one can go offline.
+  await wipeCaches();
   // A fresh sign-in is a clean slate for this tab. Signing in over a live session used to keep
   // the previous user's Copilot history and leave their session unrevoked; expireSession ends it
   // but keeps the offline queue, whose entries only replay for their own user (idb.ts).
   if (getToken()) expireSession();
   try { sessionStorage.clear(); } catch { /* storage disabled */ }
   storeSession(data.access_token, data.refresh_token);
-  
-  const { flushQueue } = await import("./idb");
-  await flushQueue().catch(() => {});
+  // The shell sends this user's offline writes once it loads; waiting for them here held the sign-in
+  // button for 8 s per write when the server was slow.
 }
 
 let meRequest: { token: string; user: Promise<User | null> } | null = null;
@@ -75,6 +76,6 @@ async function fetchMe(): Promise<User | null> {
   }
 }
 
-export function logout(): void {
-  clearSession();
+export function logout(): Promise<void> {
+  return clearSession();
 }

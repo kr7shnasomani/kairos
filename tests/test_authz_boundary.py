@@ -32,6 +32,9 @@ from api.middleware.opa import OPAMiddleware, action_for
         # field-worker event flows stay on the catch-all
         ("POST", "/events/deviation-flag", "write_api"),
         ("POST", "/events/abc/ack", "write_api"),
+        # the second PTW signature is its own action; acknowledging stays on the catch-all
+        ("POST", "/briefs/5b1f2c3d-0000-4000-8000-0000000000b1/countersign", "countersign_brief"),
+        ("POST", "/briefs/5b1f2c3d-0000-4000-8000-0000000000b1/ack", "write_api"),
         # sensitive reads — previously enforced nowhere
         ("GET", "/audit-log/", "read_audit"),
         ("GET", "/compliance/gaps", "read_compliance"),
@@ -67,8 +70,7 @@ def test_action_for(method, path, expected):
 
 
 def test_cors_preflight_is_never_gated():
-    # This middleware is outermost, so it sees the preflight before CORSMiddleware — and a
-    # preflight carries no Authorization header. Gating it 401s every cross-origin request.
+    # A preflight carries no Authorization header, so gating it would 401 every cross-origin request.
     assert action_for("OPTIONS", "/compliance/gaps") is None
     assert action_for("OPTIONS", "/documents/ingest") is None
     assert action_for("HEAD", "/compliance/gaps") == "read_compliance"
@@ -115,7 +117,7 @@ def test_unverifiable_token_is_not_a_user(monkeypatch):
     deps._auth_cache.clear()
 
     def _boom(*a, **k):
-        from gotrue.errors import AuthInvalidJwtError
+        from supabase_auth.errors import AuthInvalidJwtError
         raise AuthInvalidJwtError("supabase says no")
 
     monkeypatch.setattr(deps, "create_client", _boom)
@@ -258,7 +260,7 @@ def test_demo_role_has_an_explicit_allow_list_and_is_not_in_the_catch_all():
         "synthesize", "rca_pack", "answer_feedback",
         # The showcase writes. Each route is fenced to showcase rows by the API, not by this table.
         "write_api", "ingest_document", "ingest_event", "write_assets",
-        "promote_quarantine", "resolve_admin_conflict",
+        "promote_quarantine", "resolve_admin_conflict", "countersign_brief",
     }
     # The catch-all names the five staff roles; demo holds its grants by name, so a new action is
     # refused for it until someone grants it here on purpose.
@@ -341,7 +343,7 @@ def test_every_write_route_the_demo_role_can_reach_is_one_the_fence_lists():
             if action in granted and (method, path) not in tenant.DEMO_WRITE_ALLOWED:
                 unlisted_but_policy_admitted.add((method, path))
     # Policy admits these through `write_api`; the fence refuses them: the model gate is admin-only, and
-    # the demo cannot start an off-boarding programme (owner call 2026-12-06, status.md P62).
+    # the demo cannot start an off-boarding programme (it would spend model calls).
     assert unlisted_but_policy_admitted == {("POST", "/governance/model-gate/run"), ("POST", "/elicitation/offboarding")}
 
 

@@ -23,7 +23,7 @@ import structlog
 
 from api.services.http import shared_client
 from api.services.image_utils import shrink_image_for_nim_b64
-from api.services.ocr import capped_dpi
+from api.services.ocr import capped_dpi, tiff_pages
 
 log = structlog.get_logger(__name__)
 
@@ -52,6 +52,45 @@ Rules:
 Respond with ONLY the JSON object. No preamble, no explanation, no markdown. Begin your response with { and end with }."""
 
 _SYSTEM = "You are a JSON extraction engine. Your entire response is a single valid JSON object and nothing else — never prose, never markdown fences, never commentary."
+
+
+def sheet_count(file_bytes: bytes, mime_type: str = "application/pdf") -> int | None:
+    """Pages in a PDF or TIFF (1 for any other image), or None when it cannot be opened."""
+    if mime_type != "application/pdf":
+        return tiff_pages(file_bytes)
+    try:
+        import fitz
+
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            return doc.page_count
+    except Exception as exc:  # noqa: BLE001 - an unreadable file is the pipeline's to report
+        log.warning("pid.sheet_count_failed", error=str(exc))
+        return None
+
+
+def with_unique_ids(topology: dict[str, Any]) -> dict[str, Any]:
+    """The topology with every group present and every element carrying its own id.
+
+    Element ids key the review rows and the graph nodes, and the model is only asked to keep them
+    unique. Two valves sharing one id were stored as one, so the second never reached a reviewer.
+    """
+    seen: set[str] = set()
+    out = dict(topology)
+    for group in _TOPOLOGY_KEYS:
+        out[group] = []
+        for element in topology.get(group) or []:
+            if not isinstance(element, dict):
+                continue
+            base = str(
+                element.get("id") or element.get("tag") or element.get("loop_id") or element.get("boundary_id")
+                or f"TOPO-{group}"
+            )
+            unique, n = base, 2
+            while unique in seen:
+                unique, n = f"{base}-{n}", n + 1
+            seen.add(unique)
+            out[group].append({**element, "id": unique})
+    return out
 
 
 class PIDService:
@@ -89,8 +128,7 @@ class PIDService:
             log.warning("pid.unparseable_or_empty", preview=answer[:200])
             return None
 
-        for k in _TOPOLOGY_KEYS:  # downstream flattening reads every group
-            topology.setdefault(k, [])
+        topology = with_unique_ids(topology)
         log.info(
             "pid.topology_extracted",
             model=self.model,

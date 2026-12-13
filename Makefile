@@ -5,13 +5,13 @@
 # listed: the repo has a `benchmark/` directory, so without this Make considers the
 # target satisfied by the directory and prints "'benchmark' is up to date" while
 # silently running nothing — exit 0, no benchmark, a green CI step that did no work.
-.PHONY: help dev prod stop nuke logs ps sync-check deploy-backend deploy-frontend local-refresh \
+.PHONY: help dev prod prod-api prod-api-stop stop nuke logs ps sync-check deploy-backend deploy-frontend local-refresh \
         init-neo4j init-qdrant init-all \
         seed load-dataset redate-demo generate-showcase load-showcase redate-showcase reset-showcase \
         purge-test-data restore-superseded wipe-local reset-local \
-        test test-api test-connectors \
+        test test-unit test-api test-connectors test-frontend \
         verify benchmark model-gate \
-        lint format
+        lint format check build-images api-docs
 
 # Default target
 help:
@@ -32,9 +32,12 @@ help:
 	@echo "    make init-all     Run all init scripts"
 	@echo ""
 	@echo "  Quality (Runs inside containers)"
-	@echo "    make test         Run all tests"
-	@echo "    make lint         Run linters (ruff + golangci-lint)"
-	@echo "    make format       Auto-format code (ruff + gofmt)"
+	@echo "    make check        Lint and every test that needs no stack: run before a push"
+	@echo "    make test-unit    Backend tests that need no stack"
+	@echo "    make test         Full suite. WRITES to the stores in .env: never run it on cloud stores"
+	@echo "    make lint         ruff, golangci-lint, tsc, eslint"
+	@echo "    make format       Apply ruff fixes and gofmt"
+	@echo "    make api-docs     Rewrite the endpoint list in docs/API.md after a route changes"
 	@echo ""
 
 # =============================================================================
@@ -45,25 +48,36 @@ dev:
 	docker compose up -d --build
 	@echo ""
 	@echo "  Services:"
+	@echo "    Website:         http://localhost:3000"
 	@echo "    API (FastAPI):   http://localhost:8000/docs"
-	@echo "    Neo4j Browser:   http://localhost:7474"
-	@echo "    Qdrant UI:       http://localhost:6333/dashboard"
 	@echo "    Temporal UI:     http://localhost:8088"
 	@echo ""
 
 # Production / AWS server: base file only (no override) plus the `prod` profile, which adds
 # kairos-caddy (HTTPS for the API on 80/443). Backend services only — the frontend is on Vercel,
 # and a bare `up` would also try to build it. Run ON THE SERVER. Full procedure: docs/DEPLOY.md.
-PROD_SERVICES = kairos-elasticsearch kairos-redis kairos-opa kairos-temporal-postgres kairos-temporal \
-	kairos-backend-api kairos-celery-worker kairos-temporal-activity-worker kairos-elicitation-worker \
-	kairos-backend-go kairos-caddy
+PROD_SERVICES = kairos-elasticsearch kairos-temporal-postgres kairos-temporal kairos-celery-worker \
+	kairos-temporal-activity-worker kairos-elicitation-worker kairos-caddy
+# These three also run on AWS Lambda (docs/DEPLOY.md § 18). `make prod PROD_API=` leaves them out; make that
+# the default here once the website uses Lambda.
+PROD_API = kairos-opa kairos-backend-api kairos-backend-go
+PROD_COMPOSE = docker compose -f docker-compose.yml --profile prod
 
+# The API and the workers share one image, so building a worker builds it for all of them.
 prod:
-	docker compose -f docker-compose.yml --profile prod build kairos-backend-api kairos-backend-go
-	docker compose -f docker-compose.yml --profile prod up -d $(PROD_SERVICES)
+	$(PROD_COMPOSE) build kairos-celery-worker $(filter kairos-backend-go,$(PROD_API))
+	$(PROD_COMPOSE) up -d $(PROD_SERVICES) $(PROD_API)
 	@echo ""
 	@echo "  Kairos backend (production) — reachable only through Caddy on 80/443. See docs/DEPLOY.md."
 	@echo ""
+
+# Once the API lives on Lambda: start it on the server for a while (the dataset loaders call it over the
+# server's own network, with no upload limit), then remove it again. Run ON THE SERVER.
+prod-api:
+	$(PROD_COMPOSE) up -d kairos-opa kairos-backend-api
+
+prod-api-stop:
+	$(PROD_COMPOSE) rm -sf kairos-opa kairos-backend-api kairos-backend-go
 
 # Keep local, GitHub, the EC2 backend and the Vercel frontend identical. See docs/DEPLOY.md "Staying in sync".
 sync-check:
@@ -96,14 +110,16 @@ ps:
 	docker compose ps
 
 # =============================================================================
-# Initialisation (Executes inside the API container)
+# Initialisation (a container of its own, so the API need not be running)
 # =============================================================================
 
+API_RUN = docker compose run --rm --no-deps
+
 init-neo4j:
-	docker compose exec kairos-backend-api python scripts/init_neo4j.py
+	$(API_RUN) kairos-backend-api python scripts/init_neo4j.py
 
 init-qdrant:
-	docker compose exec kairos-backend-api python scripts/init_qdrant.py
+	$(API_RUN) kairos-backend-api python scripts/init_qdrant.py
 
 # Local Elasticsearch is per-machine and never synced from the cloud stores, so a fresh clone
 # always starts with an empty search index. db/snapshots/kairos-es-data.tar.gz is a checked-in
@@ -138,22 +154,22 @@ init-all: init-neo4j init-qdrant
 	@echo "All datastores initialized."
 
 # =============================================================================
-# Seeding & golden dataset (Executes inside the API container)
+# Seeding & golden dataset (a container of its own; load-dataset and load-showcase also call the running API)
 # =============================================================================
 
 seed:
-	docker compose exec kairos-backend-api python scripts/seed_regulations.py
-	docker compose exec kairos-backend-api python scripts/seed_users.py
+	$(API_RUN) kairos-backend-api python scripts/seed_regulations.py
+	$(API_RUN) kairos-backend-api python scripts/seed_users.py
 
 # Load the canonical demo corpus (dataset/) through the real ingestion pipeline.
 # Append ARGS=--fast to skip the document pipeline (structured backbone + events only).
 load-dataset:
-	docker compose exec kairos-backend-api python scripts/load_demo_dataset.py $(ARGS)
+	$(API_RUN) kairos-backend-api python scripts/load_demo_dataset.py $(ARGS)
 
 # Shift the demo events so the newest reads as "yesterday" (keeps order and spacing). Dry run by
 # default; APPLY=1 WRITES TO THE CLOUD GOLDEN STORES — run it yourself, on demo day. See DATASET.md.
 redate-demo:
-	docker compose exec kairos-backend-api python scripts/redate_demo.py $(if $(APPLY),--apply,)
+	$(API_RUN) kairos-backend-api python scripts/redate_demo.py $(if $(APPLY),--apply,)
 
 # Rewrite the showcase files (showcase_* beside the golden files in dataset/00_ to 05_) from the generator. Touches no
 # store and no golden file. The dataset mount is read-only in the container, so dataset/ is mounted writable at /out.
@@ -164,28 +180,28 @@ generate-showcase:
 # unless APPLY=1, and APPLY=1 writes to the CURRENT stores, so run it yourself. A load also needs
 # SHOWCASE_CONFIRM=load-showcase-into-current-stores, a reset SHOWCASE_CONFIRM=reset-showcase-state.
 load-showcase:
-	docker compose exec -e SHOWCASE_CONFIRM kairos-backend-api python scripts/load_showcase.py $(if $(APPLY),--apply,)
+	$(API_RUN) -e SHOWCASE_CONFIRM kairos-backend-api python scripts/load_showcase.py $(if $(APPLY),--apply,)
 
 # Shift the showcase plant's dates forward so it reads as recent (updates time columns of its own rows only).
 redate-showcase:
-	docker compose exec kairos-backend-api python scripts/redate_showcase.py $(if $(APPLY),--apply,)
+	$(API_RUN) kairos-backend-api python scripts/redate_showcase.py $(if $(APPLY),--apply,)
 
 # Put the showcase plant's state (events, briefs, conflicts, quarantine...) back to its seed. Never touches the vault.
 reset-showcase:
-	docker compose exec -e SHOWCASE_CONFIRM kairos-backend-api python scripts/reset_showcase.py $(if $(APPLY),--apply,)
+	$(API_RUN) -e SHOWCASE_CONFIRM kairos-backend-api python scripts/reset_showcase.py $(if $(APPLY),--apply,)
 
 # Undo a wrongful supersede (status, the edges it closed, both indexes), from its own audit row.
 # Dry run by default; APPLY=1 also needs RESTORE_CONFIRM=<document id>. Run on each host (ES is per host).
 restore-superseded:
-	docker compose exec -e RESTORE_CONFIRM kairos-backend-api python scripts/restore_superseded.py $(DOC) $(if $(APPLY),--apply,)
+	$(API_RUN) -e RESTORE_CONFIRM kairos-backend-api python scripts/restore_superseded.py $(DOC) $(if $(APPLY),--apply,)
 
-# Delete integration-test residue (ASSET-TEST/DEDUP/EV/ACK-*, WO-*, DOC-*) from every store.
+# Delete what the integration tests left, in every store: only the prefixes and ids named in the script.
 purge-test-data:
-	docker compose exec kairos-backend-api python scripts/purge_test_data.py
+	$(API_RUN) kairos-backend-api python scripts/purge_test_data.py
 
-# Empty the local stores (Neo4j + ES + Qdrant). Supabase is reset via db/maintenance/reset_all_data.sql.
+# Empty Neo4j, Elasticsearch and Qdrant. Stops if `.env` names a hosted one. Supabase is reset via db/maintenance/reset_all_data.sql.
 wipe-local:
-	docker compose exec kairos-backend-api python scripts/wipe_local_stores.py
+	$(API_RUN) -e WIPE_CONFIRM kairos-backend-api python scripts/wipe_local_stores.py
 
 # One-shot pristine reset of local stores + reload the golden dataset.
 # (Truncate cloud Supabase first with db/maintenance/reset_all_data.sql — done separately.)
@@ -198,17 +214,31 @@ reset-local: wipe-local seed load-dataset
 
 test: test-api test-connectors
 
+# The files in tests/unit.txt. The mounts are what the policy, workflow, schema and compose checks read;
+# without them those checks skip.
+test-unit:
+	docker compose run --rm --no-deps -e KAIROS_SKIP_TEST_CLEANUP=1 \
+		-v "$(CURDIR)/infra:/app/infra:ro" -v "$(CURDIR)/.github:/app/.github:ro" -v "$(CURDIR)/db:/app/db:ro" \
+		-v "$(CURDIR)/docs:/app/docs:ro" \
+		-v "$(CURDIR)/docker-compose.yml:/repo/docker-compose.yml:ro" \
+		-v "$(CURDIR)/docker-compose.override.yml:/repo/docker-compose.override.yml:ro" \
+		-v "$(CURDIR)/.env.example:/repo/.env.example:ro" \
+		kairos-backend-api pytest -q --timeout=120 @tests/unit.txt
+
 test-api:
 	docker compose exec kairos-backend-api pytest tests/ -v --tb=short
 
 test-connectors:
-	docker compose exec kairos-backend-go go test ./...
+	docker run --rm -v "$(CURDIR)/backend/connectors:/src" -w /src golang:1.26-alpine go test ./...
+
+test-frontend:
+	docker compose run --rm --no-deps kairos-frontend npx vitest run
 
 # Per-layer smoke + latency table (append ARGS=--full for the slow LLM/VLM checks)
 verify:
 	docker compose exec kairos-backend-api python benchmark/verify_layers.py $(ARGS)
 
-# Domain-expert benchmark scorecard (append ARGS=--synthesize for answer quality; hits NIM)
+# The 46-question benchmark. Calls the model once per question; ARGS=--retrieval-only does not.
 benchmark:
 	docker compose exec kairos-backend-api python benchmark/run_benchmark.py $(ARGS)
 
@@ -216,7 +246,7 @@ benchmark:
 # incumbent baseline, so it can gate a release:  make model-gate MODEL=meta/llama-3.2-11b-vision-instruct
 # Reports only — halting extraction per asset class additionally requires MODEL_GATE_ENFORCE=true.
 model-gate:
-	docker compose exec kairos-backend-api python scripts/run_model_validation.py --model-name $(MODEL) $(ARGS)
+	$(API_RUN) kairos-backend-api python scripts/run_model_validation.py --model-name $(MODEL) $(ARGS)
 
 # ARCHITECTURE.md §7 — query-performance regression check for graph schema changes.
 # Asserts plan SHAPE (anchored queries resolve through an index seek), not timings: the
@@ -228,13 +258,29 @@ graph-perf:
 	docker compose run --rm --no-deps kairos-backend-api python scripts/verify_graph_perf.py
 
 # =============================================================================
-# Quality (Executes inside containers)
+# Quality. One-off containers with the versions lint.yml pins; nothing has to be running.
 # =============================================================================
 
+RUFF = docker run --rm -v "$(CURDIR)/backend:/src" -w /src ghcr.io/astral-sh/ruff:0.16.0
+GO_DIR = -v "$(CURDIR)/backend/connectors:/src" -w /src
+
 lint:
-	docker compose exec kairos-backend-api ruff check .
-	docker compose exec kairos-backend-go golangci-lint run
+	$(RUFF) check --no-cache .
+	docker run --rm $(GO_DIR) golangci/golangci-lint:v2.14.0 golangci-lint run
+	docker compose run --rm --no-deps kairos-frontend sh -c "npx tsc --noEmit && npm run lint"
 
 format:
-	docker compose exec kairos-backend-api ruff format .
-	docker compose exec kairos-backend-go gofmt -w .
+	$(RUFF) check --no-cache --fix .
+	docker run --rm $(GO_DIR) golang:1.26-alpine gofmt -w .
+
+# Rewrite the endpoint list in docs/API.md from the routes and the permission policy.
+api-docs:
+	docker compose run --rm --no-deps -v "$(CURDIR)/infra:/app/infra:ro" -v "$(CURDIR)/docs:/app/docs" \
+		kairos-backend-api python scripts/api_table.py docs/API.md infra/policies/kairos.rego
+
+# What CI gates, in one command. Run it before a push.
+check: build-images lint test-unit test-connectors test-frontend
+
+# An image older than the lock file or next.config.ts gives false results.
+build-images:
+	docker compose build -q kairos-backend-api kairos-frontend

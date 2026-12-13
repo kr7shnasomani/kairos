@@ -1,0 +1,42 @@
+# Elasticsearch and Temporal for callers outside this server: the API on AWS Lambda (docs/DEPLOY.md § 18).
+# Loaded only when both secrets are set (docker-compose.yml, kairos-caddy). tools/store_access.sh sets them.
+# Neither store has a lock of its own, so this file is the lock.
+
+es.{$KAIROS_DOMAIN} {
+	# `route` keeps the lines in this order; Caddy's own order runs `respond` before the proxy.
+	route {
+		# A plain comparison, not basic_auth: the password is 256 random bits, and the slow hash that
+		# protects weak ones would let a stranger's wrong guesses use up the server's processor.
+		@stranger not header Authorization "Basic {$STORES_ES_AUTH}"
+		respond @stranger 401
+
+		# Only the calls the API makes: the version check, search, save one record, update one record.
+		# Only Kairos's own indices: deleting one, or creating another, is refused even with the password.
+		@allowed `(method('GET', 'HEAD') && path('/')) ||
+			(method('POST') && path_regexp('search', '^/kairos_(assets|documents|events)(_demo)?(,kairos_(assets|documents|events)(_demo)?)*/_search$')) ||
+			(method('PUT') && path_regexp('save', '^/kairos_(assets|documents|events)(_demo)?/_doc/.+$')) ||
+			(method('POST') && path_regexp('update', '^/kairos_(assets|documents|events)(_demo)?/_update/.+$'))`
+		reverse_proxy @allowed kairos-elasticsearch:9200 {
+			header_up -Authorization
+		}
+		respond 403
+	}
+}
+
+temporal.{$KAIROS_DOMAIN} {
+	# Refused during the TLS handshake without the private key of exactly this certificate.
+	tls {
+		client_auth {
+			mode require_and_verify
+			trust_pool inline {
+				trust_der {$STORES_TEMPORAL_CERT}
+			}
+		}
+	}
+	route {
+		# The client API and the health call (GET /health/detailed), never the admin and operator APIs.
+		@client path /temporal.api.workflowservice.v1.WorkflowService/* /grpc.health.v1.Health/Check
+		reverse_proxy @client h2c://kairos-temporal:7233
+		respond 403
+	}
+}

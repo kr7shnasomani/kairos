@@ -5,6 +5,8 @@ import re
 
 import structlog
 
+from api.services.tenant import SITE_NAMES
+
 log = structlog.get_logger(__name__)
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -18,8 +20,12 @@ async def display_names(supabase, user_ids) -> dict[str, str]:
 
     Only UUID-shaped ids are looked up: queues and logs also carry service names ("extraction_pipeline")
     and people named by a source system ("Suresh Yadav"), which already read correctly as they are.
+    A site's shared brief queue (`site-<SITE_ID>`, a brief with no assigned technician) reads as
+    "<site name> site queue", not as a person.
     """
-    names: dict[str, str] = {}
+    names: dict[str, str] = {
+        u: f"{SITE_NAMES.get(u[5:], u[5:])} site queue" for u in user_ids if u and u.startswith("site-") and u[5:]
+    }
     for uid in {u for u in user_ids if u and _UUID_RE.match(u)}:
         if uid not in _name_cache:
             _name_cache[uid] = await display_name(supabase, uid)

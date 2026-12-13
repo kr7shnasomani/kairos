@@ -58,6 +58,21 @@ async def resolve_canonical_asset_id(asset_id: str, graph: GraphService, supabas
     return None
 
 
+async def confirmed_alias_targets(supabase, ids: list[str]) -> dict[str, str]:
+    """`{alias: canonical asset}` for the ids that are a confirmed alias of some other asset. Registering
+    one as its own asset splits the equipment in two: the new node wins every later lookup of the tag.
+    A showcase alias does not count: it would stop the real plant registering its own tag."""
+    found: dict[str, str] = {}
+    for i in range(0, len(ids), 100):  # the ids travel in the request URL
+        res = await asyncio.to_thread(
+            lambda part=ids[i:i + 100]: supabase.table("asset_alias_map").select("alias, canonical_asset_id")
+            .in_("alias", part).eq("confirmed", True).execute()
+        )
+        found |= {r["alias"]: r["canonical_asset_id"] for r in (res.data or [])
+                  if r["canonical_asset_id"] != r["alias"] and not tenant.is_demo_id(r["canonical_asset_id"])}
+    return found
+
+
 async def scoped_asset(graph: GraphService, asset_id: str, current_user: dict) -> dict:
     """The asset node, or 404 when it does not exist **or** sits on a site the caller may not see.
 
@@ -135,22 +150,12 @@ async def bulk_import_assets(
     es: ElasticsearchDep,
     current_user: dict = Depends(require_role("admin", "engineer")),
 ) -> dict:
-    """
-    Layer 1's golden-record bootstrap — the half of the MDM import that had no endpoint.
+    """Registers many assets at once from the plant's equipment list. A bad row never stops the others: the reply
+    says which rows were not stored and why, and the same file can be sent again.
 
-    The architecture opens with "Kairos begins every deployment by ingesting the enterprise
-    golden record", then separately describes a human bootstrap for assets the golden record is
-    *missing*. Only the second existed: `POST /assets/` takes one asset at a time, so a plant
-    could only be bootstrapped by hand.
-
-    The confirming authority is the caller, from the verified token — not a per-row field.
-    Every created asset still lands `identity_confirmed=True` with that id and an `audit_log`
-    row, so provenance is identical to single registration.
-
-    **Partial success is the contract, not a fallback.** One malformed row in a 500-row export
-    must not cost the other 499; the response reports every row that did not land and why. A
-    caller can fix those rows and re-post the whole file — creation is idempotent, so the rows
-    that already succeeded come back as `already_present` rather than duplicating.
+    Creation is idempotent, so a row that already exists comes back as `already_present`. Every asset is
+    stored as confirmed by the caller, from the verified token, with an `audit_log` row, exactly like a
+    single registration.
     """
     user_id = current_user.get("user_id", "")
     # The demo role imports only showcase assets, on showcase sites, with `DEMO-` ids.
@@ -158,6 +163,8 @@ async def bulk_import_assets(
         tenant.guard_site(current_user, row.site_id)
         if row.asset_id:
             tenant.guard_asset(current_user, row.asset_id)
+        if row.parent_asset_id:  # the parent edge is written onto the parent's node
+            tenant.guard_asset(current_user, row.parent_asset_id)
     allowed_site = (
         None if current_user.get("role") in ("admin", "demo") else (current_user.get("site_id") or "")
     )
@@ -172,7 +179,8 @@ async def bulk_import_assets(
     # One lookup for the whole payload rather than a query per row — an existence check that
     # costs N round-trips is what makes people import in small batches and lose atomicity.
     candidate_ids = [r.asset_id for r in payload.assets if r.asset_id]
-    existing_ids = await graph.existing_asset_ids(candidate_ids) if candidate_ids else set()
+    existing_ids = set(await graph.existing_asset_ids(candidate_ids)) if candidate_ids else set()
+    existing_ids |= set(await confirmed_alias_targets(supabase, candidate_ids))  # known under its canonical id
 
     part = partition_import_rows(payload.assets, existing_ids, allowed_site)
 
@@ -304,6 +312,8 @@ async def create_asset(
     tenant.guard_site(current_user, payload.site_id)
     asset_id = payload.asset_id or f"{_id_prefix(current_user)}{shortuuid.uuid()[:8].upper()}"
     tenant.guard_asset(current_user, asset_id)
+    if payload.parent_asset_id:  # the parent edge is written onto the parent's node
+        tenant.guard_asset(current_user, payload.parent_asset_id)
     now = datetime.now(UTC).isoformat()
     # Who confirmed the identity comes from the session, never from the request body — the body
     # field is client-supplied, so trusting it let any engineer or admin record the confirmation as
@@ -318,6 +328,11 @@ async def create_asset(
     existing = await graph.get_asset(asset_id)
     if existing and existing.get("site_id") != payload.site_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Asset '{asset_id}' is already registered.")
+    if not existing and await confirmed_alias_targets(supabase, [asset_id]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"'{asset_id}' is a confirmed alias of an asset that is already registered.",
+        )
     await graph.create_asset_node({
         "asset_id": asset_id,
         "tag_number": payload.tag_number,
@@ -463,8 +478,8 @@ async def list_assets(
     supabase: SupabaseDep,
     site_id: str | None = Query(None),
     equipment_class: str | None = Query(None),
-    limit: int = Query(50, le=500),
-    offset: int = Query(0),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
 ) -> dict:
     """Paginated list of canonical asset nodes from the MDM backbone (Neo4j).
 
@@ -612,7 +627,7 @@ async def list_pending_aliases(current_user: CurrentUserDep, supabase: SupabaseD
     return {"items": items, "total": len(items)}
 
 
-@router.post("/{asset_id}/aliases/{alias}/reject", summary="Reject a proposed tag alias (Layer 1)")
+@router.post("/{asset_id}/aliases/{alias:path}/reject", summary="Reject a proposed tag alias (Layer 1)")
 async def reject_asset_alias(
     asset_id: str,
     alias: str,
@@ -643,7 +658,7 @@ async def reject_asset_alias(
             detail=f"No unconfirmed alias '{alias}' proposed for asset '{asset_id}'.",
         )
     rejected_by = current_user.get("user_id", "unknown")
-    await asyncio.to_thread(
+    removed = await asyncio.to_thread(
         lambda: supabase.table("asset_alias_map")
         .delete()
         .eq("alias", alias)
@@ -651,6 +666,8 @@ async def reject_asset_alias(
         .eq("confirmed", False)
         .execute()
     )
+    if not removed.data:  # confirmed (or rejected) by someone else since the read: audit nothing
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Alias '{alias}' was decided by someone else first.")
     await asyncio.to_thread(
         lambda: supabase.table("audit_log").insert({
             "action": "asset_alias_rejected",
@@ -754,7 +771,7 @@ async def get_asset_aliases(
     return result.data or []
 
 
-@router.post("/{asset_id}/aliases/{alias}/confirm", summary="Confirm a learned tag alias (Layer 1)")
+@router.post("/{asset_id}/aliases/{alias:path}/confirm", summary="Confirm a learned tag alias (Layer 1)")
 async def confirm_asset_alias(
     asset_id: str,
     alias: str,
@@ -792,13 +809,16 @@ async def confirm_asset_alias(
         return {"status": "already_confirmed", "alias": alias, "canonical_asset_id": asset_id}
 
     confirmed_by = current_user.get("user_id", "unknown")
-    await asyncio.to_thread(
+    updated = await asyncio.to_thread(
         lambda: supabase.table("asset_alias_map")
         .update({"confirmed": True, "confirmed_by": confirmed_by})
         .eq("alias", alias)
         .eq("canonical_asset_id", asset_id)
+        .eq("confirmed", False)
         .execute()
     )
+    if not updated.data:  # rejected, or confirmed by someone else, since the read
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Alias '{alias}' was decided by someone else first.")
     await asyncio.to_thread(
         lambda: supabase.table("audit_log").insert({
             "action": "asset_alias_confirmed",
@@ -946,7 +966,7 @@ async def get_asset_graph(
         edges.append(_edge_view(f"rel-{o['asset_id']}-{doc}", o["asset_id"], doc, r.get("relationship_type", "DOCUMENTED_BY"), r))
     for e in hood["events"]:
         eid = e["event_id"]
-        node(eid, "Event", str(e.get("event_type", "event")).replace("_", " "), e)
+        node(eid, "Event", str(e.get("event_type", "event")).replace("_", " ").capitalize(), e)
         edges.append(_edge_view(f"ev-{eid}", canonical, eid, "OCCURRED_ON"))
 
     # A document that names the same person twice (re-ingested, or two mentions) yields two edges with one
@@ -967,8 +987,7 @@ async def get_asset_knowledge(
     as_of: str | None = Query(None, description="ISO8601 timestamp for time-travel query"),
     include_test_data: bool = Query(
         False,
-        description="Include facts sourced from test/sweep artifacts. Off by default — they are "
-        "~79% of the active vault and drown the real corpus.",
+        description="Include facts that come from files left by tests",
     ),
 ) -> dict:
     """

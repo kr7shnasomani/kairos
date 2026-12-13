@@ -148,14 +148,16 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
                   <p className="mt-0.5 text-caption text-muted">Operational values captured when this event occurred.</p>
                 </div>
                 {(() => {
-                  const entries = Object.entries(event.payload).filter(([key]) => !SHOWN_ELSEWHERE.has(key));
+                  // An unset value is left out, not shown as "None" ("Subtype None").
+                  const entries = Object.entries(event.payload).filter(([key, v]) => !SHOWN_ELSEWHERE.has(key) && v != null && v !== "");
                   return entries.length === 0 ? (
                     <p className="px-4 py-10 text-center text-body text-muted sm:px-5">No further values recorded.</p>
                   ) : (
                     <dl className="divide-y divide-line">
                       {entries.map(([key, value]) => (
                         <div key={key} className="grid gap-1 px-4 py-3.5 sm:grid-cols-[minmax(140px,0.35fr)_minmax(0,1fr)] sm:gap-4 sm:px-5">
-                          <dt className="text-caption font-medium text-muted">{label(key)}</dt>
+                          {/* A value shown as a person's name drops the "ID" from its label ("Incoming shift lead"). */}
+                          <dt className="text-caption font-medium text-muted">{label(typeof value === "string" && people[value] ? key.replace(/_id$/, "") : key)}</dt>
                           <dd className="min-w-0 break-words text-caption font-medium text-ink"><PayloadValue value={value} people={people} /></dd>
                         </div>
                       ))}

@@ -110,7 +110,7 @@ export default function MocDetailPage() {
           <>
             {supersession ? "Document supersession" : "Change"} on{" "}
             {moc.asset_id
-              ? <Link href={`/assets/${encodeURIComponent(moc.asset_id)}`} className="font-semibold text-accent hover:underline">{moc.asset_id}</Link>
+              ? <Link href={`/assets/${encodeURIComponent(moc.asset_id)}`} className="font-semibold text-link hover:underline">{moc.asset_id}</Link>
               : "no asset"}
             {subject ? <>: <span className="font-medium">{subject}</span></> : null}
             {", raised "}{relativeTime(moc.created_at)}.

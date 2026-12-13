@@ -8,7 +8,7 @@ A same-day re-run shifts by zero. Dry run by default.
     python scripts/redate_showcase.py            # dry run: prints the shift and the row counts
     python scripts/redate_showcase.py --apply    # writes (the current stores)
 
-With SHOWCASE_AUTO_REDATE=true the API runs the same thing about once a day by itself.
+With SHOWCASE_AUTO_REDATE=true the Celery worker runs the same thing every 6 hours (`workers/showcase_redate.py`).
 """
 
 import argparse

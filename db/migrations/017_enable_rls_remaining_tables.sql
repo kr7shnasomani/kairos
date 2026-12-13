@@ -1,6 +1,6 @@
 -- 017: enable row-level security on the 14 public tables that lacked it (security review M1).
--- NOT APPLIED. Run it by hand against the live project (Supabase SQL editor or MCP) after review,
--- and record the run in db/maintenance/CHANGELOG.md.
+-- Not needed on the live project: RLS is already on for every public table there (checked 2026-12-12).
+-- Kept for a database built before db/schema.sql had this block. Safe to run twice.
 --
 -- Supabase exposes every `public` table through PostgREST, so with RLS off the public anon key can
 -- read, write and delete these rows directly, bypassing the API, OPA and the audit log.

@@ -2,19 +2,19 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { BrandLink } from "./brand-link";
 import { MobileAppHeader } from "./mobile-app-header";
 import { CommandPalette, ShortcutsHelp, type PaletteItem } from "./command-palette";
 import { getMe, logout } from "@/lib/auth";
-import { GOVERNOR_UPDATED, expireSession, getToken, getGovernorState, getPlantState, isStrictAuth, loginUrl } from "@/lib/api";
-import { flushQueue, takeRejectedWrites } from "@/lib/idb";
+import { GOVERNOR_UPDATED, expireSession, getToken, getGovernorState, getPlantState, isStrictAuth, leaveTo, loginUrl, tokenUserId } from "@/lib/api";
+import { flushQueue, pendingWrites, takeRejectedWrites } from "@/lib/idb";
 import { getUserInitials } from "@/lib/user-initials";
 import { ADMIN_VIEW_ROLES, routeAllowed, roleHome } from "./use-role";
 import type { Role, User, GovernorEventState, GovernorState, PlantState } from "@/lib/types";
 import { capitalize, cn } from "@/lib/utils";
 import { ThemeToggle, toggleTheme } from "./theme-toggle";
-import { Button } from "./ui";
+import { Button, Modal } from "./ui";
 import { RouteSkeleton } from "./route-skeleton";
 import { Icon as SharedIcon, isIconName, type IconName as SharedIconName } from "./icon";
 import { getSearchShortcut } from "@/lib/search-shortcut";
@@ -97,11 +97,12 @@ const NAV: { group: string; items: NavItem[] }[] = [
   },
 ];
 
-function GovernorPill({ userId }: { userId: string }) {
+function GovernorPill({ userId }: { userId?: string }) {
   const [gov, setGov] = useState<GovernorEventState | null>(null);
   useEffect(() => {
+    if (!userId) return;
     let alive = true;
-    getGovernorState().then((r) => { if (alive && r.data) setGov(r.data); });
+    getGovernorState().then((r) => { if (alive && r.data) setGov(r.data); }).catch(() => {}); // the pill stays hidden
     return () => { alive = false; };
   }, [userId]);
   useEffect(() => {
@@ -112,7 +113,15 @@ function GovernorPill({ userId }: { userId: string }) {
     window.addEventListener(GOVERNOR_UPDATED, onUpdate);
     return () => window.removeEventListener(GOVERNOR_UPDATED, onUpdate);
   }, []);
-  if (!gov) return null;
+  // Until the state arrives the pill keeps its place (invisible), so the spread-out nav above it
+  // does not shift down by a few pixels when it appears.
+  if (!gov) {
+    return (
+      <div aria-hidden="true" className="invisible mx-3 my-1 flex px-2.5 py-1.5 text-label">
+        <span className="font-semibold">Governor active</span>
+      </div>
+    );
+  }
   const suppressed = gov.state === "suppressed";
   return (
     <div
@@ -214,7 +223,7 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
         </ul>
       </nav>
 
-      {user && <GovernorPill userId={user.user_id} />}
+      <GovernorPill userId={user?.user_id} />
 
       {/* Account lives at the foot of the rail, as in Linear / Vercel / Notion.
           Settings, System Health (admins) and sign-out are inside the menu it opens. */}
@@ -263,6 +272,51 @@ function AccountMenu({ open, onClose, name, role, onSignOut }: { open: boolean; 
 }
 
 
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function subscribeOnline(onChange: () => void) {
+  window.addEventListener("online", onChange);
+  window.addEventListener("offline", onChange);
+  return () => {
+    window.removeEventListener("online", onChange);
+    window.removeEventListener("offline", onChange);
+  };
+}
+
+/** Says when the screen may be old: a saved brief looked exactly like a live one, including one that
+ *  had since been withdrawn. `sw.js` reports each saved copy it hands out, with the time it was saved. */
+function SavedCopyBanner() {
+  const pathname = usePathname();
+  const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true);
+  const [saved, setSaved] = useState<{ pathname: string; at: string } | null>(null);
+
+  useEffect(() => {
+    // The oldest copy on the page is the one that matters.
+    const note = (at: string) => setSaved((s) => (s?.pathname === pathname && s.at < at ? s : { pathname, at }));
+    const page = document.documentElement.dataset.savedAt;
+    delete document.documentElement.dataset.savedAt; // this document only, not the next in-app page
+    if (page) note(page);
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type === "SAVED_COPY" && e.data.at) note(e.data.at);
+    };
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker?.removeEventListener("message", onMessage);
+  }, [pathname]);
+
+  const at = saved?.pathname === pathname ? saved.at : null;
+  if (online && !at) return null;
+  return (
+    <div role="status" className="flex items-center gap-3 bg-[color-mix(in_srgb,var(--caution)_18%,var(--surface))] px-5 py-2.5 text-body text-caution">
+      <span className="min-w-0 flex-1">
+        {at
+          ? `Kairos could not be reached. This is the copy saved on this device on ${new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, and it may have changed since.`
+          : "You are offline. What is on screen may have changed since it loaded."}
+      </span>
+      {online && <Button className="h-8 text-caption" onClick={() => window.location.reload()}>Reload</Button>}
+    </div>
+  );
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -277,7 +331,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [plantState, setPlantState] = useState<PlantState | null>(null);
   // Offline writes the server refused on replay. They were removed from the queue, so the person who
   // made them has to hear about it: the screen had told them the write was saved.
-  const [rejectedWrites, setRejectedWrites] = useState(0);
+  const [rejectedWrites, setRejectedWrites] = useState<string[]>([]);
+  // Unsent offline writes of a user who asked to sign out, which would delete them.
+  const [unsent, setUnsent] = useState(0);
   const drawerRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const pathname = usePathname();
@@ -334,9 +390,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }
       if (!alive) return;
       setAuthed(true);
-      showRejectedWrites(); // from the flush at sign-in
+      // On every load, not only on `online`: answers queued before the app was closed were never sent,
+      // because the next visit started with a connection and the event never fired.
+      void sendQueued();
     }
     void authorize();
+    // The tab must not outlive its user: after a sign-out or another sign-in in a second tab, this one
+    // kept showing the first user's pages and sent its writes under the new user's name.
+    const userId = tokenUserId(getToken());
+    function onSessionChange() {
+      const token = getToken();
+      if (tokenUserId(token) === userId) return;
+      try { sessionStorage.clear(); } catch { /* storage disabled */ }
+      if (token) window.location.reload();
+      else leaveTo(loginUrl(true));
+    }
+    function onPageShow(e: PageTransitionEvent) {
+      if (e.persisted) onSessionChange(); // restored whole from the back/forward cache
+    }
+    window.addEventListener("storage", onSessionChange);
+    window.addEventListener("pageshow", onPageShow);
     // Service worker: production only. In dev it caches the app shell and fights
     // HMR — stale chunk hashes trigger a hard reload that re-serves the stale
     // cache, an infinite refresh loop. Unregister any stale SW so dev self-heals.
@@ -347,20 +420,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister()));
       }
     }
-    // Flush write queue on reconnect
-    function showRejectedWrites() {
-      // Taken once, so overlapping `online` events sharing one single-flight flush count it once.
-      const n = takeRejectedWrites();
-      if (n) setRejectedWrites((count) => count + n);
+    async function sendQueued() {
+      await flushQueue().catch(() => {}); // IndexedDB blocked: nothing is stored there either
+      if (!alive) return;
+      const refused = takeRejectedWrites();
+      if (refused.length) setRejectedWrites((shown) => [...shown, ...refused]);
     }
-    async function onOnline() {
-      await flushQueue();
-      if (alive) showRejectedWrites();
+    // Coming back to the tab retries what a server error or rate limit left queued.
+    function onVisible() {
+      if (document.visibilityState === "visible") void sendQueued();
     }
-    window.addEventListener("online", onOnline);
+    window.addEventListener("online", sendQueued);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive = false;
-      window.removeEventListener("online", onOnline);
+      window.removeEventListener("online", sendQueued);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("storage", onSessionChange);
+      window.removeEventListener("pageshow", onPageShow);
     };
   }, [router]);
 
@@ -371,7 +448,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (!alive) return;
       if (r.data && r.data.state !== "normal") setPlantState(r.data);
       else setPlantState(null);
-    });
+    }).catch(() => {}); // offline: the saved-copy banner speaks for the page
     return () => { alive = false; };
   }, [user]);
 
@@ -429,10 +506,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [router]);
 
-  function signOut() {
-    logout();
-    setUser(null);
-    router.replace("/login");
+  async function endSignedInSession() {
+    await Promise.race([logout(), wait(2000)]); // a blocked storage API must not block sign-out
+    leaveTo("/login");
+  }
+
+  async function signOut() {
+    setAccountOpen(false);
+    const unsentNow = () => pendingWrites().catch(() => 0);
+    if (await unsentNow()) {
+      await Promise.race([flushQueue().catch(() => {}), wait(3000)]);
+      const left = await unsentNow();
+      if (left) return setUnsent(left);
+    }
+    await endSignedInSession();
   }
 
   const canIngest = routeAllowed("/documents/ingest", role);
@@ -545,16 +632,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             <span className="size-2 shrink-0 animate-pulse rounded-full bg-current" aria-hidden="true" />
             {capitalize(plantState.state)} mode active
-            {" — only critical briefs are being delivered"}
+            {", only critical briefs are being delivered"}
           </div>
         )}
-        {rejectedWrites > 0 && (
+        <SavedCopyBanner />
+        {rejectedWrites.length > 0 && (
           <div role="alert" className="flex items-center gap-3 bg-[color-mix(in_srgb,var(--danger)_10%,var(--surface))] px-5 py-2.5 text-body text-danger">
             <span className="min-w-0 flex-1">
-              {rejectedWrites === 1 ? "1 offline submission was" : `${rejectedWrites} offline submissions were`} rejected by
-              the server when it synced and not saved. Enter {rejectedWrites === 1 ? "it" : "them"} again.
+              The server did not accept what you saved offline for {[...new Set(rejectedWrites)].join(", ")}, so it was
+              not saved. Open {rejectedWrites.length === 1 ? "it" : "them"} again to check whether answers are still needed.
             </span>
-            <Button className="h-8 text-caption" onClick={() => setRejectedWrites(0)}>Dismiss</Button>
+            <Button className="h-8 text-caption" onClick={() => setRejectedWrites([])}>Dismiss</Button>
           </div>
         )}
         {/* Shell owns page padding; /copilot opts out (full-bleed sticky composer).
@@ -575,6 +663,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           commented out since the mobile UX was deferred, so it was neither shipped nor
           removed. Mobile navigates via the hamburger sidebar; recover from git if revived. */}
       <AccountMenu open={accountOpen} onClose={() => setAccountOpen(false)} name={user?.email ?? "Kairos user"} role={role} onSignOut={signOut} />
+      {unsent > 0 && (
+        <Modal title="Unsent Answers" onClose={() => setUnsent(0)}>
+          <p className="text-body text-muted">
+            {unsent === 1 ? "1 submission" : `${unsent} submissions`} you made offline could not be sent yet. Signing out
+            deletes {unsent === 1 ? "it" : "them"} from this device.
+          </p>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" onClick={() => setUnsent(0)}>Stay signed in</Button>
+            <Button variant="danger" onClick={endSignedInSession}>Delete and sign out</Button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

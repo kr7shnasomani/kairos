@@ -9,7 +9,7 @@ import type { TooltipContentProps } from "recharts";
 import { CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, Tooltip, XAxis, YAxis } from "recharts";
 import { AXIS, ChartContainer, GRID, downsample } from "@/components/charts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
-import { Button, DataTable, EmptyState, MetricCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
 import { getModelGateHistory, runModelGate } from "@/lib/api";
 import { fmtNum, fmtPct, fmtRelTime } from "@/lib/format";
 import { useReducedMotion } from "@/lib/motion";
@@ -24,9 +24,6 @@ import { Icon } from "@/components/icon";
 // the last valid run (workers/model_validation.py). A hard-coded 80% here once labelled a passed
 // 72% run as below threshold and coloured it red.
 const GATE_RULE = "fails if any entity type regresses";
-
-// No fixture fallback: this page once showed invented runs when the fetch failed, the most damaging
-// place in the app to fabricate. `getModelGateHistory` throws and useFetch renders error+retry.
 
 /** A SUSPECT run fell back off the model under test, so its F1 is a ceiling, not a score: it never counts as a pass. */
 const suspect = (r: ModelGateResult) => r.validity === "SUSPECT";
@@ -198,10 +195,10 @@ export default function ModelGatePage() {
           )}
           {/* KPI strip — latest run quality + pass rate across history */}
           <div data-testid="model-gate-summary" className="mt-4 mesh stagger grid-cols-2 xl:grid-cols-4">
-            <MetricCard label="Precision" value={fmtPct(latest?.precision)} sub={latest ? "Latest run" : undefined} tone={latest ? "accent" : "neutral"} loading={loading} />
-            <MetricCard label="Recall" value={fmtPct(latest?.recall)} sub={latest ? "Latest run" : undefined} tone={latest ? "info" : "neutral"} loading={loading} />
-            <MetricCard label="F1" value={fmtPct(latest?.f1)} sub={latest ? GATE_RULE : undefined} tone="neutral" loading={loading} />
-            <MetricCard
+            <KpiCard label="Precision" value={fmtPct(latest?.precision)} sub={latest ? "Latest run" : undefined} tone={latest ? "accent" : "neutral"} loading={loading} />
+            <KpiCard label="Recall" value={fmtPct(latest?.recall)} sub={latest ? "Latest run" : undefined} tone={latest ? "info" : "neutral"} loading={loading} />
+            <KpiCard label="F1" value={fmtPct(latest?.f1)} sub={latest ? GATE_RULE : undefined} tone="neutral" loading={loading} />
+            <KpiCard
               label="Pass rate"
               value={fmtPct(passRate)}
               sub={measured.length > 0 ? `${passedCount} of ${measured.length} runs${suspectCount ? `, ${suspectCount} suspect` : ""}` : undefined}
@@ -214,8 +211,8 @@ export default function ModelGatePage() {
           {(loading || rows.length > 0) && (
           <div data-testid="model-gate-layout" className="mt-5 grid items-start gap-6 lg:grid-cols-[2fr_3fr]">
             <ChartContainer title="Pass mix" sub={scope} height={240} collapsible loading={loading}>
-              <PieChart>
-                <Pie data={[{ name: "Passed", value: passedCount }, { name: "Failed", value: measured.length - passedCount }, { name: "Suspect", value: suspectCount }].filter((d) => d.value > 0)} dataKey="value" nameKey="name" cy="45%" innerRadius={60} outerRadius={90} paddingAngle={2} stroke="none" isAnimationActive={!reduced}>
+              <PieChart accessibilityLayer title="Model gate runs by result">
+                <Pie data={[{ name: "Passed", value: passedCount }, { name: "Failed", value: measured.length - passedCount }, { name: "Suspect", value: suspectCount }].filter((d) => d.value > 0)} dataKey="value" nameKey="name" cy="45%" innerRadius={60} outerRadius={90} paddingAngle={2} stroke="none" isAnimationActive={!reduced} rootTabIndex={-1}>
                   {[{ name: "Passed", fill: "var(--verified)", n: passedCount }, { name: "Failed", fill: "var(--danger)", n: measured.length - passedCount }, { name: "Suspect", fill: "var(--caution)", n: suspectCount }]
                     .filter((d) => d.n > 0)
                     .map((d) => <Cell key={d.name} fill={d.fill} />)}
@@ -227,7 +224,7 @@ export default function ModelGatePage() {
               </PieChart>
             </ChartContainer>
             <ChartContainer title="Quality trend" sub="Precision, recall and F1 per run" height={240} collapsible loading={loading}>
-              <LineChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+              <LineChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} accessibilityLayer title="Precision, recall and F1 per model gate run">
                 <CartesianGrid {...GRID} />
                 <XAxis dataKey="day" {...AXIS} minTickGap={24} />
                 <YAxis {...AXIS} width={44} domain={[0, 100]} tickFormatter={(v: number) => `${v}%`} />
