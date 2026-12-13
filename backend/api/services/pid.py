@@ -23,6 +23,7 @@ import structlog
 
 from api.services.http import shared_client
 from api.services.image_utils import shrink_image_for_nim_b64
+from api.services.model_providers import nim_no_thinking
 from api.services.ocr import capped_dpi, tiff_pages
 
 log = structlog.get_logger(__name__)
@@ -98,7 +99,7 @@ class PIDService:
 
     def __init__(self) -> None:
         self.api_key = os.getenv("NVIDIA_NIM_API_KEY", "")
-        self.model = os.getenv("NVIDIA_NIM_VISION_MODEL", "meta/llama-3.2-11b-vision-instruct")
+        self.model = os.getenv("NVIDIA_NIM_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
         self.base_url = os.getenv("NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1")
 
     async def extract_topology(self, file_bytes: bytes, mime_type: str) -> dict[str, Any] | None:
@@ -156,6 +157,7 @@ class PIDService:
             "temperature": 0.1,
             "top_p": 0.7,
             "stream": False,
+            **nim_no_thinking(),
         }
         try:
             client = shared_client(120.0)

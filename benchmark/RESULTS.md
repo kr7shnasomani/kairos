@@ -79,9 +79,11 @@ Q31 counts as a retrieval miss because the script's own context lacked the name.
 
 ## 3. `run_model_validation.py`: entity extraction
 
+2026-12-13, after NVIDIA retired `meta/llama-3.2-11b-vision-instruct`, which had scored the same 0.8049. `passed` only means no worse than that last run, which itself had not passed: asset-tag recall is still 0.80.
+
 ```json
 {
-  "model_name": "meta/llama-3.2-11b-vision-instruct",
+  "model_name": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
   "corpus_size": 40,
   "precision": 0.7857,
   "recall": 0.825,
@@ -92,8 +94,8 @@ Q31 counts as a retrieval miss because the script's own context lacked the name.
     "ORGANIZATION": {"precision": 1.0, "recall": 0.6667, "f1": 0.8,    "count": 3},
     "PERSON":       {"precision": 1.0, "recall": 1.0,    "f1": 1.0,    "count": 7}
   },
-  "passed": false,
-  "regressed_entity_types": ["ASSET_TAG"],
+  "passed": true,
+  "regressed_entity_types": [],
   "extraction_paths": {"nim": 15},
   "fallback_extractions": 0,
   "validity": "VALID"

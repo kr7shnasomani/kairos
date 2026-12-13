@@ -82,7 +82,7 @@ PyMuPDF==1.28.2
 openpyxl==3.1.5
 
 # --- NLP / NER ---
-# NER via NIM (llama-3.2-11b-vision) — cloud only, no local model packages.
+# NER via NIM — cloud only, no local model packages.
 
 # --- Image handling (rasterize/downscale P&ID drawings for the Layer 3 vision model) ---
 # P&ID topology extraction uses a cloud VLM (Path B) — see ARCHITECTURE.md Layer 3.

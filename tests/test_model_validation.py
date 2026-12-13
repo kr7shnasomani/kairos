@@ -41,8 +41,8 @@ def test_no_overlap():
 def test_ner_service_honours_explicit_model():
     from api.services.ner import NERService
 
-    svc = NERService(model="meta/llama-3.2-11b-vision-instruct")
-    assert svc._nim_model == "meta/llama-3.2-11b-vision-instruct"
+    svc = NERService(model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")
+    assert svc._nim_model == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 
 
 def test_ner_service_falls_back_to_env_model(monkeypatch):

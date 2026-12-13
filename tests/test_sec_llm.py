@@ -504,7 +504,7 @@ async def test_rca_pack_never_reasons_from_a_test_artifact(monkeypatch):
 # =============================================================================
 
 async def test_ner_posts_to_the_configured_base_url(monkeypatch):
-    urls = []
+    urls, bodies = [], []
 
     class _Resp:
         def raise_for_status(self):
@@ -514,8 +514,9 @@ async def test_ner_posts_to_the_configured_base_url(monkeypatch):
             return {"choices": [{"message": {"content": "[]"}}]}
 
     class _Client:
-        async def post(self, url, **_kw):
+        async def post(self, url, **kw):
             urls.append(url)
+            bodies.append(kw["json"])
             return _Resp()
 
     monkeypatch.setattr(ner_mod, "shared_client", lambda *_: _Client())
@@ -523,6 +524,8 @@ async def test_ner_posts_to_the_configured_base_url(monkeypatch):
     monkeypatch.setenv("NVIDIA_NIM_BASE_URL", "https://nim.internal.test/v1/")
     await NERService()._nim_request("EQ-101")
     assert urls == ["https://nim.internal.test/v1/chat/completions"]
+    # A reasoning model left to think returns an empty answer, and the document falls to regex.
+    assert bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 def test_ner_default_url_is_unchanged(monkeypatch):

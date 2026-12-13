@@ -2,7 +2,7 @@
 CLI: run NER model validation against the rolling validation corpus.
 
 Usage (inside Docker):
-    python scripts/run_model_validation.py --model-name meta/llama-3.2-11b-vision-instruct
+    python scripts/run_model_validation.py --model-name nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
     python scripts/run_model_validation.py --model-name <m> --no-persist   # don't write audit_log
 
 Outputs per-entity-type precision, recall, F1 and overall metrics to stdout.

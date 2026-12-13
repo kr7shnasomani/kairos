@@ -2,7 +2,7 @@
 # Kairos — Path A computer-vision stack (FUTURE / not installed by default)
 # =============================================================================
 # The Layer 3 P&ID drawing parser currently uses Path B — a cloud vision-language
-# model (NIM meta/llama-3.2-11b-vision-instruct, see api/services/pid.py). That
+# model (NVIDIA_NIM_VISION_MODEL, see api/services/pid.py). That
 # needs no local ML packages and is the default.
 #
 # This file pins the dependencies for Path A: custom-trained YOLOv9 + LayoutLMv3

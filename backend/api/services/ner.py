@@ -15,6 +15,7 @@ import httpx
 import structlog
 
 from api.services.http import shared_client
+from api.services.model_providers import nim_no_thinking
 
 log = structlog.get_logger(__name__)
 
@@ -181,7 +182,7 @@ class NERService:
             os.getenv("NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1").rstrip("/")
             + "/chat/completions"
         )
-        self._nim_model = model or os.getenv("NVIDIA_NIM_NER_MODEL", "meta/llama-3.2-11b-vision-instruct")
+        self._nim_model = model or os.getenv("NVIDIA_NIM_NER_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")
         self._ollama_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
         self._ollama_ner_model = os.getenv("OLLAMA_NER_MODEL", "llama3.1:8b")
         # Its own cap (config.py NVIDIA_NIM_NER_TIMEOUT), not the synthesis one. A short cap drops a
@@ -261,6 +262,7 @@ class NERService:
                     "messages": [{"role": "user", "content": _NER_PROMPT.format(text=text[:2000])}],
                     "max_tokens": 1024,
                     "temperature": 0.0,
+                    **nim_no_thinking(),
                 },
                 timeout=self._timeout,
             )

@@ -317,7 +317,8 @@ flowchart LR
     end
 
     OCR["NIM nemotron-ocr-v2<br/>scanned documents"]
-    NER["NIM llama-3.2-11b-vision<br/>NER and P&amp;ID topology"]
+    NER["NIM nemotron-3-nano-omni<br/>entity extraction"]
+    VLM["NIM nemotron-3.5-super-vl<br/>P&amp;ID topology"]
     STT["Groq whisper-large-v3<br/>voice capture"]
     EMB["Jina jina-embeddings-v3<br/>1024-dim"]
 
@@ -327,13 +328,14 @@ flowchart LR
     OCR --> NER
     STT --> NER
     NER --> GRAPHW
+    VLM --> GRAPHW
     EMB --> VEC
 
     classDef ext fill:#f7f5f2,stroke:#9a9086,color:#4a443d,stroke-dasharray:4 3
     classDef think fill:#fdf4e6,stroke:#a66a00,color:#4a3000
     classDef store fill:#edf1f4,stroke:#3e5c6b,color:#1e2e36
     class A,B,C,D,E ext
-    class OCR,NER,STT,EMB think
+    class OCR,NER,VLM,STT,EMB think
     class GRAPHW,VEC store
 ```
 

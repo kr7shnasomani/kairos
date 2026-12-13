@@ -15,6 +15,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from api.config import Settings
+from api.config import settings as live_settings
+
+_NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def nim_no_thinking() -> dict[str, Any]:
+    """Body keys for NIM extraction calls: a Nemotron left to reason spends the token budget and answers nothing."""
+    return _NO_THINKING if live_settings.NVIDIA_NIM_DISABLE_THINKING else {}
 
 
 @dataclass(frozen=True)
@@ -46,7 +54,6 @@ def all_tiers(settings: Settings) -> list[Provider]:
     different model, so a fallthrough blends models within one run and the benchmark marks that
     run SUSPECT.
     """
-    no_thinking = {"chat_template_kwargs": {"enable_thinking": False}}
     return [
         Provider(
             name="tokenfactory",
@@ -55,7 +62,7 @@ def all_tiers(settings: Settings) -> list[Provider]:
             model=settings.NEBIUS_TOKEN_FACTORY_MODEL,
             timeout=settings.NEBIUS_TOKEN_FACTORY_TIMEOUT,
             # A Nemotron 3 model like NIM's, so it needs the same flag, behind its own switch.
-            extra_body=no_thinking if settings.NEBIUS_TOKEN_FACTORY_DISABLE_THINKING else {},
+            extra_body=_NO_THINKING if settings.NEBIUS_TOKEN_FACTORY_DISABLE_THINKING else {},
         ),
         Provider(
             name="nim",
@@ -63,7 +70,7 @@ def all_tiers(settings: Settings) -> list[Provider]:
             api_key=settings.NVIDIA_NIM_API_KEY,
             model=settings.NVIDIA_NIM_MODEL,
             timeout=settings.NVIDIA_NIM_TIMEOUT,
-            extra_body=no_thinking if settings.NVIDIA_NIM_DISABLE_THINKING else {},
+            extra_body=_NO_THINKING if settings.NVIDIA_NIM_DISABLE_THINKING else {},
         ),
         Provider(
             name="openrouter",

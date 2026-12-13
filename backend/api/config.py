@@ -136,7 +136,7 @@ class Settings(BaseSettings):
     # NIM with a worst-case fallthrough of ~72 s. Raise the frontend budget first if you raise this.
     NVIDIA_NIM_TIMEOUT: float = 60.0
     # Vision-language model for P&ID topology extraction (Layer 3, Path B)
-    NVIDIA_NIM_VISION_MODEL: str = "meta/llama-3.2-11b-vision-instruct"
+    NVIDIA_NIM_VISION_MODEL: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
     # -------------------------------------------------------------------------
     # Nebius Token Factory — tier 1 when configured, ahead of NIM.
@@ -325,9 +325,9 @@ class Settings(BaseSettings):
     # NVIDIA NIM — OCR (Nemotron-OCR-v2)
     # -------------------------------------------------------------------------
     NVIDIA_NIM_OCR_MODEL: str = "nvidia/nemotron-ocr-v2"
-    NVIDIA_NIM_NER_MODEL: str = "meta/llama-3.2-11b-vision-instruct"
+    NVIDIA_NIM_NER_MODEL: str = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
     # NER runs in background ingestion, so it is not bound by the 90 s synthesis budget that caps
-    # NVIDIA_NIM_TIMEOUT. The hosted NER model answers a 2,000-character document in 60–180 s under load.
+    # NVIDIA_NIM_TIMEOUT.
     NVIDIA_NIM_NER_TIMEOUT: float = 120.0
 
     # -------------------------------------------------------------------------
