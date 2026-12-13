@@ -87,7 +87,7 @@ access() { # function; a public address needs both permissions, each limited to 
 }
 
 NEW_ROLE=0
-role kairos-lambda lambda.amazonaws.com "$ARN:function:kairos-*" "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:%s:%s:log-group:/aws/lambda/kairos-*:*"}]}' "$AWS_REGION" "$ACCOUNT")"
+role kairos-lambda lambda.amazonaws.com "$ARN:function:kairos-*" "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:%s:%s:log-group:/aws/lambda/kairos-*:*"},{"Effect":"Allow","Action":"dsql:DbConnect","Resource":"arn:aws:dsql:%s:%s:cluster/*"}]}' "$AWS_REGION" "$ACCOUNT" "$AWS_REGION" "$ACCOUNT")"
 role kairos-wake scheduler.amazonaws.com "arn:aws:scheduler:$AWS_REGION:$ACCOUNT:schedule-group/default" \
   "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"%s:function:kairos-wake"}]}' "$ARN")"
 role kairos-wake-copies lambda.amazonaws.com "$ARN:function:kairos-wake" "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:%s:%s:log-group:/aws/lambda/kairos-wake:*"},{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"%s:function:kairos-api"}]}' "$AWS_REGION" "$ACCOUNT" "$ARN")"

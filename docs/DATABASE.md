@@ -5,7 +5,8 @@ What each store holds, and the rules for writing to it. Types and defaults are i
 | Store | Holds | Where it runs |
 |---|---|---|
 | Neo4j | The knowledge graph: equipment, documents, people, events and the facts that link them | Neo4j Aura |
-| Supabase | Tables, logins, and the original files | Supabase cloud |
+| Aurora DSQL | The tables | AWS, Mumbai. On a development machine the tables are still on Supabase: see [Aurora DSQL](#aurora-dsql) |
+| Supabase | Logins and the original files | Supabase cloud |
 | Qdrant | Document text as vectors, to search by meaning | Qdrant Cloud |
 | Elasticsearch | Document text, to search by exact words | A container |
 | Redis | Queues, counters and short locks | A container in development, Redis Cloud live |
@@ -140,9 +141,22 @@ The database is named after the instance, not `neo4j`. Always open a session wit
 2. Get the owner's yes, then apply it to the live project.
 3. Fold it into `db/schema.sql` and note it in [`db/maintenance/CHANGELOG.md`](../db/maintenance/CHANGELOG.md).
 
-A fresh database needs only `db/schema.sql`. The files still in `db/migrations/` say at the top why they are kept. `020` has not been applied ([status.md](./status.md#open-work)).
+A fresh database needs only `db/schema.sql`. Aurora DSQL is made from the same file: see below. The files still in `db/migrations/` say at the top why they are kept. `020` has not been applied ([status.md](./status.md#open-work)).
 
 `db/maintenance/reset_all_data.sql` empties every table. Nothing runs it for you, and it cannot be undone.
+
+### Aurora DSQL
+
+**The live site has kept its tables on Aurora DSQL since 13 December 2026.** The code that reads and writes them did not change. What is left on Supabase is in [status.md](./status.md#open-work).
+
+- **One setting switches it.** `DSQL_ENDPOINT` blank means Supabase. Set to the DSQL address, every `sb.table(...)` call is answered from DSQL. Login and files stay on Supabase either way. Changing it moves no data: going back to Supabase loses what was saved since the switch, unless it is copied back first.
+- **A development machine still uses the old tables on Supabase,** because `DSQL_ENDPOINT` is blank in `.env`. They stopped following the live site on 13 December 2026. A script meant for the live tables (`redate-demo`, `load-showcase`) needs `DSQL_ENDPOINT`, `DSQL_USER=admin` and AWS credentials in its container.
+- **How.** The Supabase client turns each call into a web request. `api/dsql.py` takes that request before it leaves and runs it as one SQL statement, with the same answers, error codes and 1,000-row page limit.
+- **A call it does not know is refused** with `KAIROS_UNSUPPORTED`, never guessed. If you use a new client feature (a join inside `select`, text search, `head=True`), add it there and to `tests/test_dsql.py`.
+- **Every new program that opens a Supabase client must `import api` first**, or it would skip the switch and write to the old database. A test checks the workers.
+- **Two people changing one row** at the same moment: DSQL refuses the second, and the layer runs it again, up to 6 times. A save that was cut off midway is not repeated, because it may have gone through.
+- **No stored password.** Lambda and the server sign in with their AWS role (`dsql:DbConnect`), as the database login `kairos`. It can read and add rows anywhere, change anything but the audit log, and delete only a rejected equipment alias. Your own AWS sign-in connects as `admin` (`DSQL_USER=admin`), which the scripts that load, reset or purge data need.
+- **The tables and the `kairos` login** come from `make init-dsql`. It reads `db/schema.sql` and rewrites what DSQL does not have: lists become JSON, and indexes are built in the background. A program started before a new column was added has to be restarted to see it.
 
 ## Search stores
 

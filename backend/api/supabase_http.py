@@ -1,5 +1,5 @@
 """
-Every Supabase REST session in this process speaks HTTP/1.1, and a page past the end reads as empty.
+Every Supabase REST session in this process speaks HTTP/1.1, or is answered by DSQL (`DSQL_ENDPOINT`, api/dsql.py).
 
 postgrest-py builds its own `httpx.Client(http2=True)` when it is given none. The Supabase client is
 shared by the whole process and every read runs in a worker thread (`asyncio.to_thread`); on one
@@ -20,7 +20,7 @@ from postgrest._sync.client import SyncPostgrestClient
 
 
 def install() -> None:
-    """Make every SyncPostgrestClient built without an explicit client use HTTP/1.1. Idempotent."""
+    """Make every SyncPostgrestClient built without an explicit client use HTTP/1.1, or DSQL. Idempotent."""
     original = SyncPostgrestClient.__init__
     if getattr(original, "_http1", False):
         return
@@ -31,6 +31,13 @@ def install() -> None:
             # The library's own HTTP/2 session, rebuilt with the same settings over HTTP/1.1. It has
             # opened no connection yet, so closing it costs nothing.
             own = self.session
+            transport = None
+            from api.config import get_settings
+
+            if get_settings().DSQL_ENDPOINT:
+                from api.dsql import DsqlTransport
+
+                transport = DsqlTransport()
             self.session = httpx.Client(
                 base_url=own.base_url,
                 headers=own.headers,
@@ -38,6 +45,7 @@ def install() -> None:
                 verify=self.verify,
                 follow_redirects=True,
                 http2=False,
+                transport=transport,
             )
             own.close()
 

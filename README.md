@@ -63,7 +63,7 @@ flowchart TB
     CORE["Application core<br/>FastAPI · OPA · Auth"]
     ORCH["Async orchestration<br/>Temporal · Celery · Go · Redis Streams"]
     SVC["Intelligence services<br/>Perception · Synthesis · Governance"]
-    DATA[("Knowledge and data stores<br/>Neo4j · Qdrant · Elasticsearch · Supabase")]
+    DATA[("Knowledge and data stores<br/>Neo4j · Qdrant · Elasticsearch · Aurora DSQL · Supabase")]
     EXT["Model plane<br/>NVIDIA NIM · Groq · Jina"]
     HUM(["Human authority<br/>review · promote · sign off"])
     OBS["Observability<br/>OTEL to Grafana Cloud"]
@@ -118,10 +118,10 @@ For the full design, including the 13-layer breakdown, knowledge-graph mechanics
 | Layer | Technology |
 |---|---|
 | **Backend** | FastAPI (Python 3.12), Temporal (durable workflows), Celery (task queues), Go (Gin) OT connectors |
-| **Datastores** | Neo4j Aura (graph, cloud), Qdrant Cloud (vector), Elasticsearch (exact), Redis Cloud (streams/cache), Supabase (Postgres · Auth · Storage · Vault) |
+| **Datastores** | Neo4j Aura (graph, cloud), Qdrant Cloud (vector), Elasticsearch (exact), Redis Cloud (streams/cache), Aurora DSQL (tables), Supabase (Auth · Storage · Vault) |
 | **AI models** | NVIDIA NIM (LLM · NER · OCR), Groq Whisper (STT), Jina (embeddings). Cloud-only, no local weights. Synthesis runs on Nemotron 3 through a provider cascade (`services/model_providers.py`): Nebius Token Factory serving Super 120B (live since 25 Oct), then NVIDIA NIM serving Ultra 550B, then the fallbacks OpenRouter (Llama 3.1 70B), Gemini and Ollama. A tier with no key is skipped |
 | **Frontend** | Next.js 16, React 19, Tailwind CSS v4, TypeScript (strict) |
-| **Platform** | Docker Compose, AWS (EC2, moving the API to [Lambda](./docs/DEPLOY.md#18-aws-lambda)), Vercel, OPA (authz), Supabase Vault (secrets), OpenTelemetry → Grafana Cloud (traces + metrics) |
+| **Platform** | Docker Compose, AWS ([Lambda](./docs/DEPLOY.md#18-aws-lambda) for the API, EC2 for search and workers), Vercel, OPA (authz), Supabase Vault (secrets), OpenTelemetry → Grafana Cloud (traces + metrics) |
 
 ## Quick Start
 

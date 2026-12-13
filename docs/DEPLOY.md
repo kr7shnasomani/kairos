@@ -1,7 +1,7 @@
 # Deploying Kairos
 
-The website runs on Vercel. The backend runs on one AWS EC2 server in Mumbai (`ap-south-1`). The API and the connector
-also run on AWS Lambda as private copies, ready to take over ([§18](#18-aws-lambda)).
+The website runs on Vercel, and since 13 December 2026 its API and the connector run on AWS Lambda ([§18](#18-aws-lambda)).
+Search and the background workers run on one AWS EC2 server. Both are in Mumbai (`ap-south-1`).
 
 | To do this | Run |
 |---|---|
@@ -10,7 +10,7 @@ also run on AWS Lambda as private copies, ready to take over ([§18](#18-aws-lam
 | Deploy the website without a push | `make deploy-frontend` (a push to `main` also deploys it) |
 | Change a live setting | `printf %s "$value" \| tools/settings.sh set NAME`, then `make deploy-backend` |
 | Open a shell on the server | `ssh kairos-ssm` ([§17](#17-ssh-without-an-ip-rule-session-manager)) |
-| Read the API's log on the server | `ssh kairos-ssm 'docker logs -f --tail 100 kairos-backend-api'` |
+| Read the API's log | `aws logs tail /aws/lambda/kairos-api --follow --region ap-south-1` |
 
 Sections 4 to 12 build the whole thing from nothing. Skip them for daily work.
 
@@ -40,9 +40,9 @@ Sections 4 to 12 build the whole thing from nothing. Skip them for daily work.
 ```
 Browser ──► https://kairos.deterium.xyz            Vercel: Next.js website
    │
-   └──────► https://kairos-deterium.duckdns.org     EC2: Caddy :443 ──► FastAPI :8000
-                 ├─ Celery, Temporal (with its Postgres), two Temporal workers, OPA, Go connector, Elasticsearch
-                 └─ Redis Cloud, Supabase, Neo4j Aura, Qdrant Cloud, Grafana Cloud and the model providers (hosted)
+   └──────► Lambda: the API with OPA, and the Go connector
+                 ├─ EC2, behind Caddy :443: Elasticsearch, Temporal (with its Postgres), two Temporal workers, Celery
+                 └─ Aurora DSQL, Redis Cloud, Supabase, Neo4j Aura, Qdrant Cloud, Grafana Cloud and the model providers (hosted)
 ```
 
 | | |
@@ -52,7 +52,8 @@ Browser ──► https://kairos.deterium.xyz            Vercel: Next.js website
 | Server | EC2 `i-012800d81f549557b`, `t3a.medium`, Ubuntu 24.04, 30 GB gp3 |
 | Address | Elastic IP `3.7.186.159`, DuckDNS name `kairos-deterium`. Caddy renews the Let's Encrypt certificate |
 | Open ports | 80 and 443 only |
-| Running | The 10 services `make prod` starts |
+| API | A Lambda address: `API_URL` in `tools/_deploy_common.sh` |
+| Running on the server | The 7 services `make prod` starts: Elasticsearch, Temporal and its Postgres, two Temporal workers, Celery, Caddy |
 
 Elasticsearch stays on the server: it is small (about 900 MiB of memory), Elastic Cloud has no free tier, and without it
 search loses exact tag and part-number matches.
@@ -78,7 +79,8 @@ AWS on-demand prices for Mumbai, a month of 730 hours, checked on 28 September 2
 14 September 2027. The account is on the Paid plan: after the credit, the card is charged. That is why the backend is moving
 to free services (§18).
 
-**Memory.** Measured on the server under load: containers 1.93 GiB, the whole machine 2.37 GiB of 3.7 GiB.
+**Memory.** Measured under load while the API was still there: containers 1.93 GiB, the whole machine 2.37 GiB of 3.7 GiB. Without it,
+at rest, the containers use 1.1 GiB.
 
 - 4 GiB is the smallest size that works. A 2 GiB server was tested and does not fit, even without the small services.
 - Elasticsearch must keep its 512 MB heap (`docker-compose.yml`); on its default it grows to fill the machine.
@@ -99,7 +101,7 @@ You need an AWS account, a GitHub account (DuckDNS signs in with it), a Vercel a
 
 **The demo login is public on purpose.** "Explore the live demo" on the login page signs in as `demo@kairos.local`, whose
 password is built into the website. Its role may write only to the showcase plant (`docs/demo-data.md`). Never point the button at
-another account: the real plant's data has no backup.
+another account: the real plant's data has no automatic backup.
 
 ---
 
@@ -135,7 +137,7 @@ Open the [launch page for Mumbai](https://ap-south-1.console.aws.amazon.com/ec2/
 | Public IP | Enable |
 | Security group | HTTP 80 and HTTPS 443 from `0.0.0.0/0`, SSH 22 from **My IP** until §17 is set up. Nothing else, ever |
 | Storage | 30 GiB, gp3 |
-| Advanced details | Credit specification **Standard**, metadata version **V2 only**, metadata hop limit **1** |
+| Advanced details | Credit specification **Standard**, metadata version **V2 only**, metadata hop limit **2** (with 1, a container cannot reach the role it signs in to DSQL with) |
 
 The wizard may name the security group `launch-wizard-1` whatever you type.
 
@@ -206,6 +208,7 @@ These must differ from a development `.env`. Make each random value with `openss
 | `CONNECTOR_SHARED_SECRET` | random | The connector answers nothing but `/health` without it, and refuses to start on the default |
 | `MOC_WEBHOOK_SECRET` | random | Signs the plant's change-approval calls (`API.md`, `POST /governance/moc/webhook`) |
 | `SUPABASE_JWT_SECRET` | from Supabase | The API refuses to start without it |
+| `DSQL_ENDPOINT` | the cluster's address | Blank puts the tables back on Supabase ([DATABASE.md](./DATABASE.md#aurora-dsql)) |
 | `CORS_ORIGINS` | `["https://kairos-deterium.vercel.app","https://kairos.deterium.xyz"]` | Every address the website is served from |
 | `RATE_LIMIT_PER_MINUTE` | `600` | Per address. Vercel's own page renders come from a few shared addresses, so the default 120 is too low |
 | `KAIROS_DOMAIN` | `kairos-deterium.duckdns.org` | Caddy's certificate |
@@ -228,24 +231,24 @@ On a running server, stop `kairos-elasticsearch` before the second command. Then
 cd ~/kairos && make prod
 ```
 
-Always use `make prod`. A bare `docker compose up` also tries to build the website, which is not there.
+It leaves out the API, OPA and the connector, which run on Lambda (§18). Always use `make prod`. A bare `docker compose up` also tries to build the website, which is not there.
 
 ---
 
 ## 11. Verify
 
 ```bash
-curl -s https://kairos-deterium.duckdns.org/health/
+curl -s "$(bash -c '. tools/_deploy_common.sh; echo $API_URL')/health/"
 ```
 
-It answers JSON over a valid certificate. `/health`, `/docs` and `/openapi.json` are public; `/health/detailed` needs a login. On the server,
+It answers JSON. `/health`, `/docs` and `/openapi.json` are public; `/health/detailed` needs a login. On the server,
 `docker compose -f docker-compose.yml --profile prod ps` should show every service running and none unhealthy.
 
 ```bash
-curl -sI https://kairos-deterium.duckdns.org/health/ | grep -iE "strict-transport|x-frame|x-content-type|referrer|^server"
+curl -s -o /dev/null -w '%{http_code}\n' https://es.kairos-deterium.duckdns.org/
 ```
 
-Four security headers and no `Server` line. Caddy also refuses a request over 30 MB (the API's own upload limit is 25 MB).
+`401`: the certificate is valid and the search index is locked. The bare `kairos-deterium.duckdns.org` answers 502, because the API is not on the server.
 
 ---
 
@@ -259,10 +262,10 @@ Build Step** on: the public `/docs` pages are built from the repository's `docs/
 
    | Name | Value |
    |---|---|
-   | `NEXT_PUBLIC_API_URL`, `API_INTERNAL_URL` | `https://kairos-deterium.duckdns.org` |
+   | `NEXT_PUBLIC_API_URL`, `API_INTERNAL_URL` | `API_URL` from `tools/_deploy_common.sh`. Add a `NEXT_PUBLIC_` one with `--type config`: Vercel refuses to change one stored as a Secret |
    | `NEXT_PUBLIC_AUTH_STRICT` | `true` |
    | `NEXT_PUBLIC_DEMO_EMAIL`, `NEXT_PUBLIC_DEMO_PASSWORD` | The demo account. Blank hides the demo button |
-   | `NEXT_PUBLIC_SUPABASE_URL` | Not set yet. The switch to Lambda needs it (§18) |
+   | `NEXT_PUBLIC_SUPABASE_URL` | The Supabase address. Files over 4 MB go straight to storage (§18) |
 
 2. **Rebuild** with `make deploy-frontend`. `NEXT_PUBLIC_*` values are fixed at build time; without them the site calls `http://localhost:8000`.
 3. **Allow the website's address** in `CORS_ORIGINS` (§9). A missing one fails every browser call while `/health/` still answers.
@@ -273,7 +276,7 @@ Build Step** on: the public `/docs` pages are built from the repository's `docs/
 
 ## 13. Never run on the server
 
-The server is connected to the stores that hold the golden dataset, which has no backup. These write to them:
+The server is connected to the stores that hold the golden dataset, which has no automatic backup. These write to them:
 
 - `make seed`, `make load-dataset`, `make init-all`, `make purge-test-data`, `make nuke`
 - the write scripts in `backend/scripts/`
@@ -286,7 +289,7 @@ The server is connected to the stores that hold the golden dataset, which has no
 **Roll back:** the steps are in the header of `tools/deploy_backend.sh`.
 
 **Stop for a while:** EC2 → Instances → `kairos-backend` → Instance state → Stop. The disk and the address still cost $0.21 a day.
-Nothing is lost. Every page of the website then shows "backend unreachable".
+Nothing is lost. The website stays up, but search loses exact matches, and documents, voice notes and briefs wait until it is back.
 
 **Start again:** Instance state → Start, then wait two minutes. Every container starts by itself. After a long pause also check the AWS credit,
 that Supabase and Qdrant are not paused, and that `.github/workflows/uptime.yml` is enabled: it queries Neo4j daily, which otherwise
@@ -327,7 +330,7 @@ read back, so the check sees only that the names exist.
 | The API stops at start with a settings error | A setting in §9 is missing or still a default. The message names it |
 | `kairos-backend-go` stops with "refusing to start" | `CONNECTOR_SHARED_SECRET` (or `INTERNAL_API_KEY`) is unset or still the default |
 | Every user is `field_worker` and gets 403 | The accounts have no role in `app_metadata`: run `scripts/migrate_roles_to_app_metadata.py`, dry run first |
-| `/health` fails outside but works on the server | Ports 80 or 443 are closed, or DuckDNS has the wrong address. Certificate errors are in `docker logs kairos-caddy` |
+| The API cannot reach Elasticsearch or Temporal | Ports 80 or 443 are closed, or DuckDNS has the wrong address. Certificate errors are in `docker logs kairos-caddy` |
 | CORS error in the browser | The website's address is missing from `CORS_ORIGINS`, or the API was not restarted after the change |
 | The Copilot says "Failed to fetch" | A redirect went to `http://`. `curl -sI ".../search?q=x"` must show an `https://` location; the flag that does it is `--forwarded-allow-ips` in `backend/Dockerfile` |
 | Asset search and exact matches are empty | The search index was not restored (§10) |
@@ -358,7 +361,7 @@ AWS carries the SSH connection, so port 22 stays closed and your address does no
 
 | Piece | What it is |
 |---|---|
-| Server role `kairos-ec2-ssm` | `AmazonSSMManagedInstanceCore`, so the server registers with Session Manager |
+| Server role `kairos-ec2-ssm` | `AmazonSSMManagedInstanceCore`, so the server registers with Session Manager, and the policy `kairos-dsql` (`dsql:DbConnect` on the cluster), so the workers can open the database |
 | IAM user `kairos-deploy`, policy `kairos-ssm-deploy` | May only open an SSH session to this one server |
 | Its access key | `aws configure --profile kairos-deploy`, region `ap-south-1`. Never in `.env` or git |
 | Plugin | `brew install --cask session-manager-plugin` |
@@ -386,22 +389,20 @@ The deploy scripts use this alias when it exists. To take access away, deactivat
 | Part | State |
 |---|---|
 | 1. Redis on Redis Cloud, settings in Parameter Store | Live |
-| 2. The API with OPA (`kairos-api`) and the connector (`kairos-connector`) on Lambda | Deployed and checked. Private: they answer only this AWS account |
-| 3. [The switch](#the-switch): the website uses them | Waits for the owner |
-| 4. Remove the API, OPA and connector containers from the server | A few quiet days after part 3 |
-| 5. New homes for Elasticsearch, Temporal and Celery, which must run all the time | Decide by **1 March 2027** |
+| 2. The API with OPA (`kairos-api`) and the connector (`kairos-connector`) on Lambda | Live |
+| 3. [The switch](#the-switch): the website uses them | Done on 13 December 2026 |
+| 4. Remove the API, OPA and connector containers from the server | Done on 13 December 2026 |
+| 5. Elasticsearch, Temporal and Celery | They stay on the server. After the AWS credit ends, about 11 April 2027, it costs about $24 a month: see [status.md](status.md#open-work) |
 
 ```
-After the switch:
-
 Browser ──► Vercel (website)
    ├──────► Lambda kairos-api  [API + OPA]  ◄── kairos-wake, every 5 minutes
-   │            ├─► Supabase, Neo4j Aura, Qdrant Cloud, Redis Cloud, model providers
+   │            ├─► Aurora DSQL, Supabase, Neo4j Aura, Qdrant Cloud, Redis Cloud, model providers
    │            ├─► es.KAIROS_DOMAIN        password     ─┐
    │            └─► temporal.KAIROS_DOMAIN  certificate  ─┤
    └──────► Supabase Storage (files over 4 MB)            ▼
             Lambda kairos-connector              EC2: Caddy ─► Elasticsearch, Temporal
-                                                      Celery and Temporal workers ─► Redis Cloud
+                                                      Celery and Temporal workers ─► Redis Cloud, Aurora DSQL
 ```
 
 ### Build and deploy
@@ -458,17 +459,23 @@ Neither has a lock of its own, so Caddy is the lock ([`infra/caddy/stores`](../i
 
 ### The switch
 
+Done on 13 December 2026, in these steps. The demo login, every page of the app, System Health (11 of 11 APIs, 8 of 8 dependencies)
+and a Copilot answer worked on the live site, with no failed call. A file over 4 MB has not been uploaded through the live site, because that writes to storage.
+
 1. `tools/lambda_deploy.sh --open` lets anyone call both functions and prints their addresses. The API checks sign-in itself, the connector its shared secret.
 2. Put the API's address in `API_URL` in `tools/_deploy_common.sh`, then `make deploy-backend`.
 3. In Vercel set `NEXT_PUBLIC_API_URL` and `API_INTERNAL_URL` to it and `NEXT_PUBLIC_SUPABASE_URL` to the Supabase address, then `make deploy-frontend`.
 4. Import both files in `infra/grafana/dashboards-import/` over the live dashboards, which still count request metrics Lambda does not send.
 5. Check `make sync-check`, the connector status page, a demo login and one Copilot answer.
 
-**Way back:** the old values in Vercel and in `API_URL`, `tools/lambda_deploy.sh --close`, and both deploys again.
+Then the old containers went: `PROD_API` is blank in the Makefile, and `make prod-api-stop` on the server removed them. Caddy stays, as the lock.
+Loading a dataset or starting with empty Elasticsearch indices needs `make prod-api` on the server for a while, then `make prod-api-stop`.
 
-**A few quiet days later** (part 4): blank `PROD_API` in the Makefile, `make deploy-backend`, then `make prod-api-stop` on the server. Caddy stays, as the lock.
-After that, loading a dataset or starting with empty Elasticsearch indices needs `make prod-api` on the server for a while, then `make prod-api-stop`.
-To go back from there, restore `PROD_API` before `make prod`.
+**Way back:**
+
+1. Name the three services in `PROD_API` (the Makefile says which), put `https://kairos-deterium.duckdns.org` in `API_URL`, and run `make deploy-backend`.
+2. Put the same address in both API variables in Vercel, then `make deploy-frontend`.
+3. `tools/lambda_deploy.sh --close`.
 
 ### Risks
 

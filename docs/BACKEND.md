@@ -43,6 +43,8 @@ Use these in a route:
 
 The Supabase client uses the service key, which skips row security. So a route that forgets `site_scope` or `tenant.scope` shows everything. Never sign a user in with that client: make a new one with the anon key.
 
+Every Supabase client is adjusted in one place, `api/supabase_http.py`, which loads with the `api` package. It is also where every table call is sent to Aurora DSQL ([DATABASE.md](./DATABASE.md#aurora-dsql)).
+
 Workers and the connector call the API with `INTERNAL_API_KEY` as their token. It counts as an admin and is checked without Supabase.
 
 ### What each role may do
@@ -179,7 +181,7 @@ only through `trusted_topology`, which leaves out examples, replaced drawings an
 ### Large files
 
 AWS Lambda accepts requests up to about 4.5 MB of file, so the browser can send a file straight to storage with a one-time link (`uploads`). The API then reads it from `uploads/<user>/`, removes it there and stores the checked copy. This is on when the
-website is built with `NEXT_PUBLIC_SUPABASE_URL`.
+website is built with `NEXT_PUBLIC_SUPABASE_URL`, as the live one is.
 
 ## Interviews
 

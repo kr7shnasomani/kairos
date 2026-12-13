@@ -18,6 +18,8 @@ from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
 
+import api  # noqa: F401  every Supabase client here must go through api/supabase_http.py
+
 log = structlog.get_logger(__name__)
 
 DEFAULT_RETRY = RetryPolicy(

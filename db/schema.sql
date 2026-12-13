@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS operational_events (
 CREATE INDEX IF NOT EXISTS idx_events_type     ON operational_events(event_type);
 CREATE INDEX IF NOT EXISTS idx_events_asset    ON operational_events(asset_id);
 CREATE INDEX IF NOT EXISTS idx_events_occurred ON operational_events(occurred_at DESC);
-CREATE INDEX IF NOT EXISTS idx_events_compound ON operational_events(compound_event_id);
+CREATE INDEX IF NOT EXISTS idx_events_compound ON operational_events(compound_event_id) WHERE compound_event_id IS NOT NULL;
 
 -- ── Proactive briefs (Layer 8) ──────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS briefs (
@@ -231,7 +231,7 @@ CREATE TABLE IF NOT EXISTS elicitation_sessions (
     work_order_id TEXT NOT NULL,
     asset_id      TEXT REFERENCES assets(asset_id),
     questions     JSONB NOT NULL DEFAULT '[]',
-    status        TEXT NOT NULL CHECK (status IN ('pending', 'questions_ready', 'completed')),
+    status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'questions_ready', 'completed')),
     triggered_by  TEXT,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -241,14 +241,14 @@ CREATE INDEX IF NOT EXISTS idx_elicitation_wo ON elicitation_sessions(work_order
 -- ── NER active-learning annotations (Layer 3, migration 006) ────────────────
 CREATE TABLE IF NOT EXISTS ner_annotations (
     id             UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    document_id    TEXT REFERENCES documents(document_id),
-    entity_text    TEXT,
-    entity_type    TEXT,
+    document_id    TEXT NOT NULL REFERENCES documents(document_id),
+    entity_text    TEXT NOT NULL,
+    entity_type    TEXT NOT NULL,
     corrected_type TEXT,
-    is_correct     BOOLEAN,
+    is_correct     BOOLEAN NOT NULL,
     span_start     INTEGER,
     span_end       INTEGER,
-    annotated_by   TEXT,
+    annotated_by   TEXT NOT NULL,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_ner_document ON ner_annotations(document_id);
@@ -258,9 +258,9 @@ CREATE INDEX IF NOT EXISTS idx_ner_wrong    ON ner_annotations(corrected_type) W
 -- ── SPC circuit breaker (Layer 7, migration 007) ────────────────────────────
 CREATE TABLE IF NOT EXISTS extraction_overrides (
     id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    asset_class   TEXT,
+    asset_class   TEXT NOT NULL,
     document_id   TEXT,
-    override_type TEXT CHECK (override_type IN ('manual_correction', 'quarantine_rejection', 'annotation_correction')),
+    override_type TEXT NOT NULL CHECK (override_type IN ('manual_correction', 'quarantine_rejection', 'annotation_correction')),
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_overrides_class ON extraction_overrides(asset_class, created_at DESC);
@@ -268,9 +268,9 @@ CREATE INDEX IF NOT EXISTS idx_overrides_class ON extraction_overrides(asset_cla
 -- ── Plant operating state (Layer 8, migration 011) ──────────────────────────
 CREATE TABLE IF NOT EXISTS plant_operating_states (
     id         UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    site_id    TEXT,
-    state      TEXT CHECK (state IN ('normal', 'turnaround', 'shutdown', 'emergency')),
-    set_by     TEXT,
+    site_id    TEXT NOT NULL,
+    state      TEXT NOT NULL CHECK (state IN ('normal', 'turnaround', 'shutdown', 'emergency')),
+    set_by     TEXT NOT NULL,
     set_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ
 );
@@ -279,13 +279,13 @@ CREATE INDEX IF NOT EXISTS idx_plant_state_site ON plant_operating_states(site_i
 -- ── Layer 0 validation corpus (migration 014) ───────────────────────────────
 CREATE TABLE IF NOT EXISTS validation_corpus (
     id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    document_id TEXT,
-    entity_text TEXT,
-    entity_type TEXT,
+    document_id TEXT NOT NULL,
+    entity_text TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
     span_start  INTEGER,
     span_end    INTEGER,
-    authority   TEXT CHECK (authority IN ('human_promotion', 'annotation_correction')),
-    promoted_by TEXT,
+    authority   TEXT NOT NULL CHECK (authority IN ('human_promotion', 'annotation_correction')),
+    promoted_by TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_corpus_entity   ON validation_corpus(entity_type);
@@ -294,25 +294,25 @@ CREATE INDEX IF NOT EXISTS idx_corpus_document ON validation_corpus(document_id)
 -- ── Off-boarding interview series (Layer 9 / Flow D, migration 013) ──────────
 CREATE TABLE IF NOT EXISTS offboarding_sessions (
     id                    UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    personnel_id          TEXT,
-    personnel_email       TEXT,
-    retirement_date       DATE,
-    total_sessions        INT DEFAULT 6,
-    session_interval_days INT DEFAULT 12,
-    status                TEXT CHECK (status IN ('scheduled', 'in_progress', 'completed', 'cancelled')),
-    created_by            TEXT,
+    personnel_id          TEXT NOT NULL,
+    personnel_email       TEXT NOT NULL,
+    retirement_date       DATE NOT NULL,
+    total_sessions        INT NOT NULL DEFAULT 6,
+    session_interval_days INT NOT NULL DEFAULT 12,
+    status                TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'in_progress', 'completed', 'cancelled')),
+    created_by            TEXT NOT NULL,
     created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS offboarding_session_items (
     id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    session_id          UUID REFERENCES offboarding_sessions(id) ON DELETE CASCADE,
-    session_number      INT,
-    equipment_family    TEXT,
-    focus_failure_modes TEXT[],
-    status              TEXT CHECK (status IN ('pending', 'questions_ready', 'completed')),
+    session_id          UUID NOT NULL REFERENCES offboarding_sessions(id) ON DELETE CASCADE,
+    session_number      INT NOT NULL,
+    equipment_family    TEXT NOT NULL,
+    focus_failure_modes TEXT[] DEFAULT '{}',
+    status              TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'questions_ready', 'completed')),
     questions           JSONB DEFAULT '[]',
-    scheduled_for       TIMESTAMPTZ,
+    scheduled_for       TIMESTAMPTZ NOT NULL,
     completed_at        TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_offboarding_items_session ON offboarding_session_items(session_id);

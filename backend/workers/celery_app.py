@@ -8,6 +8,8 @@ from celery import Celery
 from celery.schedules import crontab
 from celery.signals import worker_process_init
 
+import api  # noqa: F401  every Supabase client a task makes must go through api/supabase_http.py
+
 broker_url = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/1")
 result_backend = os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6379/1")
 

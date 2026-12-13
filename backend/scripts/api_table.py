@@ -30,6 +30,7 @@ ROLES = ("field_worker", "engineer", "reliability", "compliance", "demo")  # adm
 
 # Replies built somewhere other than the route: the function that builds it, or the answer in words.
 BUILT_BY = {
+    "POST /health/warm": "`neo4j`, and `dsql` when it is in use",
     "GET /health/connectors": "`connectors`, `active_count`, `serving_historian`",
     "GET /auth/me": "`user_id`, `email`, `role`, `site_id`",
     "GET /assets/{asset_id}/aliases": "A list of rows from `asset_alias_map`",

@@ -192,10 +192,10 @@ Returns 200 if the API process is alive.
 
 #### `POST /health/warm`
 
-Keeps a Lambda copy and its Neo4j connection ready (docs/DEPLOY.md § AWS Lambda).
+Keeps a Lambda copy and its Neo4j and DSQL connections ready (docs/DEPLOY.md § AWS Lambda).
 
 - **Who:** Open
-- **Returns:** `neo4j`
+- **Returns:** `neo4j`, and `dsql` when it is in use
 
 #### `GET /health/detailed`
 

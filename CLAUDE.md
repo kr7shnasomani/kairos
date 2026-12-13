@@ -8,7 +8,7 @@
 
 > ## 🛑 NEVER WRITE TO A CLOUD STORE
 >
-> **Do not create, modify or delete data in Supabase, Neo4j Aura, Qdrant Cloud or Elasticsearch —
+> **Do not create, modify or delete data in Aurora DSQL, Supabase, Neo4j Aura, Qdrant Cloud or Elasticsearch —
 > ever — without the user explicitly asking for that specific write in that specific session.**
 > These hold the **golden dataset**, every benchmark figure is measured against it, and there is no
 > backup. "It's just a backfill / re-index / one-off script" is exactly the thing this forbids.
@@ -98,7 +98,7 @@ Full manifest with descriptions: `.claude/SKILL_MANIFEST.md`
 
 ## Stack
 
-**Backend:** FastAPI (Python 3.12) · **Neo4j Aura (cloud)** · **Qdrant Cloud** · ES 8.13 · Redis 7.2 · Temporal · Celery · Go 1.26 (Gin) · OPA · **OTEL → Grafana Cloud** · Supabase (Postgres + Storage + Auth)  
+**Backend:** FastAPI (Python 3.12) · **Neo4j Aura (cloud)** · **Qdrant Cloud** · ES 8.13 · Redis 7.2 · Temporal · Celery · Go 1.26 (Gin) · OPA · **OTEL → Grafana Cloud** · **Aurora DSQL** (the live site's tables, `api/dsql.py`, [`docs/DATABASE.md`](docs/DATABASE.md#aurora-dsql)) · Supabase (Storage + Auth, and the tables when `DSQL_ENDPOINT` is blank, as on a development machine)  
 **Frontend:** Next.js 16 · React 19 · Tailwind CSS **v4** (not v3) · TypeScript strict · `node:24-alpine`  
 **Models (cloud only):** LLM → Nemotron 3 Super 120B on Nebius Token Factory (`nvidia/nemotron-3-super-120b-a12b`, paid), then Nemotron 3 Ultra 550B on NIM (`nvidia/nemotron-3-ultra-550b-a55b`, free), thinking off | NER → NIM `meta/llama-3.2-11b-vision-instruct` | OCR → NIM `nvidia/nemotron-ocr-v2` | Embed → Jina `jina-embeddings-v3` | STT → Groq `whisper-large-v3` — names in `.env`  
 **Synthesis cascade:** Nebius Token Factory → NIM → OpenRouter → Gemini → Ollama, built by `services/model_providers.py` (`synthesis_cascade`). A tier with no API key is not in the list. **`NEBIUS_TOKEN_FACTORY_API_KEY` is set in the local `.env` and on the server, so every answer, RCA run and MoC draft spends credits;** comment the line out to use the free NIM model, with no code change. `tokenfactory` and `nim` both count as the pinned model; an OpenRouter or Gemini answer marks a benchmark run SUSPECT. `NVIDIA_NIM_TIMEOUT=60` **must stay under** the frontend's 90 s budget for `POST /search/synthesize`.  
@@ -166,7 +166,7 @@ Full list: `make help` and [`docs/INFRA.md`](docs/INFRA.md#commands). Gotcha reb
 - **Site scope comes from the token, never the query string** — `dependencies.site_scope`. A blank `site_id` means *no* rows, not *all* rows.
 
 ### Both
-- **NEVER modify or delete data in a cloud store.** Supabase (`ernffgrvdcikwwhkhiix`), Neo4j Aura and
+- **NEVER modify or delete data in a cloud store.** Aurora DSQL, Supabase (`ernffgrvdcikwwhkhiix`), Neo4j Aura and
   Qdrant Cloud hold the demo/golden data and have **no local equivalent** — `docker-compose.yml` has
   no local Supabase (its one postgres is Temporal's), so a bad delete is unrecoverable. Reads are
   fine. Standing user instruction, 2026-08-23. Two traps: (1) `backend/scripts/purge_test_data.py`

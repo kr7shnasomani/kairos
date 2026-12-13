@@ -30,6 +30,10 @@ qdrant-client==1.16.2
 elasticsearch==8.19.3
 redis==6.4.0
 supabase==2.34.1
+# Aurora DSQL (api/dsql.py). asyncpg and not psycopg: psycopg 3.2 (libpq 17.6) hung on some DSQL reply sizes.
+# botocore signs the short-lived password.
+asyncpg==0.32.0
+botocore==1.44.19
 
 # --- Async Task Queue ---
 # The extra makes the resolver hold `redis` to the range kombu supports. Without it celery 5.7 resolved

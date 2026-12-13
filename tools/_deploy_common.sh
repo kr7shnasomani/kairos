@@ -11,7 +11,7 @@ if ssh -G kairos-ssm 2>/dev/null | grep -qi '^proxycommand '; then _default_serv
 else _default_server=ubuntu@kairos-deterium.duckdns.org; fi
 SERVER="${KAIROS_SERVER:-$_default_server}"
 SERVER_HOST=kairos-deterium.duckdns.org       # Caddy on the server; es. and temporal. in front of it are the stores
-API_URL="${KAIROS_API_URL:-https://$SERVER_HOST}" # the API the website calls
+API_URL="${KAIROS_API_URL:-https://7klqqlekq5wzsllzoxg5sdixia0jxcrf.lambda-url.ap-south-1.on.aws}" # the API the website calls, on Lambda; on the server it is https://$SERVER_HOST
 WEB_URL="${KAIROS_WEB_URL:-https://kairos.deterium.xyz}"
 VERCEL_SCOPE="${KAIROS_VERCEL_SCOPE:-kr1shnasomani-preview}"
 SSH_OPTS=(-i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=20)

@@ -512,7 +512,7 @@ Cross-site pattern detection requires knowledge to flow from local data planes t
 | Layer | Tool | Notes |
 |-------|------|-------|
 | Document vault | **Supabase Storage** | S3-compatible, free tier, stores all original files immutably |
-| Relational DB | **Supabase PostgreSQL** | Auth, workflows, review queues, audit logs — all in one |
+| Relational DB | **Aurora DSQL** | Workflows, review queues, audit logs. PostgreSQL without a server to run, signed in to with an AWS role ([DATABASE.md](./DATABASE.md#aurora-dsql)) |
 | Knowledge graph | **Neo4j** | Cloud (Neo4j Aura); property graph with Cypher. Local `kairos-neo4j` profile-gated for dev/test |
 | Vector search | **Qdrant** | Cloud (Qdrant Cloud); payload filtering handles keyword needs alongside semantic search. Local `kairos-qdrant` profile-gated |
 | Exact search | **Elasticsearch** (Docker) | Tag numbers, clause references, document ID lookup |
@@ -593,8 +593,8 @@ services (default, 12): frontend, backend-api, backend-go,
 
 One command starts the entire local stack.
 
-**In production** the website is on Vercel and the stores are hosted services. The backend runs on one EC2 server, and its API, OPA and Go connector are
-moving to AWS Lambda. The status, the layout and the reasons are in [`DEPLOY.md`](./DEPLOY.md).
+**In production** the website is on Vercel and the stores are hosted services. The API, OPA and Go connector run on AWS Lambda, and
+Elasticsearch, Temporal and Celery on one EC2 server. The status, the layout and the reasons are in [`DEPLOY.md`](./DEPLOY.md).
 
 ---
 

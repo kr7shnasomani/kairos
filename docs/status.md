@@ -4,8 +4,8 @@ What is open, what is decided, what is accepted, and what will bite you. Nothing
 [`benchmark/RESULTS.md`](../benchmark/RESULTS.md), tests in [`TESTS.md`](./TESTS.md), hosting in [`DEPLOY.md`](./DEPLOY.md).
 **Delete a row when it is done.** Link to a section here, never to a row.
 
-**Today (13 December 2026):** every layer is built and live at [kairos.deterium.xyz](https://kairos.deterium.xyz). The API and the connector also run on AWS Lambda as
-private copies, waiting for the switch.
+**Today (13 December 2026):** every layer is built and live at [kairos.deterium.xyz](https://kairos.deterium.xyz). The API and the connector run
+on AWS Lambda, the rest of the backend on one EC2 server.
 
 - [Open work](#open-work)
 - [Settled decisions](#settled-decisions)
@@ -22,10 +22,8 @@ private copies, waiting for the switch.
 
 | What | Why it waits |
 |---|---|
-| Move the website to the API on Lambda ([`DEPLOY.md` §18](./DEPLOY.md#the-switch)) | Owner picks the day |
-| Choose homes for Elasticsearch, Temporal and Celery by **1 March 2027** | The AWS credit that pays for the server ends about 11 April 2027 |
+| Approve each next step of the move off Supabase and Vercel: files to S3 with CloudFront's free plan, then login to Cognito, then the website to Amplify, then closing the old accounts | The tables moved to [Aurora DSQL](./DATABASE.md#aurora-dsql) on 13 December 2026. The old tables stay on Supabase, untouched, until the owner is happy. Redis Cloud, Elasticsearch, Celery and Temporal stay where they are (owner's decisions), so the server stays too: about $24 a month once the AWS credit ends, about 11 April 2027 |
 | Apply `db/migrations/020_document_hash_per_plant.sql` | Cloud schema change. Until then, a file a demo visitor uploads first cannot be uploaded to the real plant (409) |
-| Set the server's metadata hop limit to 1 (EC2 → Modify instance metadata options) | Until then a container can read the server's AWS role |
 | Rotate the Qdrant key | Owner does it later |
 | Move the demo dates before a presentation: `make redate-demo`, then with `APPLY=1` | Writes to the cloud stores |
 | Rewrite stored briefs that still have old body text | Writes to the cloud stores |
@@ -142,6 +140,7 @@ A row earns its place only if it can still happen. Find the symptom, read the fi
 | Symptom or trap | What to know |
 |---|---|
 | Anything that writes | There is no local Supabase, so every write reaches the shared cloud data. `make nuke` clears only local volumes |
+| A change made on the local stack does not show on the live site, or the other way round | Their tables are in different databases: [DATABASE.md](./DATABASE.md#aurora-dsql) |
 | The purge script | `purge_test_data.py` runs at the end of every test session unless `KAIROS_SKIP_TEST_CLEANUP=1`. It matches by **prefix**, so every prefix must end in `-`: a bare `DOC-X` once matched real documents. `tests/test_purge_safety.py` guards this |
 | A new fixture that creates records | Add its prefix to `purge_test_data.py` and to `TEST_ASSET_PREFIXES` in `services/corpus.py` in the same change |
 | A test passes alone and fails in a full run | Event deduplication: the same asset within 10 minutes. Use the `fresh_asset_id` fixture |

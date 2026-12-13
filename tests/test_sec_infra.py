@@ -134,7 +134,7 @@ def test_compose_hardening():
 
 
 def test_the_server_runs_without_the_api_once_it_lives_on_lambda():
-    """`make prod PROD_API=` leaves these out; a `depends_on` on one of them would start it again."""
+    """`make prod` leaves these out; a `depends_on` on one of them would start it again."""
     services = yaml.safe_load(_read("docker-compose.yml"))["services"]
     elsewhere = {"kairos-opa", "kairos-backend-api", "kairos-backend-go", "kairos-redis"}
     for name in ("elasticsearch", "temporal-postgres", "temporal", "celery-worker", "temporal-activity-worker", "elicitation-worker", "caddy"):

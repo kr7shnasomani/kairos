@@ -44,19 +44,23 @@ async def health_check() -> HealthResponse:
 
 
 @router.post("/warm", summary="Scheduled wake-up call", include_in_schema=False)
-async def warm(neo4j: Neo4jDep) -> dict[str, str]:
-    """Keeps a Lambda copy and its Neo4j connection ready (docs/DEPLOY.md § AWS Lambda).
+async def warm(neo4j: Neo4jDep, settings: SettingsDep) -> dict[str, str]:
+    """Keeps a Lambda copy and its Neo4j and DSQL connections ready (docs/DEPLOY.md § AWS Lambda).
 
-    The answer waits for Neo4j, because Lambda freezes the copy as soon as it has replied. Public like
-    `/health/`, and one `RETURN 1` is all it does. A failure is logged, not raised: the next call
-    comes in a few minutes.
+    The answer waits for both, because Lambda freezes the copy as soon as it has replied. Public like
+    `/health/`, and one `RETURN 1` and one `SELECT 1` are all it does. Replies `ok` or `error` for each:
+    a failure is logged, not raised, because the next call comes in a few minutes.
     """
-    try:
-        await asyncio.wait_for(neo4j.verify_connectivity(), timeout=20)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("health.warm_failed", error=repr(exc))
-        return {"neo4j": "error"}
-    return {"neo4j": "ok"}
+    calls = {"neo4j": neo4j.verify_connectivity()}
+    if settings.DSQL_ENDPOINT:
+        from api.dsql import warm as warm_dsql
+
+        calls["dsql"] = asyncio.to_thread(warm_dsql)
+    done = await asyncio.gather(*(asyncio.wait_for(call, timeout=20) for call in calls.values()), return_exceptions=True)
+    for name, result in zip(calls, done, strict=True):
+        if isinstance(result, Exception):
+            log.warning("health.warm_failed", component=name, error=repr(result))
+    return {name: "error" if isinstance(result, Exception) else "ok" for name, result in zip(calls, done, strict=True)}
 
 
 @router.get("/detailed", summary="Detailed readiness probe")

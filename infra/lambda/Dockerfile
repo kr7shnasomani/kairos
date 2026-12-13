@@ -31,12 +31,14 @@ WORKDIR /build
 COPY requirements.txt .
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: --target python -r requirements.txt
 
-# Left out: the test tools, the PDF library (documents.py falls back to the worker's page count) and
-# grpc's code generator. Then compiled files only, because Lambda's disk is read-only: without them
-# every cold start would compile every library again.
+# Left out: the test tools, the PDF library (documents.py falls back to the worker's page count), grpc's
+# code generator, and botocore's description of every AWS service but the one api/dsql.py signs in to.
+# Then compiled files only, because Lambda's disk is read-only: without them every cold start would
+# compile every library again.
 # hadolint ignore=DL3003
 RUN cd python \
     && rm -rf bin _pytest pytest pytest_* pymupdf* fitz* grpc_tools setuptools pkg_resources _distutils_hack \
+    && find botocore/data -mindepth 1 -maxdepth 1 -type d ! -name dsql -exec rm -rf {} + \
     && find . -type d -name tests -prune -exec rm -rf {} + \
     && find . -name __pycache__ -prune -exec rm -rf {} + \
     && find . -name '*.so*' -type f -exec strip --strip-unneeded {} + \

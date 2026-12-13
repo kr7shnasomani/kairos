@@ -6,7 +6,7 @@
 # target satisfied by the directory and prints "'benchmark' is up to date" while
 # silently running nothing — exit 0, no benchmark, a green CI step that did no work.
 .PHONY: help dev prod prod-api prod-api-stop stop nuke logs ps sync-check deploy-backend deploy-frontend local-refresh \
-        init-neo4j init-qdrant init-all \
+        init-neo4j init-qdrant init-dsql init-all \
         seed load-dataset redate-demo generate-showcase load-showcase redate-showcase reset-showcase \
         purge-test-data restore-superseded wipe-local reset-local \
         test test-unit test-api test-connectors test-frontend \
@@ -29,7 +29,8 @@ help:
 	@echo "  Initialisation"
 	@echo "    make init-neo4j   Apply Neo4j schema (Cypher)"
 	@echo "    make init-qdrant  Create Qdrant collections"
-	@echo "    make init-all     Run all init scripts"
+	@echo "    make init-dsql    Create the tables on Aurora DSQL"
+	@echo "    make init-all     Run the Neo4j and Qdrant init scripts"
 	@echo ""
 	@echo "  Quality (Runs inside containers)"
 	@echo "    make check        Lint and every test that needs no stack: run before a push"
@@ -58,9 +59,9 @@ dev:
 # and a bare `up` would also try to build it. Run ON THE SERVER. Full procedure: docs/DEPLOY.md.
 PROD_SERVICES = kairos-elasticsearch kairos-temporal-postgres kairos-temporal kairos-celery-worker \
 	kairos-temporal-activity-worker kairos-elicitation-worker kairos-caddy
-# These three also run on AWS Lambda (docs/DEPLOY.md § 18). `make prod PROD_API=` leaves them out; make that
-# the default here once the website uses Lambda.
-PROD_API = kairos-opa kairos-backend-api kairos-backend-go
+# kairos-opa, kairos-backend-api and kairos-backend-go run on AWS Lambda instead (docs/DEPLOY.md § 18). To go back
+# to the server, name them here.
+PROD_API =
 PROD_COMPOSE = docker compose -f docker-compose.yml --profile prod
 
 # The API and the workers share one image, so building a worker builds it for all of them.
@@ -71,7 +72,7 @@ prod:
 	@echo "  Kairos backend (production) — reachable only through Caddy on 80/443. See docs/DEPLOY.md."
 	@echo ""
 
-# Once the API lives on Lambda: start it on the server for a while (the dataset loaders call it over the
+# The API lives on Lambda: start it on the server for a while (the dataset loaders call it over the
 # server's own network, with no upload limit), then remove it again. Run ON THE SERVER.
 prod-api:
 	$(PROD_COMPOSE) up -d kairos-opa kairos-backend-api
@@ -120,6 +121,10 @@ init-neo4j:
 
 init-qdrant:
 	$(API_RUN) kairos-backend-api python scripts/init_qdrant.py
+
+# Needs DSQL_ENDPOINT in .env, and AWS credentials in this shell.
+init-dsql:
+	$(API_RUN) -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN kairos-backend-api python scripts/init_dsql.py
 
 # Local Elasticsearch is per-machine and never synced from the cloud stores, so a fresh clone
 # always starts with an empty search index. db/snapshots/kairos-es-data.tar.gz is a checked-in

@@ -17,6 +17,7 @@ tests/test_cr_fixes.py
 tests/test_cross_functional.py
 tests/test_cross_site.py
 tests/test_document_extraction_view.py
+tests/test_dsql.py
 tests/test_event_reorder.py
 tests/test_extraction_path.py
 tests/test_form_extraction.py

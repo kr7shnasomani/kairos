@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     SUPABASE_SERVICE_ROLE_KEY: str = ""
     SUPABASE_JWT_SECRET: str = ""
     SUPABASE_STORAGE_BUCKET: str = "kairos-vault"
+    # Aurora DSQL host (<cluster>.dsql.<region>.on.aws). Set: every table is read and written there, signed in with
+    # this machine's AWS identity. Blank: Supabase. Sign-in and files use Supabase either way. See api/dsql.py.
+    DSQL_ENDPOINT: str = ""
+    DSQL_USER: str = "kairos"  # `admin` only for a person's own AWS sign-in; scripts/init_dsql.py says what each may do
 
     # -------------------------------------------------------------------------
     # Neo4j (local Docker)

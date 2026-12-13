@@ -42,7 +42,7 @@ The first minutes are slow: the frontend compiles each page on its first visit. 
 | `kairos-neo4j`, `kairos-qdrant` | 7474, 6333 | Only with `--profile local-stores` |
 | `kairos-caddy` | 80, 443 | HTTPS on the server, only with `--profile prod` |
 
-**Hosted, not in a container:** Supabase (database, files, sign-in), Neo4j Aura (graph), Qdrant Cloud (vectors), Grafana Cloud (traces and metrics) and the model
+**Hosted, not in a container:** Supabase (files, sign-in, and the tables on a development machine), Aurora DSQL (the live site's tables), Neo4j Aura (graph), Qdrant Cloud (vectors), Grafana Cloud (traces and metrics) and the model
 providers. Their keys are in `.env`.
 
 - Every port is open to your own machine only, except 3000.
@@ -132,6 +132,7 @@ The two dashboards are in `infra/grafana/dashboards-import/`. To load one, use *
 | `make verify` | Checks every layer | No |
 | `make graph-perf` | Checks that graph queries use their indexes. Run it after a schema change | No |
 | `make model-gate MODEL=<id>` | Scores an extraction model | A result row |
+| `make init-dsql` | Creates the tables on Aurora DSQL ([DATABASE.md](./DATABASE.md#aurora-dsql)) | Empty tables only |
 | `make sync-check` | Compares this machine, GitHub, the server and the website | No |
 | `make generate-showcase` | Rebuilds the showcase files in `dataset/` | Files only |
 | `make load-showcase`, `redate-showcase`, `reset-showcase`, `redate-demo` | Loads, re-dates or resets the demo data | Only with `APPLY=1` |
