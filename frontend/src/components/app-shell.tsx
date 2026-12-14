@@ -415,7 +415,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     // cache, an infinite refresh loop. Unregister any stale SW so dev self-heals.
     if ("serviceWorker" in navigator) {
       if (process.env.NODE_ENV === "production") {
-        navigator.serviceWorker.register("/sw.js").catch(() => {});
+        // Named after the API: a worker may only call the address its file's headers allowed on the day it was
+        // installed, and a browser keeps it while the file is the same. When the API moved, that worker blocked
+        // every profile read and no reload helped. Once a new one takes over, load the page again through it.
+        const worker = `/sw.js?api=${encodeURIComponent(process.env.NEXT_PUBLIC_API_URL ?? "")}`;
+        const old = navigator.serviceWorker.controller?.scriptURL;
+        if (old && !old.endsWith(worker)) {
+          navigator.serviceWorker.addEventListener("controllerchange", () => window.location.reload(), { once: true });
+        }
+        navigator.serviceWorker.register(worker).catch(() => {});
       } else {
         navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister()));
       }

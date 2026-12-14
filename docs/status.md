@@ -188,6 +188,7 @@ A row earns its place only if it can still happen. Find the symptom, read the fi
 | `next build` exits 137 | The dev container has 2 GB of memory. Build the image instead |
 | `global-error.tsx` and `not-found.tsx` | They render without the app's providers: plain `<img>`, inline styles, no app components |
 | A lint error about time or state | No `Date.now()` while rendering (use `lib/utils.ts`), and fetch inside a function in an effect |
+| "Server Unavailable" right after sign-in, while the API's log shows no `/auth/me` | The browser's old service worker was installed under headers that name an earlier API address, and blocks the call. It is registered per address now (`app-shell.tsx`), so it replaces itself. To test by hand: a visit must work in a browser that was there before the move |
 | A refresh loop from the service worker | It runs only in production. Raise `SHELL` in `public/sw.js` after changing it |
 | The build cannot load fonts | It downloads them from Google. Retry |
 

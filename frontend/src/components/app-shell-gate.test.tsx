@@ -110,4 +110,26 @@ describe("app shell session", () => {
     await open();
     expect(await screen.findByText(/copy saved on this device on .*2026/)).toBeInTheDocument();
   });
+
+  // An older worker may only call the API address of the day it was installed: it blocked every profile read once that moved.
+  it.each([
+    ["the first visit", undefined, false],
+    ["a worker for this API", "https://app.test/sw.js?api=https%3A%2F%2Fnew.test", false],
+    ["a worker from before the API moved", "https://app.test/sw.js", true],
+  ])("registers the service worker per API address, and starts again only when it replaces one: %s", async (_name, scriptURL, replaced) => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "https://new.test");
+    const register = vi.fn().mockResolvedValue({});
+    const listen = vi.fn();
+    Object.defineProperty(navigator, "serviceWorker", {
+      value: { controller: scriptURL ? { scriptURL } : null, register, addEventListener: listen, removeEventListener: vi.fn() }, configurable: true });
+    try {
+      await open();
+      expect(register).toHaveBeenCalledWith("/sw.js?api=https%3A%2F%2Fnew.test");
+      expect(listen.mock.calls.some(([event]) => event === "controllerchange")).toBe(replaced);
+    } finally {
+      vi.unstubAllEnvs();
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
 });

@@ -207,6 +207,8 @@ The service worker (`public/sw.js`) runs only in a production build. In developm
 - Pages and data come from the network first. The saved copy is used only when there is no network, and is kept per user.
 - Only interview answers are queued offline (`lib/idb.ts`). They are sent when the page loads, the network returns or the tab is opened again, and only for the person who wrote them.
 - After a change to `sw.js`, raise the number in `SHELL`, or people keep the old one.
+- It is registered with the API's address in its name. A browser holds a worker to the security headers it was installed with, so a new API address needs a new
+  worker. The page reloads once when the new one takes over.
 - If sending a queued answer fails because of the network or the server, it stays queued. If the API refuses it, it is removed and the person is told.
 - Signing in or out empties every saved copy.
 
