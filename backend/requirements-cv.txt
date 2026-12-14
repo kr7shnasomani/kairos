@@ -20,7 +20,7 @@
 # torchvision moves with it. Not install-tested: this file is not installed anywhere yet.
 torch==2.15.0
 torchvision==0.29.2
-ultralytics==8.4.226
+ultralytics==8.4.229
 layoutparser==0.3.4
 opencv-python-headless==4.9.0.80
 scipy==1.18.1
