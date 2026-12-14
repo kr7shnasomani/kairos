@@ -12,12 +12,12 @@ from pydantic import BaseModel
 
 from api.dependencies import (
     CurrentUserDep,
+    DbDep,
     ElasticsearchDep,
     Neo4jDep,
     QdrantDep,
     RedisDep,
     SettingsDep,
-    SupabaseDep,
     get_temporal_client,
     require_role,
 )
@@ -45,17 +45,21 @@ async def health_check() -> HealthResponse:
 
 @router.post("/warm", summary="Scheduled wake-up call", include_in_schema=False)
 async def warm(neo4j: Neo4jDep, settings: SettingsDep) -> dict[str, str]:
-    """Keeps a Lambda copy and its Neo4j and DSQL connections ready (docs/DEPLOY.md § AWS Lambda).
+    """Keeps a Lambda copy, its Neo4j and DSQL connections and Cognito's keys ready (docs/DEPLOY.md § AWS Lambda).
 
-    The answer waits for both, because Lambda freezes the copy as soon as it has replied. Public like
-    `/health/`, and one `RETURN 1` and one `SELECT 1` are all it does. Replies `ok` or `error` for each:
-    a failure is logged, not raised, because the next call comes in a few minutes.
+    The answer waits for all of them, because Lambda freezes the copy as soon as it has replied. Public like
+    `/health/`, and one `RETURN 1`, one `SELECT 1` and a read of Cognito's public keys are all it does. Replies
+    `ok` or `error` for each: a failure is logged, not raised, because the next call comes in a few minutes.
     """
     calls = {"neo4j": neo4j.verify_connectivity()}
     if settings.DSQL_ENDPOINT:
         from api.dsql import warm as warm_dsql
 
         calls["dsql"] = asyncio.to_thread(warm_dsql)
+    if settings.COGNITO_USER_POOL_ID:
+        from api.cognito import warm as warm_cognito
+
+        calls["cognito"] = asyncio.to_thread(warm_cognito, settings.COGNITO_USER_POOL_ID)
     done = await asyncio.gather(*(asyncio.wait_for(call, timeout=20) for call in calls.values()), return_exceptions=True)
     for name, result in zip(calls, done, strict=True):
         if isinstance(result, Exception):
@@ -71,11 +75,11 @@ async def detailed_health_check(
     es: ElasticsearchDep,
     redis: RedisDep,
     settings: SettingsDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     _user: CurrentUserDep,
 ) -> dict:
     """
-    Checks Neo4j, Qdrant, Elasticsearch, Redis, Temporal, Supabase and OPA. Answers 503 with the same
+    Checks Neo4j, Qdrant, Elasticsearch, Redis, Temporal, the database and OPA. Answers 503 with the same
     body when one of them fails.
 
     Any signed-in user: it makes five store round-trips per call, so it is not a public endpoint
@@ -88,7 +92,7 @@ async def detailed_health_check(
         "elasticsearch": "pending",
         "redis": "pending",
         "temporal": "pending",
-        "supabase": "pending",
+        "database": "pending",
         "opa": "pending",
     }
 
@@ -135,16 +139,16 @@ async def detailed_health_check(
             log.warning("health.check_failed", component="temporal", error=str(e))
             checks["temporal"] = "error"
 
-    async def check_supabase():
+    async def check_db():
         try:
             await asyncio.wait_for(
-                asyncio.to_thread(lambda: supabase.table("documents").select("document_id").limit(1).execute()),
+                asyncio.to_thread(lambda: db.table("documents").select("document_id").limit(1).execute()),
                 timeout=5,
             )
-            checks["supabase"] = "ok"
+            checks["database"] = "ok"
         except Exception as e:
-            log.warning("health.check_failed", component="supabase", error=str(e))
-            checks["supabase"] = "error"
+            log.warning("health.check_failed", component="database", error=str(e))
+            checks["database"] = "error"
 
     async def check_opa():
         try:
@@ -160,7 +164,7 @@ async def detailed_health_check(
         check_es(),
         check_redis(),
         check_temporal(),
-        check_supabase(),
+        check_db(),
         check_opa(),
     )
 

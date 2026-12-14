@@ -212,7 +212,7 @@ The service worker (`public/sw.js`) runs only in a production build. In developm
 
 ## Security headers
 
-`next.config.ts` sets them for every page. Scripts may come only from this site, and the browser may talk only to the API, and to Supabase storage when it is set. `script-src` keeps `'unsafe-inline'` because
+`next.config.ts` sets them for every page. Scripts may come only from this site, and the browser may talk only to the API, and to file storage when it is set. `script-src` keeps `'unsafe-inline'` because
 Next.js writes small scripts into each page. So never add `dangerouslySetInnerHTML` or an inline event handler.
 
 The only outside frame allowed is YouTube's cookie-less player, and only this site may use the microphone, for voice notes. `lib/security-headers.test.ts` holds the full list.

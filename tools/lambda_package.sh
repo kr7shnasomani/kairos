@@ -30,8 +30,8 @@ if ((total > 262144000)); then echo "over Lambda's 250 MiB limit" >&2; exit 1; f
 
 trap 'docker rm -f "$NAME-api" "$NAME-connector" > /dev/null 2>&1; docker rmi "$NAME-api" "$NAME-connector" > /dev/null 2>&1' EXIT
 # Neither function starts on default secrets outside development, so each gets a throwaway value.
-FAKE=(-e SUPABASE_URL=http://127.0.0.1:9 -e SUPABASE_ANON_KEY=a.b.c -e FASTAPI_URL=http://127.0.0.1:9)
-for key in INTERNAL_API_KEY APP_SECRET_KEY NEO4J_PASSWORD SUPABASE_SERVICE_ROLE_KEY SUPABASE_JWT_SECRET MOC_WEBHOOK_SECRET CONNECTOR_SHARED_SECRET; do
+FAKE=(-e DSQL_ENDPOINT=x.dsql.ap-south-1.on.aws -e S3_VAULT_HOST=x.s3.ap-south-1.amazonaws.com -e COGNITO_USER_POOL_ID=ap-south-1_x -e COGNITO_CLIENT_ID=x -e FASTAPI_URL=http://127.0.0.1:9)
+for key in INTERNAL_API_KEY APP_SECRET_KEY NEO4J_PASSWORD MOC_WEBHOOK_SECRET CONNECTOR_SHARED_SECRET; do
   FAKE+=(-e "$key=check-only-$(openssl rand -hex 16)")
 done
 

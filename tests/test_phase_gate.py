@@ -1,5 +1,5 @@
 """
-Phased trust architecture (Layer 12) — no network, no Supabase.
+Phased trust architecture (Layer 12) — no network, no DSQL.
 
 The architecture treats deployment phases as release gates *embedded in the software*. They were
 previously a label only: `PhaseBadge` read `NEXT_PUBLIC_KAIROS_PHASE`, defaulted to "3", and no

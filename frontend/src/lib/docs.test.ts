@@ -43,11 +43,11 @@ describe("docs", () => {
   });
 
   // Made-up values in the patterns' shapes (203.0.113.0/24 is the documentation range): the real
-  // EC2 address, instance id and Vercel project id used to sit here in a public repo.
+  // EC2 address, and instance id used to sit here in a public repo.
   it("redacts hostnames, addresses and cloud identifiers", async () => {
     const { redact } = await import("./docs");
-    const text = redact("api example-api.duckdns.org web example-web.vercel.app 203.0.113.7 and 127.0.0.1 i-0123456789abcdef0 prj_ExampleProjectId0000000000 neo4j+s://0a1b2c3d.databases.neo4j.io");
-    expect(text).toBe("api <api-host> web <web-host> <ip> and 127.0.0.1 <instance-id> <vercel-id> neo4j+s://<aura-host>");
+    const text = redact("api example-api.duckdns.org web example-web.amplify.app 203.0.113.7 and 127.0.0.1 i-0123456789abcdef0 neo4j+s://0a1b2c3d.databases.neo4j.io");
+    expect(text).toBe("api <api-host> web <web-host> <ip> and 127.0.0.1 <instance-id> neo4j+s://<aura-host>");
   });
 
   it("degrades to an empty site when the folder is not there", async () => {
@@ -62,12 +62,11 @@ describe("docs", () => {
 describe("the published documents", () => {
   const forbidden: [string, RegExp][] = [
     ["a seeded login address", /@kairos\.local/],
-    ["a live hostname", /duckdns\.org|vercel\.app/],
+    ["a live hostname", /duckdns\.org|amplify\.app/],
     ["a development default credential", /kairos-internal-dev-key|kairos_dev_password/],
     ["an IP address", /\b(?!127\.0\.0\.1\b|0\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}\b/],
-    ["an AWS or Vercel identifier", /\bi-[0-9a-f]{12,}\b|\b(?:prj|team)_[A-Za-z0-9]{12,}\b|\barn:aws|\bAKIA[0-9A-Z]{12,}/],
+    ["an AWS identifier", /\bi-[0-9a-f]{12,}\b|\barn:aws|\bAKIA[0-9A-Z]{12,}/],
     ["a private key or key file", /BEGIN [A-Z ]*PRIVATE KEY|\.pem\b/],
-    ["a Supabase project reference", /ernffgrvdcikwwhkhiix/],
     ["a Neo4j Aura instance", /\b[0-9a-f]{8}\.databases\.neo4j\.io\b/],
     // Notes for the team and its tooling, not for a reader of the site.
     ["a note for coding agents or a hackathon pitch", /For AI coding agents|[Pp]roblem [Ss]tatement|hackathon|Build Priority/],

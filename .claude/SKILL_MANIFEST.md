@@ -17,7 +17,6 @@ Skills grouped by domain for fast lookup. Most are vendored in `.claude/skills/`
 - [Accessibility](#accessibility)
 - [Performance & PWA](#performance-pwa)
 - [Infrastructure & DevOps](#infrastructure-devops)
-- [Supabase](#supabase)
 - [AI / HuggingFace](#ai-huggingface)
 - [Ponytail (Complexity Control)](#ponytail)
 - [Utilities](#utilities)
@@ -423,20 +422,6 @@ Expert Celery distributed task queue engineer specializing in async task process
 Develop, debug, and manage Temporal applications across Python, TypeScript, Go, Java, .NET, Ruby, and Rust. Use when the user is building workflows, activities, or workers with a Temporal SDK, debugging issues like non-determinism errors, stuck workflows, or activity retries, using Temporal CLI, Temporal Server, or Temporal Cloud, or working with durable execution concepts like signals, queries, heartbeats, versioning, continue-as-new, child workflows, or saga patterns. Also use when the user mentions "run a Temporal workflow from the CLI", "start a dev server", "run temporal server start-dev", "temporal workflow start", "temporal workflow execute", "temporal workflow signal", "temporal workflow query", "temporal workflow update".
 
 **Path**: `.claude/skills/temporal-developer/SKILL.md`
-
----
-
-## Supabase {#supabase}
-
-### `supabase`
-Use when doing ANY task involving Supabase. Triggers: Supabase products (Database, Auth, Edge Functions, Realtime, Storage, Vectors, Cron, Queues); client libraries and SSR integrations (supabase-js, @supabase/ssr) in Next.js, React, SvelteKit, Astro, Remix; auth issues (login, logout, sessions, JWT, cookies, getSession, getUser, getClaims, RLS); Supabase CLI or MCP server; schema changes, migrations, security audits, Postgres extensions (pg_graphql, pg_cron, pg_vector).
-
-**Path**: global (not vendored in this repo)
-
-### `supabase-postgres-best-practices`
-Postgres performance optimization and best practices from Supabase. Use this skill when writing, reviewing, or optimizing Postgres queries, schema designs, or database configurations.
-
-**Path**: global (not vendored in this repo)
 
 ---
 

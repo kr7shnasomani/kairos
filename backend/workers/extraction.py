@@ -40,14 +40,14 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
     `POST /documents/{id}/extract-form`, which is the only thing that triggers it: a person asks."""
     # Lazy imports inside the task body — Celery runs a fresh event loop per task.
     from elasticsearch import AsyncElasticsearch
-    from supabase import create_client
 
+    from api.cloud import connect
     from api.config import Settings
     from api.services.forms import combine_fields, parse_form_fields, parse_form_tables, quarantine_items_for
     from api.services.tenant import demo_store
 
     settings = Settings()
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    db = connect()
 
     es_kwargs: dict = {"hosts": [settings.ELASTICSEARCH_URL]}
     if settings.ELASTICSEARCH_USERNAME:
@@ -74,7 +74,7 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
         return {"document_id": document_id, "fields": 0, "status": "no_text"}
 
     # A digital form is a ruled table: read its cells, then add what the line parser finds outside them.
-    tables = await _form_tables(supabase, settings, document_id)
+    tables = await _form_tables(db, settings, document_id)
     fields = await asyncio.to_thread(lambda: combine_fields(parse_form_tables(tables), parse_form_fields(text), tables))
     if not fields:
         log.info("form_extraction.no_fields", document_id=document_id)
@@ -82,14 +82,14 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
 
     from api.services.tenant import PIPELINE_SUBMITTER
     rows = quarantine_items_for(document_id, fields, asset_id=asset_id, submitted_by=submitted_by or PIPELINE_SUBMITTER)
-    await asyncio.to_thread(lambda: supabase.table("quarantine_items").insert(rows).execute())
+    await asyncio.to_thread(lambda: db.table("quarantine_items").insert(rows).execute())
 
     log.info("form_extraction.complete", document_id=document_id, fields=len(rows),
              destination="quarantine")
     return {"document_id": document_id, "fields": len(rows), "status": "quarantined"}
 
 
-async def _form_tables(supabase, settings, document_id: str) -> list:
+async def _form_tables(db, settings, document_id: str) -> list:
     """Table cells of the vault PDF behind `document_id`; empty for any other format or on any failure
     (the line parser still runs, so a missing table read costs recall, never the task)."""
     from api.routers.documents import vault_storage_path
@@ -97,13 +97,13 @@ async def _form_tables(supabase, settings, document_id: str) -> list:
 
     try:
         row = await asyncio.to_thread(
-            lambda: supabase.table("documents").select("mime_type, vault_url").eq("document_id", document_id).limit(1).execute()
+            lambda: db.table("documents").select("mime_type, vault_url").eq("document_id", document_id).limit(1).execute()
         )
         doc = (row.data or [{}])[0]
         path = vault_storage_path(doc.get("vault_url"))
         if doc.get("mime_type") != "application/pdf" or not path:
             return []
-        pdf = await asyncio.to_thread(lambda: supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET).download(path))
+        pdf = await asyncio.to_thread(lambda: db.vault.download(path))
         return await asyncio.to_thread(extract_tables, pdf)
     except Exception as exc:  # noqa: BLE001
         log.warning("form_extraction.tables_unavailable", document_id=document_id, error=str(exc))

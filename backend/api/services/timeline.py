@@ -20,7 +20,7 @@ def as_utc(value: Any) -> datetime | None:
 def merge_timeline(*sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge event lists from several stores into one chronological timeline.
 
-    The same work order is recorded in Supabase `operational_events` and as a Neo4j `Event` node, so
+    The same work order is recorded in DSQL `operational_events` and as a Neo4j `Event` node, so
     concatenating the two drew every event twice. The copies also disagreed on the clock — one
     `+00:00`, one `+05:30` or naive — and a string sort mixed them out of order. Entries sharing an
     `event_id` collapse into the first source's copy, which gains any description or document the

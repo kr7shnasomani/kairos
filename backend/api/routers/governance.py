@@ -17,11 +17,11 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Requ
 from api.dependencies import (
     ConflictIdDep,
     CurrentUserDep,
+    DbDep,
     Neo4jDep,
     QdrantDep,
     QuarantineItemIdDep,
     SettingsDep,
-    SupabaseDep,
     allowed_authority,
     demo_llm_budget,
     demo_promote_cap,
@@ -50,7 +50,7 @@ router = APIRouter()
 @router.get("/conflicts", summary="List open knowledge conflicts")
 async def list_conflicts(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     track: str | None = Query(None, description="'administrative' or 'engineering'"),
     asset_id: str | None = Query(None),
     conflict_status: str | None = Query(None, alias="status", description="open, pending_moc, resolved"),
@@ -71,7 +71,7 @@ async def list_conflicts(
     would make `total` wrong.
     """
     now = datetime.now(UTC)
-    query = supabase.table("knowledge_conflicts").select(
+    query = db.table("knowledge_conflicts").select(
         "conflict_id, track, asset_id, parameter, source_a, source_b, authority_a, authority_b, severity, status, sla_deadline, escalated_at, created_at",
         count="exact",
     )
@@ -109,12 +109,12 @@ async def list_conflicts(
 async def get_conflict(
     conflict_id: ConflictIdDep,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     driver: Neo4jDep,
 ) -> dict:
     """Returns full conflict detail including both conflicting sources and blast-radius impact."""
     result = await asyncio.to_thread(
-        lambda: supabase.table("knowledge_conflicts")
+        lambda: db.table("knowledge_conflicts")
         .select("*")
         .eq("conflict_id", conflict_id)
         .execute()
@@ -125,10 +125,10 @@ async def get_conflict(
     conflict = result.data[0]
     # Readable names for the decision panel: who resolved it, and the source files rather than bare ids.
     if conflict.get("resolved_by"):
-        names = await display_names(supabase, [conflict["resolved_by"]])
+        names = await display_names(db, [conflict["resolved_by"]])
         conflict["resolved_by_name"] = names.get(conflict["resolved_by"])
     sources = [s for s in (conflict.get("source_a"), conflict.get("source_b")) if isinstance(s, dict)]
-    files = {r["document_id"]: r.get("file_name") for r in await document_rows(supabase, [s.get("document_id") for s in sources])}
+    files = {r["document_id"]: r.get("file_name") for r in await document_rows(db, [s.get("document_id") for s in sources])}
     for s in sources:
         if not s.get("file_name") and files.get(s.get("document_id")):
             s["file_name"] = files[s["document_id"]]
@@ -145,7 +145,7 @@ async def get_conflict(
 async def resolve_conflict(
     conflict_id: ConflictIdDep,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     resolution: dict = Body(...),
 ) -> dict:
     """
@@ -155,9 +155,9 @@ async def resolve_conflict(
     if len(json.dumps(resolution, default=str)) > 4000:
         # Stored whole in the audit row, which is permanent.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Resolution is too long.")
-    await tenant.guard_row(supabase, current_user, "knowledge_conflicts", conflict_id)
+    await tenant.guard_row(db, current_user, "knowledge_conflicts", conflict_id)
     result = await asyncio.to_thread(
-        lambda: supabase.table("knowledge_conflicts")
+        lambda: db.table("knowledge_conflicts")
         .select("conflict_id, track, status")
         .eq("conflict_id", conflict_id)
         .execute()
@@ -178,7 +178,7 @@ async def resolve_conflict(
     now = datetime.now(UTC).isoformat()
     # Conditional: a second resolve overwrote who resolved it and when.
     claim = await asyncio.to_thread(
-        lambda: supabase.table("knowledge_conflicts").update({
+        lambda: db.table("knowledge_conflicts").update({
             "status": "resolved",
             "resolved_by": current_user.get("user_id", "unknown"),
             "resolved_at": now,
@@ -187,7 +187,7 @@ async def resolve_conflict(
     if not claim.data:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Conflict already resolved.")
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "conflict_resolved",
             "entity_type": "knowledge_conflict",  # the name `sla_service` writes; two names split the audit filter
             "entity_id": conflict_id,
@@ -221,7 +221,7 @@ def _refuse_raised_deviation(item: dict) -> None:
 @router.get("/quarantine", summary="List items in the quarantine layer")
 async def list_quarantine(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     asset_id: str | None = Query(None),
     reviewer_id: str | None = Query(None),
     review_status: str | None = Query(None, description="pending, promoted, disputed, archived"),
@@ -234,7 +234,7 @@ async def list_quarantine(
     Items with input_type='elicitation_response' include full session_context (questions + answers).
     """
     now = datetime.now(UTC)
-    query = supabase.table("quarantine_items").select(
+    query = db.table("quarantine_items").select(
         "item_id, asset_id, content, input_type, submitted_by, submitted_at, reviewer_id, review_status, work_order_id, session_context, sla_due_at, escalated_at",
         count="exact",
     )
@@ -261,14 +261,14 @@ async def list_quarantine(
     )
     excluded = await asyncio.to_thread(
         lambda: tenant.scope(
-            supabase.table("quarantine_items").select("item_id", count="exact").like("content", TEST_QUARANTINE_CONTENT),
+            db.table("quarantine_items").select("item_id", count="exact").like("content", TEST_QUARANTINE_CONTENT),
             current_user, "asset_id", nullable=True,
         ).limit(1).execute()
     )
     items = []
     rows = result.data or []
     # Submitter/reviewer are auth UUIDs for anything a signed-in user did; the review panel showed them raw.
-    names = await display_names(supabase, [r.get("submitted_by") for r in rows] + [r.get("reviewer_id") for r in rows])
+    names = await display_names(db, [r.get("submitted_by") for r in rows] + [r.get("reviewer_id") for r in rows])
     for row in rows:
         sla = row.get("sla_due_at")
         is_overdue = bool(sla and datetime.fromisoformat(sla.replace("Z", "+00:00")) < now)
@@ -292,7 +292,7 @@ async def list_quarantine(
 async def promote_quarantine_item(
     item_id: QuarantineItemIdDep,
     payload: PromoteQuarantineRequest,
-    supabase: SupabaseDep,
+    db: DbDep,
     driver: Neo4jDep,
     current_user: dict = Depends(require_role("reliability", "admin")),
 ) -> dict:
@@ -301,9 +301,9 @@ async def promote_quarantine_item(
     Requires reliability or admin role — matches OPA `promote_quarantine` and the
     frontend PROMOTE_ROLES. Engineers resolve conflicts/MoC but do not promote quarantine.
     """
-    await tenant.guard_row(supabase, current_user, "quarantine_items", item_id)
+    await tenant.guard_row(db, current_user, "quarantine_items", item_id)
     result = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items")
+        lambda: db.table("quarantine_items")
         .select("*")
         .eq("item_id", item_id)
         .execute()
@@ -329,7 +329,7 @@ async def promote_quarantine_item(
         # A superseded source stays superseded: promoting its leftover item wrote an open, verified
         # edge citing it, and it counted as compliance evidence again.
         source = await asyncio.to_thread(
-            lambda: supabase.table("documents").select("status").eq("document_id", document_id).execute()
+            lambda: db.table("documents").select("status").eq("document_id", document_id).execute()
         )
         if source.data and source.data[0].get("status") == "superseded":
             raise HTTPException(
@@ -344,7 +344,7 @@ async def promote_quarantine_item(
     # or a promote racing a dispute, each wrote an edge; only the request whose update still finds
     # the item pending goes on.
     claim = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items").update({
+        lambda: db.table("quarantine_items").update({
             "review_status": "promoted",
             "reviewer_id": current_user.get("user_id", "unknown"),
             "reviewed_at": now_iso,
@@ -357,7 +357,7 @@ async def promote_quarantine_item(
         # The edge was not written, so the item goes back to the queue rather than reading promoted.
         try:
             await asyncio.to_thread(
-                lambda: supabase.table("quarantine_items").update({
+                lambda: db.table("quarantine_items").update({
                     "review_status": "pending", "reviewer_id": None, "reviewed_at": None,
                 }).eq("item_id", item_id).eq("review_status", "promoted").execute()
             )
@@ -396,7 +396,7 @@ async def promote_quarantine_item(
     conflict_id = None
     if conflict:
         conflict_row = await asyncio.to_thread(
-            lambda cd=conflict: supabase.table("knowledge_conflicts").insert({
+            lambda cd=conflict: db.table("knowledge_conflicts").insert({
                 "track": cd["track"],
                 "asset_id": asset_id,
                 "parameter": cd["parameter"],
@@ -413,7 +413,7 @@ async def promote_quarantine_item(
             conflict_id = conflict_row.data[0].get("conflict_id")
 
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "quarantine_promoted",
             "entity_type": "quarantine_item",
             "entity_id": item_id,
@@ -437,7 +437,7 @@ async def promote_quarantine_item(
     if entity_text and entity_type and tenant.feeds_statistics(current_user, asset_id):
         try:
             await asyncio.to_thread(
-                lambda: supabase.table("validation_corpus").insert({
+                lambda: db.table("validation_corpus").insert({
                     "document_id": document_id,
                     "entity_text": entity_text,
                     "entity_type": entity_type,
@@ -467,13 +467,13 @@ async def promote_quarantine_item(
 async def dispute_quarantine_item(
     item_id: QuarantineItemIdDep,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     reason: dict = Body(...),
 ) -> dict:
     """Flags a quarantine item as disputed with a reason. Does not delete it."""
-    await tenant.guard_row(supabase, current_user, "quarantine_items", item_id)
+    await tenant.guard_row(db, current_user, "quarantine_items", item_id)
     result = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items")
+        lambda: db.table("quarantine_items")
         .select("item_id, review_status, asset_id, session_context, input_type, submitted_by")
         .eq("item_id", item_id)
         .execute()
@@ -491,7 +491,7 @@ async def dispute_quarantine_item(
     now_iso = datetime.now(UTC).isoformat()
     # Conditional, like promote's claim: a dispute racing a promote must not overwrite it.
     claim = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items").update({
+        lambda: db.table("quarantine_items").update({
             "review_status": "disputed",
             "reviewer_id": current_user.get("user_id", "unknown"),
             "reviewed_at": now_iso,
@@ -501,7 +501,7 @@ async def dispute_quarantine_item(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Item was reviewed by someone else first.")
     # The reason was accepted and echoed back but never stored, so "kept for the record" kept no why.
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "quarantine_disputed",
             "entity_type": "quarantine_item",
             "entity_id": item_id,
@@ -512,12 +512,12 @@ async def dispute_quarantine_item(
 
     # Circuit breaker: record quarantine rejection override
     from api.services.circuit_breaker import CircuitBreakerService
-    cb = CircuitBreakerService(supabase)
+    cb = CircuitBreakerService(db)
     asset_class = "unknown"
     q_asset_id = item.get("asset_id")
     if q_asset_id:
         asset_row = await asyncio.to_thread(
-            lambda: supabase.table("assets").select("equipment_class").eq("asset_id", q_asset_id).execute()
+            lambda: db.table("assets").select("equipment_class").eq("asset_id", q_asset_id).execute()
         )
         if asset_row.data:
             asset_class = asset_row.data[0].get("equipment_class") or "unknown"
@@ -534,7 +534,7 @@ async def request_quarantine_info(
     item_id: QuarantineItemIdDep,
     payload: RequestQuarantineInfoRequest,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """Asks the person who sent an item for more information. The item stays `pending`, and the note is kept in
     the audit log.
@@ -542,9 +542,9 @@ async def request_quarantine_info(
     shortcut: audit-log-backed, no new review_status. Add one only if reviewers need to see the request
     in the queue itself.
     """
-    await tenant.guard_row(supabase, current_user, "quarantine_items", item_id)
+    await tenant.guard_row(db, current_user, "quarantine_items", item_id)
     result = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items")
+        lambda: db.table("quarantine_items")
         .select("item_id, review_status, asset_id, work_order_id, input_type")
         .eq("item_id", item_id)
         .execute()
@@ -560,7 +560,7 @@ async def request_quarantine_info(
         )
 
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "quarantine_info_requested",
             "entity_type": "quarantine_item",
             "entity_id": item_id,
@@ -584,7 +584,7 @@ async def request_quarantine_info(
 @router.get("/sla-report", summary="SLA escalation report for conflicts and quarantine items")
 async def get_sla_report(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """
     Counts overdue conflicts and quarantine items. A pure read: escalation itself runs on a
@@ -597,7 +597,7 @@ async def get_sla_report(
     overdue_conflicts = await asyncio.to_thread(
         lambda: tenant.scope(
             real_assets(
-                supabase.table("knowledge_conflicts")
+                db.table("knowledge_conflicts")
                 .select("conflict_id, track, asset_id, parameter, sla_deadline, escalated_at, status", count="exact")
                 .order("sla_deadline")  # most overdue first, so a capped list keeps the oldest items
                 .lt("sla_deadline", now)
@@ -610,7 +610,7 @@ async def get_sla_report(
     )
     overdue_quarantine = await asyncio.to_thread(
         lambda: tenant.scope(
-            supabase.table("quarantine_items")
+            db.table("quarantine_items")
             .select("item_id, asset_id, input_type, content, submitted_by, sla_due_at, escalated_at", count="exact")
             .order("sla_due_at")
             .lt("sla_due_at", now)
@@ -643,7 +643,7 @@ async def get_sla_report(
 @router.get("/circuit-breaker", summary="SPC circuit breaker status per asset class")
 async def get_circuit_breaker_status(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """
     Returns the current Z-score and halted status for every asset class with reviewer corrections
@@ -651,7 +651,7 @@ async def get_circuit_breaker_status(
     vault) until its correction rate falls back; the halt lifts on its own.
     """
     from api.services.circuit_breaker import CircuitBreakerService
-    cb = CircuitBreakerService(supabase)
+    cb = CircuitBreakerService(db)
     states = await cb.get_all_states()
     return {
         "states": states,
@@ -666,12 +666,12 @@ async def get_circuit_breaker_status(
 @router.get("/moc", summary="List MoC items")
 async def list_moc(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     driver: Neo4jDep,
     moc_status: str | None = Query(None, alias="status", description="draft, pending_approval, approved, rejected"),
 ) -> dict:
     """Returns Management of Change items, optionally filtered by status."""
-    query = supabase.table("moc_items").select(
+    query = db.table("moc_items").select(
         "moc_id, conflict_id, asset_id, description, status, approved_by, approved_at, created_at, conflicting_sources",
         count="exact",
     )
@@ -686,7 +686,7 @@ async def list_moc(
     conflicts = {}
     if conflict_ids:
         found = await asyncio.to_thread(
-            lambda: supabase.table("knowledge_conflicts").select("conflict_id, parameter, source_a, source_b")
+            lambda: db.table("knowledge_conflicts").select("conflict_id, parameter, source_a, source_b")
             .in_("conflict_id", conflict_ids).execute()
         )
         conflicts = {str(c["conflict_id"]): c for c in found.data or []}
@@ -738,7 +738,7 @@ async def _blast_count(graph: GraphService, document_id: str | None) -> int:
 
 
 async def _resolve_moc_conflict(
-    supabase, driver, conflict_id, approved_by: str, now: datetime, now_iso: str
+    db, driver, conflict_id, approved_by: str, now: datetime, now_iso: str
 ) -> None:
     """Close the superseded edge's validity window and mark the linked conflict resolved.
 
@@ -749,7 +749,7 @@ async def _resolve_moc_conflict(
     if not conflict_id:
         return
     conflict_result = await asyncio.to_thread(
-        lambda: supabase.table("knowledge_conflicts").select("*").eq("conflict_id", str(conflict_id)).execute()
+        lambda: db.table("knowledge_conflicts").select("*").eq("conflict_id", str(conflict_id)).execute()
     )
     if not conflict_result.data:
         return
@@ -758,7 +758,7 @@ async def _resolve_moc_conflict(
     if old_edge_id:
         await GraphService(driver).close_validity_window(old_edge_id, now)
     await asyncio.to_thread(
-        lambda: supabase.table("knowledge_conflicts").update({
+        lambda: db.table("knowledge_conflicts").update({
             "status": "resolved",
             "resolved_by": approved_by,
             "resolved_at": now_iso,
@@ -770,12 +770,12 @@ async def _resolve_moc_conflict(
 MOC_FINAL_STATES = ("approved", "rejected")
 
 
-async def _decide_moc(supabase, moc: dict, values: dict) -> None:
+async def _decide_moc(db, moc: dict, values: dict) -> None:
     """Record the decision only if the MoC still has the status it was read with. An in-app approval and
     the plant system's rejection arriving together each passed the final-state check, and the later one
     overwrote a decision already made."""
     done = await asyncio.to_thread(
-        lambda: supabase.table("moc_items").update(values)
+        lambda: db.table("moc_items").update(values)
         .eq("moc_id", moc["moc_id"]).eq("status", moc["status"]).execute()
     )
     if not done.data:
@@ -837,7 +837,7 @@ def verify_moc_webhook(
 @router.post("/moc/webhook", summary="Receive MoC resolution webhook from plant MoC system")
 async def receive_moc_webhook(
     request: Request,
-    supabase: SupabaseDep,
+    db: DbDep,
     driver: Neo4jDep,
     settings: SettingsDep,
     x_webhook_signature: str | None = Header(None),
@@ -872,7 +872,7 @@ async def receive_moc_webhook(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payload must include moc_id and status (approved|rejected)")
 
     moc_result = await asyncio.to_thread(
-        lambda: supabase.table("moc_items").select("*").eq("moc_id", moc_id).execute()
+        lambda: db.table("moc_items").select("*").eq("moc_id", moc_id).execute()
     )
     if not moc_result.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"MoC '{moc_id}' not found")
@@ -889,9 +889,9 @@ async def receive_moc_webhook(
     if resolution_status == "approved" and conflict_id:
         # Close the superseded edge and resolve the conflict (shared with in-app approve), before
         # the status: a failure here leaves the MoC undecided, so the plant's retry completes it.
-        await _resolve_moc_conflict(supabase, driver, conflict_id, approved_by, now, now_iso)
+        await _resolve_moc_conflict(db, driver, conflict_id, approved_by, now, now_iso)
 
-    await _decide_moc(supabase, moc, {
+    await _decide_moc(db, moc, {
         "status": resolution_status,
         "approved_by": approved_by if resolution_status == "approved" else None,
         "approved_at": now_iso if resolution_status == "approved" else None,
@@ -899,7 +899,7 @@ async def receive_moc_webhook(
     })
 
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "moc_webhook_received",
             "entity_type": "moc_item",
             "entity_id": moc_id,
@@ -916,7 +916,7 @@ async def receive_moc_webhook(
 async def get_moc_item(
     moc_id: str,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     driver: Neo4jDep,
 ) -> dict:
     """Return one MoC item enriched with the conflicting sources + blast-radius count from
@@ -924,7 +924,7 @@ async def get_moc_item(
     parameter/source_a/source_b live on the conflict, so the detail view joins them here.
     """
     moc_result = await asyncio.to_thread(
-        lambda: supabase.table("moc_items").select("*").eq("moc_id", moc_id).execute()
+        lambda: db.table("moc_items").select("*").eq("moc_id", moc_id).execute()
     )
     if not moc_result.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"MoC '{moc_id}' not found")
@@ -938,7 +938,7 @@ async def get_moc_item(
     conflict_id = moc.get("conflict_id")
     if conflict_id:
         conflict_result = await asyncio.to_thread(
-            lambda: supabase.table("knowledge_conflicts")
+            lambda: db.table("knowledge_conflicts")
             .select("parameter, source_a, source_b, authority_a, authority_b")
             .eq("conflict_id", str(conflict_id)).execute()
         )
@@ -960,7 +960,7 @@ async def get_moc_item(
 
     # Name the documents: the sign-off panel showed bare ids an engineer cannot read.
     ids = [s.get("document_id") for s in (source_a, source_b) if s.get("document_id")]
-    rows = {r["document_id"]: r for r in await document_rows(supabase, ids, "document_id, file_name, authority_level")} if ids else {}
+    rows = {r["document_id"]: r for r in await document_rows(db, ids, "document_id, file_name, authority_level")} if ids else {}
     for s in (source_a, source_b):
         row = rows.get(s.get("document_id")) or {}
         if row.get("file_name") and not s.get("file_name"):
@@ -993,7 +993,7 @@ async def get_moc_item(
 @router.post("/moc/{moc_id}/approve", summary="Approve a MoC in-app (engineer/admin sign-off)")
 async def approve_moc_item(
     moc_id: str,
-    supabase: SupabaseDep,
+    db: DbDep,
     driver: Neo4jDep,
     current_user: dict = Depends(require_role("engineer", "admin")),
     payload: dict = Body(default={}),
@@ -1004,10 +1004,10 @@ async def approve_moc_item(
     """
     approver = current_user.get("user_id", "unknown")
     note = (payload or {}).get("note")
-    await tenant.guard_row(supabase, current_user, "moc_items", moc_id)
+    await tenant.guard_row(db, current_user, "moc_items", moc_id)
 
     moc_result = await asyncio.to_thread(
-        lambda: supabase.table("moc_items").select("*").eq("moc_id", moc_id).execute()
+        lambda: db.table("moc_items").select("*").eq("moc_id", moc_id).execute()
     )
     if not moc_result.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"MoC '{moc_id}' not found")
@@ -1019,10 +1019,10 @@ async def approve_moc_item(
     now_iso = now.isoformat()
     # Effects first, status last: approved first left a MoC whose edge never closed and whose
     # retry was refused as "already approved". Both effects are safe to repeat.
-    await _resolve_moc_conflict(supabase, driver, moc.get("conflict_id"), approver, now, now_iso)
-    await _decide_moc(supabase, moc, {"status": "approved", "approved_by": approver, "approved_at": now_iso})
+    await _resolve_moc_conflict(db, driver, moc.get("conflict_id"), approver, now, now_iso)
+    await _decide_moc(db, moc, {"status": "approved", "approved_by": approver, "approved_at": now_iso})
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "moc_approved",
             "entity_type": "moc_item",
             "entity_id": moc_id,
@@ -1037,7 +1037,7 @@ async def approve_moc_item(
 @router.post("/moc/{moc_id}/draft", dependencies=[Depends(demo_llm_budget)], summary="Draft the document changes for a MoC")
 async def draft_moc(
     moc_id: str,
-    supabase: SupabaseDep,
+    db: DbDep,
     qdrant: QdrantDep,
     settings: SettingsDep,
     current_user: dict = Depends(require_role("engineer", "reliability", "admin")),
@@ -1047,8 +1047,8 @@ async def draft_moc(
     (`services/moc_draft.py`). Stored on the MoC (`draft`), replaced by a later draft, never applied to a
     document. An approved or rejected MoC is closed, so it is not drafted.
     """
-    await tenant.guard_row(supabase, current_user, "moc_items", moc_id)
-    moc_result = await asyncio.to_thread(lambda: supabase.table("moc_items").select("*").eq("moc_id", moc_id).execute())
+    await tenant.guard_row(db, current_user, "moc_items", moc_id)
+    moc_result = await asyncio.to_thread(lambda: db.table("moc_items").select("*").eq("moc_id", moc_id).execute())
     if not moc_result.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"MoC '{moc_id}' not found")
     moc = moc_result.data[0]
@@ -1056,7 +1056,7 @@ async def draft_moc(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"MoC is {moc['status']}; there is nothing to draft.")
 
     vector_store = VectorStoreService(qdrant, settings, include_demo=tenant.sees_showcase(current_user))
-    draft = await draft_moc_change(moc, llm=LLMService(settings), vector_store=vector_store, supabase=supabase, settings=settings)
+    draft = await draft_moc_change(moc, llm=LLMService(settings), vector_store=vector_store, db=db, settings=settings)
     if draft is None:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="No usable draft came back. Try again.")
 
@@ -1064,7 +1064,7 @@ async def draft_moc(
     now_iso = datetime.now(UTC).isoformat()
     try:
         await asyncio.to_thread(
-            lambda: supabase.table("moc_items").update(
+            lambda: db.table("moc_items").update(
                 {"draft": draft, "draft_generated_at": now_iso, "draft_generated_by": user_id}
             ).eq("moc_id", moc_id).execute()
         )
@@ -1073,7 +1073,7 @@ async def draft_moc(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="The draft could not be stored (db/migrations/018_moc_draft.sql may not be applied).") from exc
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "moc_draft_generated", "entity_type": "moc_item", "entity_id": moc_id, "performed_by": user_id,
             "details": {"changes": len(draft["changes"]), "open_questions": len(draft["open_questions"]), "model": draft.get("model")},
         }).execute()
@@ -1091,14 +1091,14 @@ async def get_blast_radius(
     document_id: str,
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """
     Traverses the graph to identify all downstream facts, procedures, and relationships
     that derive from the specified document. Used when a document is superseded or disputed.
     """
     report = await GraphService(driver).get_blast_radius(document_id)
-    return mark_fixture_blast_radius(report, await fixture_document_ids(supabase))
+    return mark_fixture_blast_radius(report, await fixture_document_ids(db))
 
 
 # =============================================================================
@@ -1108,11 +1108,11 @@ async def get_blast_radius(
 @router.get("/validation-corpus/stats", summary="Validation corpus coverage statistics")
 async def validation_corpus_stats(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """Return corpus size by entity type and date of last update."""
     result = await asyncio.to_thread(
-        lambda: supabase.table("validation_corpus")
+        lambda: db.table("validation_corpus")
         .select("entity_type, created_at")
         .execute()
     )
@@ -1152,12 +1152,12 @@ async def run_model_gate_endpoint(
 @router.get("/model-gate/history", summary="Model gate run history")
 async def model_gate_history(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
 ) -> dict:
     """The last 20 model gate runs from audit_log, the count of every run, and whether a failed run is enforced."""
     result = await asyncio.to_thread(
-        lambda: supabase.table("audit_log")
+        lambda: db.table("audit_log")
         .select("id, entity_id, details, timestamp", count="exact")
         .eq("action", "model_gate_result")
         .order("timestamp", desc=True)
@@ -1176,7 +1176,7 @@ async def model_gate_history(
 @router.get("/push-volume-gate", summary="EEMUA 191 pilot monitoring gate (reporting only)")
 async def push_volume_gate(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     days: int = Query(30, ge=1, le=90),
 ) -> dict:
@@ -1190,12 +1190,12 @@ async def push_volume_gate(
     # Showcase briefs are hidden two ways: by their asset, and by recipient, because a brief the real
     # assembler writes for a showcase shift handover carries no asset.
     briefs_q = tenant.scope(
-        supabase.table("briefs")
+        db.table("briefs")
         .select("recipient_user_id, delivered_at, priority, requires_countersignature")
         .gte("delivered_at", since),
         current_user, "asset_id", nullable=True,
     )
-    briefs_q = await tenant.scope_actor(briefs_q, current_user, supabase, "recipient_user_id")
+    briefs_q = await tenant.scope_actor(briefs_q, current_user, db, "recipient_user_id")
     result = await asyncio.to_thread(briefs_q.execute)
     rows = [r for r in (result.data or []) if r.get("delivered_at")]
     # Critical and permit briefs never count against the governor (`governor_exempt`, shared with the
@@ -1235,7 +1235,7 @@ async def push_volume_gate(
         key=lambda o: (-o["peak_per_hour"], -o["briefs"], o["recipient_user_id"]),
     )[:25]
 
-    names = await display_names(supabase, [r["recipient_user_id"] for r in shown + operators])
+    names = await display_names(db, [r["recipient_user_id"] for r in shown + operators])
     for r in shown + operators:
         r["recipient_name"] = names.get(r["recipient_user_id"])
         if tenant.is_demo_user(current_user):
@@ -1273,7 +1273,7 @@ def _pseudonym(recipient: str, user: dict) -> str:
 @router.get("/timestamp-drift", summary="Cross-source clock drift report (Layer 4)")
 async def timestamp_drift_report(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     limit: int = Query(50, ge=1, le=200),
 ) -> dict:
@@ -1294,7 +1294,7 @@ async def timestamp_drift_report(
     # different set each time once there were more than `limit * 4` correlated rows).
     result = await asyncio.to_thread(
         lambda: tenant.scope_site(
-            supabase.table("operational_events").select("compound_event_id").not_.is_("compound_event_id", "null"),
+            db.table("operational_events").select("compound_event_id").not_.is_("compound_event_id", "null"),
             current_user,
         ).order("occurred_at", desc=True).limit(limit * 4).execute()
     )
@@ -1302,7 +1302,7 @@ async def timestamp_drift_report(
 
     # A GET never writes: `report_compound_event` is the analysis alone. Conflicts are opened only at
     # ingest (`event_bus`), when enforcement is on, so a page view cannot add review load.
-    svc = TimestampAlignmentService(supabase, settings)
+    svc = TimestampAlignmentService(db, settings)
     checked = list(await asyncio.gather(*(svc.report_compound_event(cid) for cid in compound_ids)))
     drifting = [c for c in checked if c.get("drift_detected")]
     for c in drifting:

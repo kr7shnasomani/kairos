@@ -67,13 +67,13 @@ class EventBusService:
         # of the push. Members older than 3600 s are pruned before every read.
         return f"kairos:governor:{user_id}:pushes"
 
-    async def get_plant_state(self, site_id: str, supabase) -> str:
+    async def get_plant_state(self, site_id: str, db) -> str:
         """Returns the current plant operating state for a site (defaults to PLANT_STATE_DEFAULT)."""
         if not site_id:
             return self.settings.PLANT_STATE_DEFAULT
         try:
             result = await asyncio.to_thread(
-                lambda: supabase.table("plant_operating_states")
+                lambda: db.table("plant_operating_states")
                 .select("state, expires_at")
                 .eq("site_id", site_id)
                 .order("set_at", desc=True)
@@ -173,7 +173,7 @@ class EventBusService:
         asset_id: str,
         event_id: str,
         occurred_at: datetime,
-        supabase,
+        db,
     ) -> str | None:
         """
         Groups events for the same asset within DEDUP_WINDOW_MINUTES into a compound event.
@@ -185,7 +185,7 @@ class EventBusService:
         window_end = (occurred_at + window).isoformat()
 
         result = await asyncio.to_thread(
-            lambda: supabase.table("operational_events")
+            lambda: db.table("operational_events")
             .select("event_id, compound_event_id")
             .eq("asset_id", asset_id)
             .neq("event_id", str(event_id))
@@ -204,7 +204,7 @@ class EventBusService:
 
         all_ids = [r["event_id"] for r in result.data] + [str(event_id)]
         await asyncio.to_thread(
-            lambda: supabase.table("operational_events")
+            lambda: db.table("operational_events")
             .update({"compound_event_id": compound_id})
             .in_("event_id", all_ids)
             .execute()
@@ -218,7 +218,7 @@ class EventBusService:
         try:
             from api.services.timestamp_alignment import TimestampAlignmentService
 
-            await TimestampAlignmentService(supabase, self.settings).check_compound_event(
+            await TimestampAlignmentService(db, self.settings).check_compound_event(
                 compound_id, asset_id=asset_id
             )
         except Exception as exc:  # noqa: BLE001

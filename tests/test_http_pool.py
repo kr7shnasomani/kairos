@@ -185,7 +185,7 @@ def test_the_port_stays_closed_until_opa_answers(monkeypatch):
 
 
 @pytest.mark.parametrize(("failure", "answer"), [(None, "ok"), (RuntimeError("asleep"), "error")])
-def test_the_wake_up_call_waits_for_neo4j_and_dsql_and_never_raises(monkeypatch, failure, answer):
+def test_the_wake_up_call_waits_for_every_store_and_never_raises(monkeypatch, failure, answer):
     from types import SimpleNamespace
 
     from api.routers import health
@@ -198,14 +198,16 @@ def test_the_wake_up_call_waits_for_neo4j_and_dsql_and_never_raises(monkeypatch,
             raise failure
 
     driver = SimpleNamespace(verify_connectivity=verify_connectivity)
-    assert asyncio.run(health.warm(driver, SimpleNamespace(DSQL_ENDPOINT=""))) == {"neo4j": answer}
+    assert asyncio.run(health.warm(driver, SimpleNamespace(DSQL_ENDPOINT="", COGNITO_USER_POOL_ID=""))) == {"neo4j": answer}
     assert asked == [1]
 
-    from api import dsql
+    from api import cognito, dsql
 
     monkeypatch.setattr(dsql, "warm", lambda: asked.append("dsql"))
-    assert asyncio.run(health.warm(driver, SimpleNamespace(DSQL_ENDPOINT="x"))) == {"neo4j": answer, "dsql": "ok"}
-    assert asked == [1, 1, "dsql"] or asked == [1, "dsql", 1]
+    monkeypatch.setattr(cognito, "warm", asked.append)
+    assert asyncio.run(health.warm(driver, SimpleNamespace(DSQL_ENDPOINT="x", COGNITO_USER_POOL_ID="p"))) == {
+        "neo4j": answer, "dsql": "ok", "cognito": "ok"}
+    assert sorted(asked, key=str) == [1, 1, "dsql", "p"]
 
 
 def test_the_api_never_opens_more_than_five_redis_connections(monkeypatch):

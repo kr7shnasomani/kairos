@@ -4,7 +4,7 @@ Wipe ALL data from the local datastores (Neo4j, Elasticsearch, Qdrant).
 Unlike `purge_test_data.py` (which removes only test-prefixed rows), this empties
 every node/document/point — used to return the local stores to a pristine state
 before reloading the golden dataset. Schema, indices, and collection configs are kept.
-Supabase (cloud) is reset separately via db/maintenance/reset_all_data.sql.
+The tables, the files and the people on AWS are not touched.
 
 It empties whatever `.env` names, so it stops when that is a hosted store (Aura, Qdrant Cloud).
 WIPE_CONFIRM=<the hosts it prints> overrides, and there is no undo.

@@ -511,7 +511,7 @@ Cross-site pattern detection requires knowledge to flow from local data planes t
 
 | Layer | Tool | Notes |
 |-------|------|-------|
-| Document vault | **Supabase Storage** | S3-compatible, free tier, stores all original files immutably |
+| Document vault | **Amazon S3** | Stores every original file once and never replaces it ([DATABASE.md](./DATABASE.md#files-on-s3)) |
 | Relational DB | **Aurora DSQL** | Workflows, review queues, audit logs. PostgreSQL without a server to run, signed in to with an AWS role ([DATABASE.md](./DATABASE.md#aurora-dsql)) |
 | Knowledge graph | **Neo4j** | Cloud (Neo4j Aura); property graph with Cypher. Local `kairos-neo4j` profile-gated for dev/test |
 | Vector search | **Qdrant** | Cloud (Qdrant Cloud); payload filtering handles keyword needs alongside semantic search. Local `kairos-qdrant` profile-gated |
@@ -560,7 +560,7 @@ Document extraction pipelines that fail midway and need to resume cleanly are a 
 
 | What | Tool | Notes |
 |------|------|-------|
-| Auth and row-level security | **Supabase Auth** | Built-in JWT (**ES256**, asymmetric — one verifier, `dependencies.resolve_token`; a hand-rolled HS256 decode silently rejects every real token and degrades authz to the dev bypass). Role and site are read from `app_metadata` (users cannot edit it; `user_metadata` is editable by the user and is never trusted). Site scope is derived from the verified token, never a query parameter, and a blank site resolves to *no* rows rather than all rows. Row-level security is on for every table with no policies, so only the backend's service key can read them |
+| Sign-in and site scope | **Amazon Cognito** | Signed tokens and one verifier, `dependencies.resolve_token`; a second, hand-rolled decode once rejected every real token and degraded authz to the dev bypass. Role and site are read from fields that users cannot edit ([DATABASE.md](./DATABASE.md#sign-in-on-cognito)). Site scope is derived from the verified token, never a query parameter, and a blank site resolves to *no* rows rather than all rows. The tables have no public address: only the API and the workers, with their AWS roles, can read them |
 | Policy enforcement | **Open Policy Agent** (Docker) | Governance rules in Rego. **Fails closed** — an unreachable OPA denies rather than allows. Reads are gated as well as writes, so every sensitive `read_*` action must also be registered in the sensitive-action list or the catch-all re-grants it to every role. `OPTIONS` is never gated, because a CORS preflight carries no token. Read grants mirror the frontend's role map — a role that can open a page but cannot call its API is a broken page, not a closed boundary |
 | Secrets management | **AWS Parameter Store** | Holds the live settings. On a developer's machine they are in `.env`, which is never committed |
 | Observability | **OpenTelemetry → Grafana Cloud** | Backend exports traces/metrics directly to Grafana Cloud; no local otel-collector/Tempo/Grafana containers |
@@ -593,7 +593,7 @@ services (default, 12): frontend, backend-api, backend-go,
 
 One command starts the entire local stack.
 
-**In production** the website is on Vercel and the stores are hosted services. The API, OPA and Go connector run on AWS Lambda, and
+**In production** the website is on AWS Amplify and the stores are hosted services. The API, OPA and Go connector run on AWS Lambda, and
 Elasticsearch, Temporal and Celery on one EC2 server. The status, the layout and the reasons are in [`DEPLOY.md`](./DEPLOY.md).
 
 ---

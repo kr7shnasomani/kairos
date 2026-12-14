@@ -118,7 +118,7 @@ class GraphService:
         """True when this edge type makes a claim that another source could contradict.
 
         Shared with `routers/governance.py`, which applies the same rule when reading the
-        conflicts already stored in Supabase — those rows predate this guard and cannot be
+        conflicts already stored in DSQL — those rows predate this guard and cannot be
         deleted (cloud data), so they are filtered on the way out instead.
         """
         return (relationship_type or "").upper() not in cls.NON_ASSERTING_RELATIONSHIPS
@@ -332,7 +332,7 @@ class GraphService:
 
         The vision model numbers elements per drawing ("TOPO-EQ-001"), so a bare id MERGEs two
         drawings onto one Concept and lets one document's edges, labels and verification attach to
-        another's elements. Supabase rows keep the raw element id; only the graph node is prefixed.
+        another's elements. DSQL rows keep the raw element id; only the graph node is prefixed.
         """
         return f"{document_id}:{element_id}"
 
@@ -362,7 +362,7 @@ class GraphService:
 
         `Event` is one of the six designed node types and the only one with an index already
         declared for it (`event_type_idx`, `event_occurred_idx` in `init_schema.cypher`) that
-        nothing ever wrote to. Operational events lived only in Supabase, so a graph traversal
+        nothing ever wrote to. Operational events lived only in DSQL, so a graph traversal
         could not reach them: `get_last_inspection_date` originally matched `(e:Event)` and was
         therefore permanently `null`, and was rewritten to read an edge instead.
 
@@ -371,7 +371,7 @@ class GraphService:
         could be superseded or carry an authority level. Overloading `KNOWLEDGE_EDGE` here would
         put rows into every authority-filtered query that are not knowledge claims.
 
-        Best-effort by design: Supabase is the system of record for events, so a graph write
+        Best-effort by design: DSQL is the system of record for events, so a graph write
         failure must never fail the event ingest.
         """
         cypher = """
@@ -477,7 +477,7 @@ class GraphService:
     ) -> dict[str, Any] | None:
         """
         Checks for an active edge on the same (source, relationship_type) from a DIFFERENT document.
-        Returns conflict metadata dict for Supabase insert, or None if no conflict.
+        Returns conflict metadata dict for DSQL insert, or None if no conflict.
 
         Only *asserting* relationship types are considered — see `NON_ASSERTING_RELATIONSHIPS`.
         A second document documenting the same asset is not a contradiction, and treating it as

@@ -2,7 +2,7 @@
 Demo tenant, kept apart from real data inside the same stores.
 
 WHY THIS EXISTS
-  The public demo login shows a large showcase plant. Its rows live in the same Supabase, Neo4j,
+  The public demo login shows a large showcase plant. Its rows live in the same DSQL, Neo4j,
   Qdrant and Elasticsearch as the real data (no second deployment), so something has to keep the
   two apart. The rule is one-directional and cheap to check:
 
@@ -130,7 +130,7 @@ def own_event_id(user: Mapping | None, event) -> None:
         event.event_id = str(uuid.uuid4())
 
 
-async def guard_work_order(supabase, user: Mapping | None, work_order_id: str | None) -> None:
+async def guard_work_order(db, user: Mapping | None, work_order_id: str | None) -> None:
     """A demo action may name only a showcase work order. A real work-order id on a showcase asset
     made the real id resolve to the showcase (`work_order_asset`) and, through elicitation, took over
     the real technician's micro-interview. An id nobody has used yet must carry the DEMO mark
@@ -140,11 +140,11 @@ async def guard_work_order(supabase, user: Mapping | None, work_order_id: str | 
 
     def assets() -> list:
         events = (
-            supabase.table("operational_events").select("asset_id")
+            db.table("operational_events").select("asset_id")
             .filter("payload->>work_order_id", "eq", work_order_id).limit(50).execute()
         )
         sessions = (
-            supabase.table("elicitation_sessions").select("asset_id")
+            db.table("elicitation_sessions").select("asset_id")
             .eq("work_order_id", work_order_id).limit(50).execute()
         )
         return [r.get("asset_id") for r in (events.data or []) + (sessions.data or [])]
@@ -176,7 +176,7 @@ def guard_person(user: Mapping | None, personnel_id: str | None) -> None:
         _deny()
 
 
-async def work_order_asset(supabase, work_order_id: str, writer: Mapping | None = None) -> str | None:
+async def work_order_asset(db, work_order_id: str, writer: Mapping | None = None) -> str | None:
     """The asset a work-order id or tag resolves to (work-order event, then asset id, then confirmed alias).
     With the `writer` of a note, a showcase alias does not capture a real tag (`takes_real_tag`)."""
     tag = (work_order_id or "").strip()
@@ -185,16 +185,16 @@ async def work_order_asset(supabase, work_order_id: str, writer: Mapping | None 
         wo = (
             # The work order's first event decides: with no order, two screens resolved one
             # work order to different assets.
-            supabase.table("operational_events").select("asset_id")
+            db.table("operational_events").select("asset_id")
             .filter("payload->>work_order_id", "eq", tag).order("occurred_at").limit(1).execute()
         )
         if wo.data and wo.data[0].get("asset_id"):
             return wo.data[0]["asset_id"]
-        direct = supabase.table("assets").select("asset_id").eq("asset_id", tag).limit(1).execute()
+        direct = db.table("assets").select("asset_id").eq("asset_id", tag).limit(1).execute()
         if direct.data:
             return direct.data[0]["asset_id"]
         alias = (
-            supabase.table("asset_alias_map").select("canonical_asset_id")
+            db.table("asset_alias_map").select("canonical_asset_id")
             .eq("alias", tag).eq("confirmed", True).limit(1).execute()
         )
         target = alias.data[0]["canonical_asset_id"] if alias.data else None
@@ -217,13 +217,13 @@ _ROW_MARKERS = {
 }
 
 
-async def is_showcase_row(supabase, table: str, key) -> bool | None:
+async def is_showcase_row(db, table: str, key) -> bool | None:
     """Whether the stored row is a showcase row; None when there is no such row. A row with a NULL
     marker is real by definition."""
     key_col, marker = _ROW_MARKERS[table]
     columns = "access_tags" if table == "documents" else marker
     result = await asyncio.to_thread(
-        lambda: supabase.table(table).select(columns).eq(key_col, key).limit(1).execute()
+        lambda: db.table(table).select(columns).eq(key_col, key).limit(1).execute()
     )
     row = (result.data or [None])[0]
     if row is None:
@@ -235,10 +235,10 @@ async def is_showcase_row(supabase, table: str, key) -> bool | None:
     return is_demo_id(row.get(marker))
 
 
-async def guard_row(supabase, user: Mapping | None, table: str, key) -> None:
+async def guard_row(db, user: Mapping | None, table: str, key) -> None:
     """A demo action on an existing row must be on a showcase row. A missing row passes: the handler
     answers 404 as it always did."""
-    if is_demo_user(user) and await is_showcase_row(supabase, table, key) is False:
+    if is_demo_user(user) and await is_showcase_row(db, table, key) is False:
         _deny()
 
 
@@ -250,16 +250,16 @@ READ_BY_ID_TABLE = {
 }
 
 
-async def names_showcase_record(supabase, path_params: Mapping) -> bool:
+async def names_showcase_record(db, path_params: Mapping) -> bool:
     """True when any path parameter of the request names a showcase record."""
     for name, value in path_params.items():
         if name == "asset_id" and is_demo_id(value):
             return True
         if name == "site_id" and is_demo_site(value):
             return True
-        if name == "work_order_id" and is_demo_id(await work_order_asset(supabase, value)):
+        if name == "work_order_id" and is_demo_id(await work_order_asset(db, value)):
             return True
-        if name in READ_BY_ID_TABLE and await is_showcase_row(supabase, READ_BY_ID_TABLE[name], value):
+        if name in READ_BY_ID_TABLE and await is_showcase_row(db, READ_BY_ID_TABLE[name], value):
             return True
     return False
 
@@ -318,7 +318,7 @@ DEMO_GUARDED = frozenset({
 DEMO_WRITE_ALLOWED = DEMO_UNGUARDED | DEMO_GUARDED
 
 
-# --- Supabase / PostgREST -------------------------------------------------------------------
+# --- The query builder -------------------------------------------------------------------
 
 def scope(query, user: Mapping | None, column: str, *, nullable: bool = False):
     """Hide showcase rows from a real caller on a `DEMO-` prefixed text column.
@@ -458,7 +458,7 @@ _DEMO_IDS_TTL = 600.0
 _demo_ids: tuple[float, list[str]] = (float("-inf"), [])
 
 
-async def demo_user_ids(supabase) -> list[str]:
+async def demo_user_ids(db) -> list[str]:
     """Auth user ids whose `app_metadata.role` is `demo`, cached for ten minutes.
 
     ponytail: one `list_users` call (the project has a handful of accounts) instead of a column
@@ -470,7 +470,7 @@ async def demo_user_ids(supabase) -> list[str]:
     from api.dependencies import auth_metadata
 
     try:
-        users = await asyncio.to_thread(lambda: supabase.auth.admin.list_users())
+        users = await asyncio.to_thread(lambda: db.auth.list_users())
         ids = [u.id for u in users if auth_metadata(u).get("role") == "demo"]
     except Exception as exc:  # noqa: BLE001
         # Keeps the last good list. Before any lookup has succeeded that list is empty, so the demo
@@ -489,18 +489,18 @@ def audit_marker(asset_id: str | None) -> dict:
     return {"tenant": "demo"} if is_demo_id(asset_id) else {}
 
 
-async def scope_actor(query, user: Mapping | None, supabase, column: str):
+async def scope_actor(query, user: Mapping | None, db, column: str):
     """Hide rows performed by the demo identity (`column` holds an auth user id) from a real caller."""
     if sees_showcase(user):
         return query
-    ids = await demo_user_ids(supabase)
+    ids = await demo_user_ids(db)
     return query.not_.in_(column, ids) if ids else query
 
 
-async def scope_audit(query, user: Mapping | None, supabase):
+async def scope_audit(query, user: Mapping | None, db):
     """Hide showcase audit rows from a real caller."""
     if sees_showcase(user):
         return query
-    query = await scope_actor(query, user, supabase, "performed_by")
+    query = await scope_actor(query, user, db, "performed_by")
     query = query.or_(f"entity_id.is.null,entity_id.not.like.{_LIKE}")
     return query.or_("details->>tenant.is.null,details->>tenant.neq.demo")

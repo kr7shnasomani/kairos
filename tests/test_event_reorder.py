@@ -98,7 +98,7 @@ def _bus():
 
 
 def test_checking_for_a_duplicate_does_not_record_the_event():
-    """Recording at check time meant a POST that then failed (Supabase 500) made the connector's
+    """Recording at check time meant a POST that then failed (DSQL 500) made the connector's
     retry answer "deduplicated", so a critical PTW brief was never created."""
 
     async def run():
@@ -122,7 +122,7 @@ def test_event_insert_is_idempotent_on_event_id():
     key and 500 forever, so the brief would still never be created. It must not be an upsert
     either: `event_id` is client-supplied, so that let any ingest role overwrite another event."""
     assert ".upsert(" not in SOURCE and "on_conflict" not in SOURCE
-    assert SOURCE.count("await _store_event(supabase, {") >= 6
+    assert SOURCE.count("await _store_event(db, {") >= 6
 
 
 class _EventsTable:
@@ -250,7 +250,7 @@ class _Table:
         return SimpleNamespace(data=[r for r in self.rows if all(f(r) for f in self.filters)])
 
 
-class _Supabase:
+class _Db:
     def __init__(self):
         self.briefs: list[dict] = []
 
@@ -272,7 +272,7 @@ def _engine():
     from api.services.brief_engine import BriefEngine
 
     engine = BriefEngine.__new__(BriefEngine)
-    engine.supabase = _Supabase()
+    engine.db = _Db()
     engine.settings = SimpleNamespace(KAIROS_PHASE=2)  # stores the brief, skips the Redis push
     return engine
 

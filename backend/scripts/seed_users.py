@@ -1,6 +1,6 @@
 """
 Seed test users for Kairos development.
-Creates the six role users (admin, engineer, field_worker, reliability, compliance, demo) in Supabase Auth.
+Creates the six role users (admin, engineer, field_worker, reliability, compliance, demo) in the Cognito user pool.
 Run inside the API container:
   docker exec kairos-backend-api python scripts/seed_users.py
 
@@ -10,8 +10,8 @@ The demo user is the public one-click login: it works the showcase plant (`demo`
 writes fenced to showcase rows), and its password is public by design (NEXT_PUBLIC_DEMO_PASSWORD on the frontend), so never reuse it for another account.
 The script refuses to run if any is missing, so a password is never invented or committed.
 
-role and site_id go in `app_metadata`, which only the service role can write. `user_metadata` is
-editable by the user themselves, so it holds display data only (see dependencies.resolve_token).
+Role and site are fields of the pool that only an administrator can write (tools/user_pool.sh).
+Needs AWS credentials that may add users; the live API's own may not.
 """
 
 import asyncio
@@ -22,9 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import structlog
-from supabase import create_client
 
-from api.config import settings
+from api.cloud import connect
 
 log = structlog.get_logger(__name__)
 
@@ -32,20 +31,17 @@ TEST_USERS = [
     {
         "email": "admin@kairos.local",
         "password_env": "KAIROS_SEED_PASSWORD_ADMIN",
-        "app_metadata": {"role": "admin", "site_id": "SITE_001", "name": "Admin User"},
-        "user_metadata": {"name": "Admin User"},
+        "metadata": {"role": "admin", "site_id": "SITE_001", "name": "Admin User"},
     },
     {
         "email": "engineer@kairos.local",
         "password_env": "KAIROS_SEED_PASSWORD_ENGINEER",
-        "app_metadata": {"role": "engineer", "site_id": "SITE_001", "name": "Engineer User"},
-        "user_metadata": {"name": "Engineer User"},
+        "metadata": {"role": "engineer", "site_id": "SITE_001", "name": "Engineer User"},
     },
     {
         "email": "field_worker@kairos.local",
         "password_env": "KAIROS_SEED_PASSWORD_FIELD_WORKER",
-        "app_metadata": {"role": "field_worker", "site_id": "SITE_001", "name": "Field Worker"},
-        "user_metadata": {"name": "Field Worker"},
+        "metadata": {"role": "field_worker", "site_id": "SITE_001", "name": "Field Worker"},
     },
     # Reliability and compliance existed in OPA (infra/policies/kairos.rego) but had no seeded
     # user, so neither persona could be logged into — the two roles that actually demonstrate
@@ -55,50 +51,41 @@ TEST_USERS = [
     {
         "email": "reliability@kairos.local",
         "password_env": "KAIROS_SEED_PASSWORD_RELIABILITY",
-        "app_metadata": {"role": "reliability", "site_id": "SITE_001", "name": "Reliability Engineer"},
-        "user_metadata": {"name": "Reliability Engineer"},
+        "metadata": {"role": "reliability", "site_id": "SITE_001", "name": "Reliability Engineer"},
     },
     {
         "email": "compliance@kairos.local",
         "password_env": "KAIROS_SEED_PASSWORD_COMPLIANCE",
-        "app_metadata": {"role": "compliance", "site_id": "SITE_001", "name": "Compliance Auditor"},
-        "user_metadata": {"name": "Compliance Auditor"},
+        "metadata": {"role": "compliance", "site_id": "SITE_001", "name": "Compliance Auditor"},
     },
     # The login page's "Explore the live demo" button. It works the showcase plant (site SITE_DEMO): the
     # `demo` role reads every site but may write only to showcase rows (api/services/tenant.py).
     {
         "email": "demo@kairos.local",
         "password_env": "KAIROS_SEED_PASSWORD_DEMO",
-        "app_metadata": {"role": "demo", "site_id": "SITE_DEMO", "name": "Demo Visitor"},
-        "user_metadata": {"name": "Demo Visitor"},
+        "metadata": {"role": "demo", "site_id": "SITE_DEMO", "name": "Demo Visitor"},
     },
 ]
 
 
 async def seed():
-    # Fail before touching Supabase, and name every missing variable at once.
+    # Fail before touching the pool, and name every missing variable at once.
     missing = [u["password_env"] for u in TEST_USERS if not os.environ.get(u["password_env"])]
     if missing:
         log.error("seed_users.missing_passwords", variables=missing)
         sys.exit("Refusing to seed: set " + ", ".join(missing) + " in .env (see .env.example).")
 
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
 
-    existing = sb.auth.admin.list_users()
+    existing = sb.auth.list_users()
     existing_emails = {u.email for u in existing}
 
     for user in TEST_USERS:
         if user["email"] in existing_emails:
             log.info("seed_users.skip_existing", email=user["email"])
             continue
-        result = sb.auth.admin.create_user({
-            "email": user["email"],
-            "password": os.environ[user["password_env"]],
-            "app_metadata": user["app_metadata"],
-            "user_metadata": user["user_metadata"],
-            "email_confirm": True,
-        })
-        log.info("seed_users.created", email=result.user.email, id=str(result.user.id))
+        user_id = sb.auth.create_user(user["email"], os.environ[user["password_env"]], user["metadata"])
+        log.info("seed_users.created", email=user["email"], id=user_id)
 
     log.info("seed_users.done", count=len(TEST_USERS))
 

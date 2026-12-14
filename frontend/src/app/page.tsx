@@ -1,8 +1,8 @@
-
+/* eslint-disable @next/next/no-html-link-for-pages -- on purpose: a full page load leaves Google's script, and the headers that let it in, behind. */
 import Image from "next/image";
-import Link from "next/link";
 import { dmSans, instrumentSans } from "./landing-fonts";
 import { youTubeId } from "@/lib/youtube";
+import { Analytics } from "./_landing/analytics";
 import { DemoPlayer } from "./_landing/demo-player";
 import { Reveal, TabButton, TabGroup, TabPanel } from "./_landing/tabs";
 import { HeroVisual } from "./_landing/hero-visual";
@@ -25,6 +25,9 @@ const DEMO_YOUTUBE_URL = "";
 const DEMO_FALLBACK_URL = "https://drive.google.com/file/d/18ZO95MckNtESg-Z2ruRBNnKq6JyB57rP/view?usp=drive_link";
 
 const demoVideoId = youTubeId(DEMO_YOUTUBE_URL);
+
+// Blank: visits are not counted.
+const GA_ID = process.env.NEXT_PUBLIC_GA_ID;
 
 // Every section on the page, in the order you meet them. The header is the only
 // map a first-time reader gets, so a section missing from it is a section they
@@ -282,7 +285,7 @@ const systemDesign: {
     id: "data",
     name: "Knowledge & data",
     src: "/diagrams/data.svg",
-    alt: "Knowledge and data stores: the Neo4j temporal graph, Qdrant vectors, Elasticsearch exact match and Supabase as the system of record.",
+    alt: "Knowledge and data stores: the Neo4j temporal graph, Qdrant vectors, Elasticsearch exact match, and the tables, files and logins on AWS.",
   },
   {
     id: "ext",
@@ -524,7 +527,7 @@ const faqGroups = [
       ["How long does a rollout take?", "Search works from day one with no integration. Months one to three build the graph, months three to six add written answers and review queues, and briefs start from month six, once push volume has held inside the alarm budget for 30 days."],
       ["How much work is onboarding a plant?", "Loading documents is not the work: each one takes seconds and nothing has to be rewritten. The work is mapping the plant's asset-tag convention and its regulations into Kairos, so that extracted tags resolve to real assets and clauses."],
       ["Does it connect to SAP, Maximo or the historian?", "Not in this MVP. Work orders, permits, alarms and handovers come in through Kairos's event API, which a maintenance system can call. A PI historian client exists but is not connected, and the OPC-UA, SAP and Maximo connectors report themselves as not implemented."],
-      ["What does it cost to run?", "The backend runs on one small cloud server, about $68 a month at AWS Mumbai rates, with the frontend on Vercel and managed databases behind it. Model calls are billed per use by each provider."],
+      ["What does it cost to run?", "At pilot scale the website, API and databases fit the free allowances of AWS and the database providers. Search and background jobs run on one small server, about $24 a month at AWS Mumbai rates. Model calls are billed per use by each provider."],
       ["What is the business model?", "A per-plant annual licence, starting with a 90-day pilot on one unit, since search alone needs no integration. It grows per site, then per connector as historian and maintenance-system links come online."],
       ["Which industries does it fit?", "It is built and tested on a petrochemical plant. The authority model is not tied to one industry: the top level is whichever regulation applies, such as OISD and PESO for Indian oil and gas, FDA 21 CFR Part 11 for pharma or CEA rules for power."],
       ["What is not built yet?", "Live links to the historian and maintenance system, local models for air-gapped plants, enforcement for the model gate that today only reports, and an outside security test. Multi-site is in place: site-scoped access and cross-site failure alerts."],
@@ -638,6 +641,7 @@ export default function Home() {
   return (
     <div className={`landing ${instrumentSans.variable} ${dmSans.variable} min-h-dvh`}>
       <Reveal />
+      {GA_ID ? <Analytics id={GA_ID} /> : null}
       {/* Skip link and real landmarks: the header and footer sat inside <main>, and keyboard
           users tabbed through every header link before reaching the page. */}
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:bg-(--lp-ink) focus:px-3 focus:py-2 focus:text-white">
@@ -647,11 +651,11 @@ export default function Home() {
       {/* Solid, no backdrop blur: the reference header is opaque #f8f8f8. */}
       <header className="sticky top-0 z-30 border-b border-(--lp-line) bg-(--lp-band)">
         <nav aria-label="Site" className="lp-frame flex h-[49px] items-stretch">
-          <Link href="/" aria-label="Kairos home" className="flex items-center gap-2.5 border-r border-(--lp-line) px-4 sm:px-5">
+          <a href="/" aria-label="Kairos home" className="flex items-center gap-2.5 border-r border-(--lp-line) px-4 sm:px-5">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/logo.png" alt="" width={24} height={24} className="object-cover" />
             <span className="lp-display text-[18px] text-(--lp-ink)">Kairos</span>
-          </Link>
+          </a>
 
           <div className="hidden items-stretch xl:flex">
             {navLinks.map(([label, href]) => (
@@ -666,14 +670,14 @@ export default function Home() {
           </div>
 
           <div className="ml-auto flex items-stretch">
-            <Link
+            <a
               href="/login"
               className="group relative flex shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-l border-(--lp-line) bg-(--lp-accent-strong) px-5 text-[14px] font-medium text-white sm:px-7 transition-transform duration-150 ease-out active:scale-[0.98]"
             >
               <PixelFill />
               <span className="relative z-10">Open workspace</span>
               <span aria-hidden="true" className="relative z-10">›</span>
-            </Link>
+            </a>
           </div>
         </nav>
         {/* Below xl the section links scroll in a second row: eleven cells and the CTA do not fit one row narrower than that. */}
@@ -1149,9 +1153,9 @@ export default function Home() {
             <p className="mt-8 max-w-2xl text-[13px] leading-5 text-(--lp-dark-muted)">
               One run, 18 October 2026, on Nemotron 3 Super with no fallback. The six refusals are
               correct: no authoritative source covers those questions.{" "}
-              <Link href="/docs/benchmarks" className="underline underline-offset-2 hover:text-white">
+              <a href="/docs/benchmarks" className="underline underline-offset-2 hover:text-white">
                 What the four misses were
-              </Link>
+              </a>
             </p>
           </div>
 
@@ -1308,13 +1312,13 @@ export default function Home() {
               The things people ask before they trust a system with a safety case. Still curious?
               Read the documentation, or open the workspace and try it yourself.
             </p>
-            <Link
+            <a
               href="/docs"
               className="mt-6 inline-flex items-center gap-2.5 border border-(--lp-dark-line) px-4 py-2.5 text-[14px] text-white transition-colors duration-150 hover:border-(--lp-accent)"
             >
               Read documentation
               <span aria-hidden="true" className="text-(--lp-accent)">›</span>
-            </Link>
+            </a>
           </div>
 
           <div data-reveal className="mt-12 grid gap-10 lg:grid-cols-[0.8fr_1.4fr]">
@@ -1380,17 +1384,13 @@ export default function Home() {
                 <ul className="mt-4 space-y-2.5">
                   {links.map(([label, href]) => (
                     <li key={href}>
-                      {href.startsWith("/") ? (
-                        <Link href={href} className="text-[14px] text-(--lp-muted) transition-colors hover:text-(--lp-accent-text)">{label}</Link>
-                      ) : (
-                        <a
-                          href={href}
-                          {...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer noopener" } : {})}
-                          className="text-[14px] text-(--lp-muted) transition-colors hover:text-(--lp-accent-text)"
-                        >
-                          {label}
-                        </a>
-                      )}
+                      <a
+                        href={href}
+                        {...(href.startsWith("http") ? { target: "_blank", rel: "noreferrer noopener" } : {})}
+                        className="text-[14px] text-(--lp-muted) transition-colors hover:text-(--lp-accent-text)"
+                      >
+                        {label}
+                      </a>
                     </li>
                   ))}
                 </ul>

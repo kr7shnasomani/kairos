@@ -1,10 +1,10 @@
 """
-Answers the Supabase client's table calls from Aurora DSQL, when `DSQL_ENDPOINT` is set.
+The tables, on Aurora DSQL.
 
-supabase-py turns `sb.table("briefs").select("*").eq(...)` into an HTTP request for PostgREST. `DsqlTransport`
-takes that request before it reaches the network, runs the same question as one SQL statement on DSQL, and
-replies the way PostgREST does (rows, counts, error codes, the 1,000-row page cap). So no caller changes, and
-blank `DSQL_ENDPOINT` means Supabase again. Sign-in and file storage are separate requests and stay on Supabase.
+The query builder (postgrest-py, see api/cloud.py) turns `db.table("briefs").select("*").eq(...)` into an HTTP
+request in PostgREST's language. `DsqlTransport` takes that request before it reaches the network, runs the same
+question as one SQL statement on DSQL, and replies the way PostgREST does (rows, counts, error codes, the
+1,000-row page cap).
 
 Only the PostgREST features Kairos uses are here. Anything else is refused with an error, never guessed.
 Values always travel as bound parameters; a table or column name is used only if the database has it.
@@ -32,8 +32,8 @@ from api.config import get_settings
 log = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 
-MAX_ROWS = 1000  # Supabase's own page cap; callers page past it
-STATEMENT_TIMEOUT_S = 8  # Supabase's limit for this role
+MAX_ROWS = 1000  # callers page past it
+STATEMENT_TIMEOUT_S = 8
 CONNECT_TIMEOUT_S = 10
 MAX_CONNECTIONS = 10
 IDLE_CHECK_S = 30  # an idle connection may have died while a Lambda copy was frozen
@@ -250,7 +250,7 @@ class Builder:
 
     def _must_filter(self, method: str, params: httpx.QueryParams) -> str:
         where = self.where(params)
-        if not where:  # Supabase refuses this too: it would touch every row in the table
+        if not where:  # it would touch every row in the table
             raise RequestError(400, "21000", f"{method} requires a WHERE clause")
         return where
 
@@ -259,7 +259,7 @@ class Builder:
 
 
 class Database:
-    """DSQL connections for one process. supabase-py is synchronous and called from many threads, so the
+    """DSQL connections for one process. The query builder is synchronous and called from many threads, so the
     connections live on one background event loop that every thread hands its statement to."""
 
     _TABLES_SQL = """
@@ -310,8 +310,8 @@ class Database:
                     if connection.is_closed():  # the server ended the connection, so nothing is known about the statement
                         raise httpx.RemoteProtocolError(f"DSQL connection lost: {exc}") from exc
                     self._give_back(connection, opened)
-                    # Two writers met on one row and this one was rolled back whole. Supabase makes the second
-                    # wait; here it runs again on the first one's result, which ends the same way.
+                    # Two writers met on one row and this one was rolled back whole. It runs
+                    # again on the first one's result.
                     if exc.sqlstate != "40001" or attempt == CONFLICT_ATTEMPTS:
                         raise
                     await asyncio.sleep(random.uniform(0.005, 0.02) * 2**attempt)  # noqa: S311
@@ -319,7 +319,7 @@ class Database:
                     connection.terminate()
                     raise httpx.ReadTimeout("DSQL did not answer in time") from exc
                 except (asyncpg.InterfaceError, OSError) as exc:
-                    # Never repeated here: a write may have been saved. supabase-py repeats reads itself.
+                    # Never repeated here: a write may have been saved. The query builder repeats reads itself.
                     connection.terminate()
                     raise httpx.RemoteProtocolError(f"DSQL connection lost: {exc}") from exc
                 except BaseException:

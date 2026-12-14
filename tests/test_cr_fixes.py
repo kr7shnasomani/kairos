@@ -204,7 +204,7 @@ class _Table:
         return SimpleNamespace(data=self._data)
 
 
-class _Supabase:
+class _Db:
     def __init__(self, override_rows):
         self._rows = override_rows
 
@@ -219,7 +219,7 @@ def _check(per_week: list[int]):
     # `check` reads the real clock, so the rows are dated from it, not from the fixed NOW above.
     now = datetime.now(UTC)
     rows = [{"created_at": (now - timedelta(days=w * 7 + 1)).isoformat()} for w, n in enumerate(per_week) for _ in range(n)]
-    return asyncio.run(CircuitBreakerService(_Supabase(rows)).check("pump"))
+    return asyncio.run(CircuitBreakerService(_Db(rows)).check("pump"))
 
 
 def test_a_flat_baseline_can_trip():
@@ -252,7 +252,7 @@ def test_search_rejects_a_bad_as_of_with_422():
 
     with pytest.raises(HTTPException) as exc:
         asyncio.run(search(
-            settings=Settings(), current_user={}, driver=None, qdrant=None, es=None, supabase=None,
+            settings=Settings(), current_user={}, driver=None, qdrant=None, es=None, db=None,
             q="pump", asset_id=None, authority_min=5, include_quarantine=False, as_of="garbage", limit=10,
         ))
     assert exc.value.status_code == 422
@@ -274,8 +274,8 @@ async def test_the_feedback_recheck_is_written_before_the_reply(monkeypatch):
 
     monkeypatch.setattr(briefs, "_recheck_brief_sources", slow_recheck)
     monkeypatch.setattr(briefs, "_may_read", lambda *_a: True)
-    supabase = SimpleNamespace(table=lambda _n: _Table([{"brief_id": "B-1"}]))
-    out = await briefs.submit_feedback("B-1", BriefFeedback(rating="incorrect"), {"user_id": "u1"}, supabase)
+    db = SimpleNamespace(table=lambda _n: _Table([{"brief_id": "B-1"}]))
+    out = await briefs.submit_feedback("B-1", BriefFeedback(rating="incorrect"), {"user_id": "u1"}, db)
     assert out["status"] == "received" and written == ["B-1"]
 
 
@@ -489,7 +489,7 @@ def test_sla_escalation_chunks_a_large_backlog():
 
 def test_a_malformed_id_is_a_404_not_a_500():
     """`GET /briefs/governor` matched `/{brief_id}`, Postgres raised 22P02 on the non-uuid id, and the
-    shared Supabase handler answered 500. A malformed id names no record: 404, for every by-id route."""
+    shared DSQL handler answered 500. A malformed id names no record: 404, for every by-id route."""
     from postgrest.exceptions import APIError
 
     from api.main import app
@@ -507,7 +507,7 @@ def _deviation_payload(resolution):
 
 
 class _NoFlag:
-    """A Supabase stand-in whose deviation-flag lookup finds nothing (the route then answers 404)."""
+    """A DSQL stand-in whose deviation-flag lookup finds nothing (the route then answers 404)."""
 
     def table(self, _name):
         return self
@@ -577,7 +577,7 @@ def test_blast_radius_serialises_neo4j_temporal_values():
 
 
 class _OneRow:
-    """Supabase stand-in whose every select returns one quarantine row, and which records writes."""
+    """DSQL stand-in whose every select returns one quarantine row, and which records writes."""
 
     def __init__(self, row):
         self.row, self.writes = row, []
@@ -674,7 +674,7 @@ def test_a_moc_traces_the_document_its_approval_retires():
 # ---------------------------------------------------------------------------
 
 class _Scripted:
-    """Supabase stand-in: selects return `rows[table]`; an update filtered on a status that no longer
+    """DSQL stand-in: selects return `rows[table]`; an update filtered on a status that no longer
     holds (`claim_lost`) returns no rows, as PostgREST does when the conditional update matches nothing."""
 
     def __init__(self, rows, claim_lost=False):
@@ -964,7 +964,7 @@ def test_the_store_activity_files_nothing_when_the_claim_is_lost(monkeypatch):
     from workflows import elicitation_workflow
 
     sb = _Scripted({}, claim_lost=True)
-    monkeypatch.setattr(elicitation_workflow, "_get_supabase", lambda: sb)
+    monkeypatch.setattr(elicitation_workflow, "_get_db", lambda: sb)
     out = asyncio.run(elicitation_workflow.store_elicitation_response(
         {"work_order_id": "WO-1", "responses": [], "session_id": "s"}))
     assert out["status"] == "already_answered"
@@ -1039,8 +1039,8 @@ def _transcribe(monkeypatch, transcript, retries):
 
     sb = _Scripted({})
     sb.filter = lambda *_a: sb
-    sb.storage = SimpleNamespace(from_=lambda _b: SimpleNamespace(download=lambda _p: b"audio"))
-    monkeypatch.setattr(voice, "_supabase", lambda: sb)
+    sb.vault = SimpleNamespace(download=lambda _p: b"audio")
+    monkeypatch.setattr(voice, "_db", lambda: sb)
     monkeypatch.setattr(voice, "_run_ner", lambda _t: [])
     monkeypatch.setattr(whisper.WhisperService, "__init__", lambda self: None)
     monkeypatch.setattr(whisper.WhisperService, "transcribe", lambda self, *_a: transcript)

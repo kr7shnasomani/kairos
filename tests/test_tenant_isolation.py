@@ -67,7 +67,7 @@ def test_site_and_document_scopes():
 
 
 def test_wildcard_is_star_not_percent():
-    """This Supabase project's edge answers 500 to a `%` pattern, so every like uses `*`."""
+    """A filter's wildcard is `*`; api/dsql.py turns it into SQL's `%`."""
     assert "%" not in tenant.DEMO_PREFIX + "*"
     for call in (tenant.scope(_Q(), REAL, "x", nullable=True).ops, tenant.scope(_Q(), REAL, "x").ops):
         assert not any("%" in str(part) for op in call for part in op)
@@ -86,14 +86,13 @@ def test_the_demo_role_reads_every_site_and_everyone_else_stays_pinned():
 
 class _Auth:
     def __init__(self, users):
-        self.admin = type("A", (), {"list_users": staticmethod(lambda: users)})()
+        self.list_users = lambda: users
 
 
 class _User:
     def __init__(self, uid, role):
         self.id = uid
         self.app_metadata = {"role": role}
-        self.user_metadata = {}
 
 
 async def test_real_callers_hide_the_demo_identitys_audit_rows():
@@ -754,7 +753,7 @@ async def test_a_path_that_names_a_showcase_record_is_recognised_for_every_kind_
                   "operational_events": [{"site_id": "SITE_001", "asset_id": "EQ-101"}],
                   "offboarding_sessions": [{"personnel_id": "P-77"}], "assets": [{"asset_id": "EQ-101"}]})
     async def resolves_to(asset):
-        async def fake(supabase, work_order_id):
+        async def fake(db, work_order_id):
             return asset
         return fake
 
@@ -783,7 +782,7 @@ async def test_the_read_fence_hides_showcase_records_from_real_accounts_only(mon
     monkeypatch.setattr(deps, "resolve_token", fake_resolve)
     app = FastAPI(dependencies=[Depends(deps.showcase_read_fence)])
     app.dependency_overrides[deps.get_settings] = lambda: None
-    app.dependency_overrides[deps.get_supabase] = lambda: _Rows({})
+    app.dependency_overrides[deps.get_db] = lambda: _Rows({})
     app.add_api_route("/assets/{asset_id}", lambda asset_id: {"ok": asset_id}, methods=["GET"])
     app.add_api_route("/assets/", lambda: {"ok": "list"}, methods=["GET"])
     c = TestClient(app)
@@ -911,7 +910,7 @@ async def test_the_read_fence_steps_aside_when_everyone_sees_the_showcase(monkey
     monkeypatch.setattr(deps, "resolve_token", fake_resolve)
     app = FastAPI(dependencies=[Depends(deps.showcase_read_fence)])
     app.dependency_overrides[deps.get_settings] = lambda: None
-    app.dependency_overrides[deps.get_supabase] = lambda: _Rows({})
+    app.dependency_overrides[deps.get_db] = lambda: _Rows({})
     app.add_api_route("/assets/{asset_id}", lambda asset_id: {"ok": asset_id}, methods=["GET"])
     c, h = TestClient(app), {"Authorization": "Bearer t"}
     monkeypatch.setattr(tenant, "VISIBLE_TO_ALL", False)
@@ -994,8 +993,8 @@ def test_every_demo_reachable_route_guards_the_extra_ids_it_writes():
     assert asset_src.count("tenant.guard_asset(current_user, row.parent_asset_id)") == 1
     assert asset_src.count("tenant.guard_asset(current_user, payload.parent_asset_id)") == 1
     assert "tenant.guard_document(current_user, doc.data[0])" in inspect.getsource(events.ingest_inspection_complete)
-    assert "guard_work_order(supabase, current_user, payload.work_order_id)" in inspect.getsource(events.ingest_work_order)
-    assert "guard_work_order(supabase, current_user, payload.work_order_id)" in inspect.getsource(elicitation.trigger_elicitation)
+    assert "guard_work_order(db, current_user, payload.work_order_id)" in inspect.getsource(events.ingest_work_order)
+    assert "guard_work_order(db, current_user, payload.work_order_id)" in inspect.getsource(elicitation.trigger_elicitation)
     # The event id is the primary key: a visitor's choice of it could claim one a plant system is about to send.
     src = inspect.getsource(events)
     assert src.count("tenant.own_event_id(current_user, payload)") == src.count("await _store_event(") == 6

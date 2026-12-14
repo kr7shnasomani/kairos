@@ -397,8 +397,8 @@ function steps(s, items, o) {
     T({ x:M, y:1.82, w:CW, h:0.76, valign:"top", fontFace:F.b, fontSize:12.5,
         color:C.body, lineSpacing:17 }));
 
-  const DW = CW, DH = DW * 806 / 2600;
-  s.addImage({ path:A("dia_overview_lr.png"), x:M, y:2.54, w:DW, h:DH });
+  const DH = 3.44, DW = DH * 2600 / 846;  // ends above the legend line at 6.06
+  s.addImage({ path:A("dia_overview_lr.png"), x:M + (CW - DW) / 2, y:2.54, w:DW, h:DH });
 
   const key = [
     ["FFF1EA", "D93400", "Human touch"],

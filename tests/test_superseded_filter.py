@@ -147,7 +147,7 @@ class _MocQuery:
         return r
 
 
-class _MocSupabase:
+class _MocDb:
     """Two-table stand-in: knowledge_conflicts + moc_items."""
 
     def __init__(self, conflicts, mocs):
@@ -160,7 +160,7 @@ class _MocSupabase:
 async def test_pending_moc_warning_is_raised_for_a_cited_asset():
     from api.routers.search import pending_moc_warnings
 
-    sb = _MocSupabase(
+    sb = _MocDb(
         conflicts=[{
             "conflict_id": "C-1", "asset_id": "EQ-101", "parameter": "seal_torque",
             "severity": "major", "sla_deadline": "2026-08-20T00:00:00Z",
@@ -177,7 +177,7 @@ async def test_pending_moc_warning_is_raised_for_a_cited_asset():
 async def test_no_warning_when_no_asset_is_cited():
     from api.routers.search import pending_moc_warnings
 
-    sb = _MocSupabase(conflicts=[{"conflict_id": "C-1", "asset_id": "EQ-101"}], mocs=[])
+    sb = _MocDb(conflicts=[{"conflict_id": "C-1", "asset_id": "EQ-101"}], mocs=[])
     assert await pending_moc_warnings(sb, [{"title": "no asset here"}]) == []
 
 
@@ -186,7 +186,7 @@ async def test_lookup_failure_does_not_take_the_answer_down():
 
     class _Broken:
         def table(self, _n):
-            raise RuntimeError("supabase down")
+            raise RuntimeError("database down")
 
     assert await pending_moc_warnings(_Broken(), [{"asset_id": "EQ-101"}]) == []
 

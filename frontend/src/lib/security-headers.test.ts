@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import nextConfig, { contentSecurityPolicy } from "../../next.config";
 
 // L2
@@ -22,14 +22,27 @@ describe("security headers", () => {
     expect(csp).not.toContain("unsafe-eval");
   });
 
-  it("allows Supabase only when big files upload straight to storage", () => {
+  it("allows file storage only when big files upload straight to storage", () => {
     const csp = (url?: string) => contentSecurityPolicy("https://api.example.com", false, url);
-    expect(csp("https://ref.supabase.co/x")).toContain("connect-src 'self' https://api.example.com https://ref.supabase.co;");
+    expect(csp("https://vault.s3.ap-south-1.amazonaws.com/x")).toContain("connect-src 'self' https://api.example.com https://vault.s3.ap-south-1.amazonaws.com;");
     expect(csp("")).toContain("connect-src 'self' https://api.example.com;");
   });
 
   it("allows eval only in development and survives a bad API url", () => {
     expect(contentSecurityPolicy("::nope", true)).toContain("'unsafe-eval'");
     expect(contentSecurityPolicy(undefined, false)).toContain("http://localhost:8000");
+  });
+});
+
+describe("Google Analytics", () => {
+  it("is allowed on the landing page alone, and only when the build has an id", async () => {
+    const rules = async (id: string) => {
+      vi.stubEnv("NEXT_PUBLIC_GA_ID", id);
+      const all = await nextConfig.headers!();
+      vi.unstubAllEnvs();
+      return all.filter((r) => r.headers.some((h) => h.value.includes("googletagmanager"))).map((r) => r.source);
+    };
+    expect(await rules("")).toEqual([]);
+    expect(await rules("G-TEST123")).toEqual(["/"]);
   });
 });

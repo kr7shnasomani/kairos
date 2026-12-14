@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy this working tree to the EC2 backend, the way that was proven on the first security rollout.
 #
-#   make deploy-backend               # asks for confirmation
+#   make deploy-backend               # asks for confirmation; a push to main runs it on GitHub (deploy.yml)
 #   tools/deploy_backend.sh --yes     # no prompt
 #   tools/deploy_backend.sh --files   # copy files only (docs, tools, compose): no rebuild, no restart
 #
@@ -27,7 +27,7 @@ KEEP=3 # deploy backups and rollback images kept on the server
 
 if [ "${1:-}" = "--files" ]; then
   remote true || { echo "cannot reach $SERVER over SSH: check the kairos-deploy AWS profile (Session Manager), or open port 22 to your IP" >&2; exit 2; }
-  rsync -az --delete "${RSYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" ./ "$SERVER:~/kairos/"
+  rsync "${RSYNC_FLAGS[@]}" "${RSYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" ./ "$SERVER:~/kairos/"
   echo "files copied, nothing rebuilt or restarted. If backend code, the Caddyfile or a policy changed, use --yes instead."
   exit 0
 fi
@@ -43,6 +43,7 @@ for k in MOC_WEBHOOK_SECRET CONNECTOR_SHARED_SECRET; do
   remote "grep -q '^$k=' ~/kairos/.env" || { echo "server .env is missing $k: the API or connector would refuse to start" >&2; exit 3; }
 done
 
+HASH=$(backend_hash) # before the build: an edit made during it must read as drift
 echo "1/8 build and check the Lambda packages (nothing live is touched yet)"
 tools/lambda_package.sh
 
@@ -52,7 +53,7 @@ remote "rsync -a --exclude .env --exclude '.env.bak*' ~/kairos/ ~/kairos.bak-$TS
   if docker image inspect kairos-connector:local > /dev/null 2>&1; then docker tag kairos-connector:local kairos-connector:rollback-$TS; fi"
 
 echo "3/8 copy the code"
-rsync -az --delete "${RSYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" ./ "$SERVER:~/kairos/"
+rsync "${RSYNC_FLAGS[@]}" "${RSYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" ./ "$SERVER:~/kairos/"
 
 echo "4/8 write the server's .env from Parameter Store and validate the compose file with it"
 tools/settings.sh server
@@ -78,6 +79,8 @@ code=$(curl -s -m 20 --retry 5 --retry-delay 4 --retry-connrefused -o /dev/null 
 # The API answering says nothing about the workers: one that crash-loops would still pass the check above.
 bad=$(remote "docker ps -a --filter name=kairos- --format '{{.Names}} {{.Status}}' | grep -vE ' Up ' ; docker ps --filter name=kairos- --filter health=unhealthy --format '{{.Names}} unhealthy'" || true)
 [ -z "$bad" ] || { printf 'these containers are not running:\n%s\nRoll back: see the header of this script, backup ~/kairos.bak-%s\n' "$bad" "$TS" >&2; exit 5; }
+
+printf %s "$HASH" | store_put deployed backend
 
 # Only after a healthy deploy, so a failed one never removes a rollback point. The [0-9] patterns
 # leave hand-named backups and tags (kairos.bak-pre-security) alone.

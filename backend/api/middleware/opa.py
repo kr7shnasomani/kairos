@@ -184,10 +184,10 @@ class OPAMiddleware(BaseHTTPMiddleware):
     async def _user_from_request(self, request: Request) -> dict | None:
         """Identify the caller using the app's ONE token-verification path.
 
-        This used to decode the JWT itself with a shared HS256 secret. Supabase issues **ES256**
-        tokens here, so that decode always failed, every caller looked anonymous, and the whole
+        This used to decode the JWT itself with a shared secret. The tokens are signed with an
+        asymmetric key, so that decode always failed, every caller looked anonymous, and the whole
         middleware degraded to the dev pass-through — authorization that ran but never decided.
-        `resolve_token` delegates to Supabase (which owns the signing keys) and shares the auth
+        `resolve_token` delegates to Cognito (which owns the signing keys) and shares the auth
         cache with `get_current_user`, so this costs no extra round-trip.
         """
         token = bearer_token(request)

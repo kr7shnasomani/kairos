@@ -1,5 +1,5 @@
 """
-Per-asset-class model gate + its enforcement path (Layer 0) — no network, no Supabase.
+Per-asset-class model gate + its enforcement path (Layer 0) — no network, no DSQL.
 
 The architecture: "A model that passes on global metrics but fails on a specific asset class
 (e.g. rotating equipment) is blocked for that class until retrained." The gate previously scored
@@ -34,7 +34,7 @@ class _Query:
         return type("Result", (), {"data": self._rows})()
 
 
-class FakeSupabase:
+class FakeDb:
     def __init__(self, rows):
         self._rows = rows
 
@@ -42,9 +42,9 @@ class FakeSupabase:
         return _Query(self._rows)
 
 
-class BrokenSupabase:
+class BrokenDb:
     def table(self, _name):
-        raise RuntimeError("supabase unreachable")
+        raise RuntimeError("database unreachable")
 
 
 def _gate_row(blocked: list[str]) -> list[dict]:
@@ -60,7 +60,7 @@ def test_enforcement_is_off_by_default():
 
 
 async def test_regressed_class_is_blocked():
-    cb = CircuitBreakerService(FakeSupabase(_gate_row(["rotating_equipment"])))
+    cb = CircuitBreakerService(FakeDb(_gate_row(["rotating_equipment"])))
     assert await cb.model_gate_block("rotating_equipment") is True
 
     state = await cb.check("rotating_equipment")
@@ -70,18 +70,18 @@ async def test_regressed_class_is_blocked():
 
 async def test_other_classes_are_unaffected_by_another_class_failing():
     """Blocking must be per class — a rotating-equipment regression cannot halt vessels."""
-    cb = CircuitBreakerService(FakeSupabase(_gate_row(["rotating_equipment"])))
+    cb = CircuitBreakerService(FakeDb(_gate_row(["rotating_equipment"])))
     assert await cb.model_gate_block("vessel") is False
 
 
 async def test_advisory_gate_result_blocks_nothing():
     """With enforcement off the gate publishes an empty block list, so the breaker stays open."""
-    cb = CircuitBreakerService(FakeSupabase(_gate_row([])))
+    cb = CircuitBreakerService(FakeDb(_gate_row([])))
     assert await cb.model_gate_block("rotating_equipment") is False
 
 
 async def test_no_gate_history_does_not_block():
-    cb = CircuitBreakerService(FakeSupabase([]))
+    cb = CircuitBreakerService(FakeDb([]))
     assert await cb.model_gate_block("rotating_equipment") is False
 
 
@@ -90,5 +90,5 @@ async def test_lookup_failure_does_not_halt_extraction():
     Fail open on a reporting lookup. A model-gate history read is advisory; letting its failure
     halt extraction would turn an observability problem into an outage.
     """
-    cb = CircuitBreakerService(BrokenSupabase())
+    cb = CircuitBreakerService(BrokenDb())
     assert await cb.model_gate_block("rotating_equipment") is False

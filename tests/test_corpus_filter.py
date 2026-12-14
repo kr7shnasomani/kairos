@@ -201,7 +201,7 @@ async def test_excluded_count_uses_the_negated_guard_and_the_site_scope():
 
 async def test_coverage_counts_each_current_edge_once_and_documents_as_the_asset_page_does(monkeypatch):
     """The matrix counted raw relationships (DEMO-P-1101A: 35 for 9 edges), test documents included,
-    and read its Documents column from a Supabase table the asset page never uses (PG-18: 0 vs 3)."""
+    and read its Documents column from a DSQL table the asset page never uses (PG-18: 0 vs 3)."""
     from api.services import coverage as cov
 
     def edge(eid, doc, rel="DOCUMENTED_BY", auth=3, ver="unverified"):
@@ -224,7 +224,7 @@ async def test_coverage_counts_each_current_edge_once_and_documents_as_the_asset
         def _count(self, table, column, eq=None):
             return {"PG-18": 1}
 
-    async def doc_rows(supabase, ids):
+    async def doc_rows(db, ids):
         return [{"document_id": "DOC-A", "file_name": "manual.pdf"}, {"document_id": "DOC-T", "file_name": "ann_test_x.pdf"}]
 
     monkeypatch.setattr(cov, "document_rows", doc_rows)

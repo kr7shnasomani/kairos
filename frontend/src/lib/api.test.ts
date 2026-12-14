@@ -131,7 +131,7 @@ describe("strict-auth reads", () => {
   });
 
   it("keeps the session when the sign-in service is unavailable", async () => {
-    // A Supabase outage or rate limit used to answer the refresh with 401, and the user was signed out.
+    // A sign-in outage or rate limit used to answer the refresh with 401, and the user was signed out.
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }));
@@ -188,7 +188,7 @@ describe("big uploads", () => {
     return fd;
   };
 
-  beforeEach(() => vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://ref.supabase.co"));
+  beforeEach(() => vi.stubEnv("NEXT_PUBLIC_STORAGE_URL", "https://vault.s3.ap-south-1.amazonaws.com"));
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -196,8 +196,9 @@ describe("big uploads", () => {
 
   it("sends a big file straight to storage, without the session token, then names it to the API", async () => {
     localStorage.setItem("kairos-token", "secret-token");
+    const headers = { "Content-Type": "application/octet-stream", "If-None-Match": "*" };
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(answer({ upload_id: "U1", url: "https://ref.supabase.co/put?token=t" }))
+      .mockResolvedValueOnce(answer({ upload_id: "U1", url: "https://vault.s3.ap-south-1.amazonaws.com/put?token=t", headers }))
       .mockResolvedValueOnce(new Response("{}", { status: 200 }))
       .mockResolvedValueOnce(answer({ status: "accepted", document_id: "DOC-1" }));
     vi.stubGlobal("fetch", fetchMock);
@@ -207,8 +208,9 @@ describe("big uploads", () => {
 
     const [link, put, ingest] = fetchMock.mock.calls;
     expect(String(link[0])).toMatch(/\/documents\/upload-link$/);
-    expect(put[0]).toBe("https://ref.supabase.co/put?token=t");
-    expect(put[1]).toMatchObject({ method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    expect(JSON.parse(link[1].body)).toEqual({ size: file.size });
+    expect(put[0]).toBe("https://vault.s3.ap-south-1.amazonaws.com/put?token=t");
+    expect(put[1]).toMatchObject({ method: "PUT", headers, body: file });
     expect(JSON.stringify(put[1].headers)).not.toContain("secret-token");
     expect(Object.fromEntries(ingest[1].body)).toEqual({
       document_type: "procedure", upload_id: "U1", file_name: "scan.pdf", content_type: "application/pdf",
@@ -217,7 +219,7 @@ describe("big uploads", () => {
 
   it("says storage refused the file and files nothing", async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(answer({ upload_id: "U1", url: "https://ref.supabase.co/put" }))
+      .mockResolvedValueOnce(answer({ upload_id: "U1", url: "https://vault.s3.ap-south-1.amazonaws.com/put" }))
       .mockResolvedValueOnce(new Response("{}", { status: 400 }));
     vi.stubGlobal("fetch", fetchMock);
     const { ingestDocument } = await import("./api");
@@ -226,10 +228,10 @@ describe("big uploads", () => {
   });
 
   it.each([
-    ["a small file", "https://ref.supabase.co", () => new File(["x"], "a.txt")],
+    ["a small file", "https://vault.s3.ap-south-1.amazonaws.com", () => new File(["x"], "a.txt")],
     ["any file when no storage address is set", "", big],
   ])("sends %s through the API as before", async (_name, url, file) => {
-    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", url);
+    vi.stubEnv("NEXT_PUBLIC_STORAGE_URL", url);
     const fetchMock = vi.fn().mockResolvedValue(answer({ status: "accepted", document_id: "DOC-1" }));
     vi.stubGlobal("fetch", fetchMock);
     const { ingestDocument } = await import("./api");

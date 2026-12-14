@@ -94,7 +94,7 @@ class VaultDocument(BaseModel):
     document_type: str
     authority_level: int = Field(..., ge=1, le=5)
     source_system: str
-    vault_url: str | None = Field(None, description="Authenticated Supabase Storage URL for direct retrieval")
+    vault_url: str | None = Field(None, description="Where the file is kept; `GET /documents/{document_id}/artifact-url` makes a link that opens it")
     ingested_at: datetime
     ingested_by: str
     ingested_by_name: str | None = Field(None, description="Display name (or email) of the uploader, when resolvable")

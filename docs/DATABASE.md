@@ -5,13 +5,14 @@ What each store holds, and the rules for writing to it. Types and defaults are i
 | Store | Holds | Where it runs |
 |---|---|---|
 | Neo4j | The knowledge graph: equipment, documents, people, events and the facts that link them | Neo4j Aura |
-| Aurora DSQL | The tables | AWS, Mumbai. On a development machine the tables are still on Supabase: see [Aurora DSQL](#aurora-dsql) |
-| Supabase | Logins and the original files | Supabase cloud |
+| Aurora DSQL | The tables | AWS, Mumbai. See [Aurora DSQL](#aurora-dsql) |
+| Amazon S3 | The original files | AWS, Mumbai. See [Files on S3](#files-on-s3) |
+| Amazon Cognito | The people who can sign in | AWS, Mumbai. See [Sign-in on Cognito](#sign-in-on-cognito) |
 | Qdrant | Document text as vectors, to search by meaning | Qdrant Cloud |
 | Elasticsearch | Document text, to search by exact words | A container |
 | Redis | Queues, counters and short locks | A container in development, Redis Cloud live |
 
-**The three cloud stores hold the real data and have no backup.** Never write to them by hand or from a test. Connection settings are in `.env.example`, and [INFRA.md](./INFRA.md) says how to run local copies.
+**The cloud stores hold the real data and have no backup.** Never write to them by hand or from a test. Connection settings are in `.env.example`, and [INFRA.md](./INFRA.md) says how to run local copies.
 
 ## Neo4j
 
@@ -66,17 +67,17 @@ Neo4j drops a property that is null without saying so, and the fact then disappe
 
 The database is named after the instance, not `neo4j`. Always open a session with `database=settings.NEO4J_DATABASE`.
 
-## Supabase
+## The tables
 
-- **Only the API reaches them.** Row-level security is on for every table and there are no policies, so a person's own login token opens nothing. Never add a policy: it would be a way round the API's roles.
-- **Documents are never changed or deleted.** A new version is a new row, linked by `version_chain`, and the old one is marked `superseded`. The files are in the private bucket `kairos-vault`, opened through short-lived links.
+- **Only the API and the workers reach them.** A person's login opens nothing but the API.
+- **Documents are never changed or deleted.** A new version is a new row, linked by `version_chain`, and the old one is marked `superseded`. The files are in a private bucket, opened through short-lived links.
 - **Unknown equipment is `NULL`**, never an empty string.
 - **The audit log's time column is `timestamp`**, not `created_at`.
 - **An event's priority is in its `payload`**, not a column, and can be missing. The API then says `normal`.
 - **A new kind of review item** needs the `input_type` check in the schema changed first.
 - The client blocks, so call it inside `asyncio.to_thread`.
 
-### Tables
+### Every table
 
 **`assets`**: The equipment register. `identity_confirmed` turns true when a person confirms it.
 `asset_id` (key), `tag_number`, `name`, `equipment_class`, `criticality` (safety_critical, critical, non_critical), `site_id`, `facility_id`, `parent_asset_id`, `eam_source`, `identity_confirmed`, `identity_confirmed_by`, `identity_confirmed_at`, `status` (active, decommissioned, under_review), `created_at`, `updated_at`
@@ -139,24 +140,54 @@ The database is named after the instance, not `neo4j`. Always open a session wit
 
 1. Write the change in `db/migrations/`, safe to run twice.
 2. Get the owner's yes, then apply it to the live project.
-3. Fold it into `db/schema.sql` and note it in [`db/maintenance/CHANGELOG.md`](../db/maintenance/CHANGELOG.md).
+3. Fold it into `db/schema.sql`, and run `make init-dsql` for a new table. DSQL takes one schema change at a time.
 
-A fresh database needs only `db/schema.sql`. Aurora DSQL is made from the same file: see below. The files still in `db/migrations/` say at the top why they are kept. `020` has not been applied ([status.md](./status.md#open-work)).
+`020` in `db/migrations/` has not been applied ([status.md](./status.md#open-work)).
 
-`db/maintenance/reset_all_data.sql` empties every table. Nothing runs it for you, and it cannot be undone.
+### Files on S3
+
+**The live site has kept the original files on S3 since 13 December 2026.** [`tools/vault_bucket.sh`](../tools/vault_bucket.sh) makes the bucket and the access to it.
+
+- **`S3_VAULT_HOST`** is the bucket's address. `db.vault` in the code is that bucket (`api/s3_storage.py`).
+- **A file is written once.** S3 refuses a second write to the same path. The bucket also keeps old versions, so a deleted file can be brought back, and the API and the workers are not allowed to erase a version.
+- **Private.** Public access is blocked and plain HTTP is refused. No key is stored: Lambda and the server sign in with their AWS role. A browser gets a link that lasts an hour to read a file, or two hours to send one, good for a single file of the size it was asked for.
+- **`uploads/`** holds big files on their way in. What is left there goes after a day.
+- **`vault_url`** says where a file is. Rows from before 13 December 2026 hold an old web address instead, with the same path in it.
+- **Not locked.** S3 can also make files impossible to delete, even by the account's owner. That cannot be undone, so it waits for the owner ([status.md](./status.md#open-work)).
+- **Cost.** CloudFront's free plan covers 5 GB of S3 storage for the whole account, and the files take 0.05 GB. The plan has to hang on something: a distribution that is switched off and serves nothing, with its empty firewall list. Keep both. Requests are charged apart, about $0.005 per 1,000 uploads.
 
 ### Aurora DSQL
 
-**The live site has kept its tables on Aurora DSQL since 13 December 2026.** The code that reads and writes them did not change. What is left on Supabase is in [status.md](./status.md#open-work).
+**The live site has kept its tables on Aurora DSQL since 13 December 2026.**
 
-- **One setting switches it.** `DSQL_ENDPOINT` blank means Supabase. Set to the DSQL address, every `sb.table(...)` call is answered from DSQL. Login and files stay on Supabase either way. Changing it moves no data: going back to Supabase loses what was saved since the switch, unless it is copied back first.
-- **A development machine still uses the old tables on Supabase,** because `DSQL_ENDPOINT` is blank in `.env`. They stopped following the live site on 13 December 2026. A script meant for the live tables (`redate-demo`, `load-showcase`) needs `DSQL_ENDPOINT`, `DSQL_USER=admin` and AWS credentials in its container.
-- **How.** The Supabase client turns each call into a web request. `api/dsql.py` takes that request before it leaves and runs it as one SQL statement, with the same answers, error codes and 1,000-row page limit.
+- **`DSQL_ENDPOINT`** is the cluster's address. A development machine uses the same tables as the live site, as `DSQL_USER=admin` with your own AWS sign-in ([INFRA.md](./INFRA.md#start)).
+- **How.** The code asks with PostgREST's query builder (`db.table(...)`). `api/dsql.py` runs each question as one SQL statement, with PostgREST's answers and error codes and a limit of 1,000 rows a page.
 - **A call it does not know is refused** with `KAIROS_UNSUPPORTED`, never guessed. If you use a new client feature (a join inside `select`, text search, `head=True`), add it there and to `tests/test_dsql.py`.
-- **Every new program that opens a Supabase client must `import api` first**, or it would skip the switch and write to the old database. A test checks the workers.
 - **Two people changing one row** at the same moment: DSQL refuses the second, and the layer runs it again, up to 6 times. A save that was cut off midway is not repeated, because it may have gone through.
 - **No stored password.** Lambda and the server sign in with their AWS role (`dsql:DbConnect`), as the database login `kairos`. It can read and add rows anywhere, change anything but the audit log, and delete only a rejected equipment alias. Your own AWS sign-in connects as `admin` (`DSQL_USER=admin`), which the scripts that load, reset or purge data need.
 - **The tables and the `kairos` login** come from `make init-dsql`. It reads `db/schema.sql` and rewrites what DSQL does not have: lists become JSON, and indexes are built in the background. A program started before a new column was added has to be restarted to see it.
+
+### Sign-in on Cognito
+
+**The live site has signed people in with Amazon Cognito since 14 December 2026.** [`tools/user_pool.sh`](../tools/user_pool.sh) makes the user pool and the access to it. The same people were carried over, with the same ids and passwords.
+
+- **`COGNITO_USER_POOL_ID` and `COGNITO_CLIENT_ID`** name the pool and the API's client in it. `db.auth` in the code is `api/cognito.py`.
+- **A person's name in the pool is their Kairos id,** the one that briefs and the audit log store. They sign in with their email.
+- **Role and site** are the fields `custom:role` and `custom:site_id`. The API reads them from the pool, not from the token, so a change counts within a minute. Nobody can change their own.
+- **The website never gets Cognito's access token.** With it, a visitor could change the public demo account's password or delete the account. It gets the ID token, which is good for an hour and only for this API, and a refresh token that only the API can use, because it needs the client's secret. The API reads that secret from Cognito; it is stored nowhere else.
+- **Wrong passwords.** Cognito locks an account for everyone after about five, for up to 15 minutes, wherever they came from, and this cannot be switched off. The
+  demo password is public, so the API compares it itself (`NEXT_PUBLIC_DEMO_PASSWORD`) and never passes a wrong one on. For everyone else see [Accepted risks](./status.md#accepted-risks).
+- **Signing out** ends that sign-in and no other. The API remembers it in Redis until the token would have expired. If Redis does not answer, a signed-out token works until then.
+- **A sign-in lasts 30 days** at most, then the person signs in again.
+- **Nobody can sign up or ask for a reset by email.** An administrator adds a person or sets a password. `NEW_UUID` is any new one, in small letters:
+
+```bash
+aws cognito-idp admin-create-user --user-pool-id POOL --username NEW_UUID --message-action SUPPRESS --user-attributes \
+  Name=email,Value=EMAIL Name=email_verified,Value=true Name=name,Value="NAME" Name=custom:role,Value=engineer Name=custom:site_id,Value=SITE_001
+aws cognito-idp admin-set-user-password --user-pool-id POOL --username NEW_UUID --permanent --password PASSWORD
+```
+
+- **Cost.** Free up to 10,000 people a month, for good.
 
 ## Search stores
 
@@ -169,7 +200,7 @@ A fresh database needs only `db/schema.sql`. Aurora DSQL is made from the same f
 - Each piece in Qdrant carries `document_id`, `asset_id`, `chunk_index`, `authority_level`, `is_quarantine`, `status` and `text`. Vectors are compared by cosine.
 - Each document in Elasticsearch carries `document_id`, `asset_id`, `title`, `content`, `document_type`, `authority_level`, `status` and `ingested_at`.
 - The showcase plant has its own copies, named with `_demo` at the end. Only `scripts/load_showcase.py` creates the Qdrant one.
-- Both stores keep each document's `status`, so search can leave out replaced ones without asking Supabase.
+- Both stores keep each document's `status`, so search can leave out replaced ones without asking the tables.
 - Qdrant Cloud refuses a filter on a field with no index. Add new ones to `backend/scripts/init_qdrant.py`.
 
 How the results are combined is in [BACKEND.md](./BACKEND.md#search).

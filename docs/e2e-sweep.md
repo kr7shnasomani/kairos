@@ -26,7 +26,7 @@ Opening a closed page sends you to your landing page. The rules are in `frontend
 **Check who you are before you write down a result.** If a sign-in failed quietly, you are still the previous person:
 
 ```bash
-agent-browser eval "JSON.parse(atob(localStorage.getItem('kairos-token').split('.')[1])).app_metadata.role"
+agent-browser eval "JSON.parse(atob(localStorage.getItem('kairos-token').split('.')[1]))['custom:role']"
 ```
 
 ## What each page must do

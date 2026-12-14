@@ -5,7 +5,7 @@ it, is in [`DATASET.md`](./DATASET.md#the-showcase-plant-the-demo-logins-data).
 
 ## The rules
 
-1. **One set of stores.** The showcase lives in the same Supabase, Neo4j, Qdrant and Elasticsearch as the real data. There is no second deployment.
+1. **One set of stores.** The showcase lives in the same tables, Neo4j, Qdrant and Elasticsearch as the real data. There is no second deployment.
 2. **Every showcase row carries a marker.** Nothing else tells the two apart. The code is in `backend/api/services/tenant.py`.
 3. **The demo login changes showcase rows only.** The API refuses anything else, whatever the website or the policy says.
 4. **Everyone reads it, by one switch.** `SHOWCASE_VISIBLE_TO_ALL=true` (the default) shows the showcase to every login. Set it to `false` and real accounts see real data alone,
@@ -24,7 +24,7 @@ it, is in [`DATASET.md`](./DATASET.md#the-showcase-plant-the-demo-logins-data).
 | Neo4j | The asset id starts with `DEMO-` |
 | Qdrant, Elasticsearch | Separate collections and indices ending in `_demo` |
 
-Filters run inside the query, never in Python, so totals and page numbers stay right. Write wildcards as `*`: this Supabase project answers 500 to `%`.
+Filters run inside the query, never in Python, so totals and page numbers stay right. Write wildcards as `*`: `api/dsql.py` turns them into SQL's `%`.
 
 ## What stops a demo write
 

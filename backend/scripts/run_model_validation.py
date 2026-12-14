@@ -40,14 +40,14 @@ def main() -> None:
 
 async def _run(model_name: str, persist: bool = True) -> dict:
     from elasticsearch import AsyncElasticsearch
-    from supabase import create_client
 
+    from api.cloud import connect
     from api.config import Settings
     from api.services.ner import FallbackCountingNER, NERService
     from workers.model_validation import evaluate
 
     settings = Settings()
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    db = connect()
 
     es_kwargs: dict = {"hosts": [settings.ELASTICSEARCH_URL]}
     if settings.ELASTICSEARCH_USERNAME:
@@ -57,7 +57,7 @@ async def _run(model_name: str, persist: bool = True) -> dict:
     # the gate must score the model it was asked about; the wrapper records which path answered
     ner = FallbackCountingNER(NERService(model=model_name))
     try:
-        corpus_result = supabase.table("validation_corpus").select("*").execute()
+        corpus_result = db.table("validation_corpus").select("*").execute()
         corpus = corpus_result.data or []
 
         if not corpus:
@@ -78,7 +78,7 @@ async def _run(model_name: str, persist: bool = True) -> dict:
         regressed: list[str] = []
         try:
             baseline_result = await asyncio.to_thread(
-                lambda: supabase.table("audit_log")
+                lambda: db.table("audit_log")
                 .select("details")
                 .eq("action", "model_gate_result")
                 .order("timestamp", desc=True)
@@ -121,14 +121,14 @@ async def _run(model_name: str, persist: bool = True) -> dict:
             )
 
         if persist:
-            await _persist(supabase, model_name, result)
+            await _persist(db, model_name, result)
 
         return result
     finally:
         await es.close()
 
 
-async def _persist(supabase, model_name: str, result: dict) -> None:
+async def _persist(db, model_name: str, result: dict) -> None:
     """
     Write the run to `audit_log` in the same shape `workers/model_validation.py` uses, so CLI runs
     and Celery-triggered runs land in one series on /governance/model-gate. Append-only; never updates
@@ -137,7 +137,7 @@ async def _persist(supabase, model_name: str, result: dict) -> None:
     """
     try:
         await asyncio.to_thread(
-            lambda: supabase.table("audit_log").insert({
+            lambda: db.table("audit_log").insert({
                 "action": "model_gate_result",
                 "entity_type": "model_gate",
                 "entity_id": model_name,

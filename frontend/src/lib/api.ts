@@ -512,19 +512,19 @@ const UPLOAD_TIMEOUT_MS = 120_000;
 // An AWS Lambda request stops at 6 MB, about 4.5 MB of file. Anything over this goes straight to storage.
 const DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024;
 
-/** Post a form with one `file`. With `NEXT_PUBLIC_SUPABASE_URL` set, a big file goes straight to storage on
+/** Post a form with one `file`. With `NEXT_PUBLIC_STORAGE_URL` set, a big file goes straight to storage on
  *  a one-time link from `linkPath` and the form carries its `upload_id` instead; unset, every file goes
  *  through the API. */
 async function postUpload<T>(path: string, linkPath: string, body: FormData): Promise<T> {
   const file = body.get("file");
-  if (process.env.NEXT_PUBLIC_SUPABASE_URL && file instanceof File && file.size > DIRECT_UPLOAD_BYTES) {
-    const { upload_id, url } = await postJson<{ upload_id: string; url: string }>(linkPath, {});
+  if (process.env.NEXT_PUBLIC_STORAGE_URL && file instanceof File && file.size > DIRECT_UPLOAD_BYTES) {
+    const { upload_id, url, headers } = await postJson<{ upload_id: string; url: string; headers: Record<string, string> }>(linkPath, { size: file.size });
     let res: Response;
     try {
       res = await fetch(url, {
         method: "PUT",
-        // Opaque on purpose: the API stores the final copy under the type it checked.
-        headers: { "Content-Type": "application/octet-stream" },
+        // The link is signed for exactly these. The type is opaque on purpose: the API stores the type it checked.
+        headers,
         body: file,
         signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
       });
@@ -1798,7 +1798,7 @@ const _SERVICE_LABELS: Record<string, string> = {
   elasticsearch: "Elasticsearch",
   redis: "Redis",
   temporal: "Temporal",
-  supabase: "Supabase",
+  database: "Database",
   opa: "OPA policy",
 };
 

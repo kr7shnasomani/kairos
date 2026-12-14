@@ -54,7 +54,7 @@ def test_payload_and_neo4j_keep_the_source_offset():
     _, changes = _plan()
     _, new, neo4j = {old["event_id"]: c for c in changes for old in [c[0]]}["b"]
     assert new["payload"]["handover_time"] == "2026-09-26T18:00:00+05:30"
-    assert neo4j == "2026-09-26T18:00:00+05:30"  # what the event routes wrote, not Supabase's UTC
+    assert neo4j == "2026-09-26T18:00:00+05:30"  # what the event routes wrote, not DSQL's UTC
 
 
 def test_rerun_on_the_same_day_is_a_no_op():

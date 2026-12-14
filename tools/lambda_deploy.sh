@@ -30,7 +30,10 @@ role() { # name, service that uses it, ARN pattern it must come from, policy
     aws iam wait role-exists --role-name "$1"
     NEW_ROLE=1
   fi
-  aws iam put-role-policy --role-name "$1" --policy-name "$1" --policy-document "$4"
+  # Written only when it differs: GitHub's role may read these policies, never change them.
+  aws iam get-role-policy --role-name "$1" --policy-name "$1" --query PolicyDocument --output json 2> /dev/null |
+    python3 -I -c 'import json, sys; sys.exit(json.load(sys.stdin) != json.loads(sys.argv[1]))' "$4" 2> /dev/null ||
+    aws iam put-role-policy --role-name "$1" --policy-name "$1" --policy-document "$4"
 }
 
 layer() { # name; prints the version to use, publishing one only when the file changed
@@ -46,8 +49,9 @@ layer() { # name; prints the version to use, publishing one only when the file c
   fi
 }
 
+docker image inspect kairos-backend:local > /dev/null 2>&1 || docker build --quiet --tag kairos-backend:local backend > /dev/null
 settings() { # function; the live settings as JSON, on a pipe only. A lambda one replaces the server's
-  { store_read server && store_read lambda && echo "FASTAPI_URL=$API_URL"; } | docker run --rm -i --network none -v "$ROOT/infra/lambda:/lambda:ro" \
+  { store_read server && store_read lambda && store_read website && echo "FASTAPI_URL=$API_URL"; } | docker run --rm -i --network none -v "$ROOT/infra/lambda:/lambda:ro" \
     -v "$ROOT/backend:/app:ro" -e APP_ENV=development -e PYTHONPATH=/app --entrypoint python kairos-backend:local /lambda/settings.py "$1"
 }
 

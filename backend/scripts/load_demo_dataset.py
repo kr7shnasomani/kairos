@@ -24,8 +24,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import httpx
 import structlog
-from supabase import create_client
 
+from api.cloud import connect
 from api.config import settings
 
 log = structlog.get_logger(__name__)
@@ -108,7 +108,7 @@ def load_aliases() -> None:
     if not path.exists():
         log.warning("load.aliases.missing", file=str(path))
         return
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
     with path.open() as fh:
         rows = [{
             "canonical_asset_id": r["canonical_asset_id"],
@@ -151,8 +151,8 @@ _PERSONA_EMAILS = {
 def _persona_ids() -> dict[str, str]:
     """Seeded user id per dataset role. Missing personas fall back to the site-wide address."""
     try:
-        sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
-        by_email = {u.email: str(u.id) for u in sb.auth.admin.list_users()}
+        sb = connect()
+        by_email = {u.email: str(u.id) for u in sb.auth.list_users()}
     except Exception as exc:  # noqa: BLE001 — briefs still load, addressed site-wide
         log.warning("load.persona_lookup_failed", error=str(exc))
         by_email = {}
@@ -281,9 +281,9 @@ def _verify_demo_topology() -> None:
         from api.services.topology import TopologyVerificationService, is_fixture
 
         async def _run() -> None:
-            sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+            sb = connect()
             # A GraphService is REQUIRED here, not optional. `TopologyVerificationService.graph`
-            # defaults to None, and with it None `verify_elements` updates the Supabase review row and
+            # defaults to None, and with it None `verify_elements` updates the DSQL review row and
             # silently skips promoting the graph edge — the two stores then disagree about what a
             # human approved. One event loop for the whole step: the async driver binds to the loop
             # that first uses it, so a separate `asyncio.run()` per call closed that loop under it
@@ -326,7 +326,7 @@ def _seed_canonical_conflicts() -> None:
     import uuid
     from datetime import UTC, datetime, timedelta
 
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
     wanted = [
         "oem_bulletin_mht_pb_2026_11.pdf", "sop_he_301_04.pdf", "sop_he_302_04.pdf", "sop_he_303_04.pdf",
         "insp_he301_2025_q4.pdf", "insp_he302_2025_q4.pdf", "mp_he_hydrotest_03.pdf",
@@ -392,7 +392,7 @@ def _wait_for_pipelines(timeout_s: float = 900.0) -> None:
     """
     import time
 
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
     deadline = time.monotonic() + timeout_s
     while True:
         rows = sb.table("extraction_jobs").select("pipeline_stage, error").execute().data or []

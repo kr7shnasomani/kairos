@@ -18,6 +18,8 @@ tests/test_cross_functional.py
 tests/test_cross_site.py
 tests/test_document_extraction_view.py
 tests/test_dsql.py
+tests/test_s3_storage.py
+tests/test_cognito.py
 tests/test_event_reorder.py
 tests/test_extraction_path.py
 tests/test_form_extraction.py
@@ -49,7 +51,7 @@ tests/test_sec_documents.py
 tests/test_sec_infra.py
 tests/test_sec_llm.py
 tests/test_showcase_dataset.py
-tests/test_supabase_http.py
+tests/test_cloud.py
 tests/test_superseded_filter.py
 tests/test_supply_chain.py
 tests/test_synthesis_stream.py

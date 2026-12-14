@@ -39,7 +39,7 @@ def _created(part):
 
 def test_existing_assets_are_skipped_not_recreated():
     """
-    The point of the skip. Neo4j's `ON CREATE SET` already refuses to clobber, but the Supabase
+    The point of the skip. Neo4j's `ON CREATE SET` already refuses to clobber, but the DSQL
     write is an `upsert` — so without filtering here a re-import would replace
     `identity_confirmed_by` with whoever ran the import, and the two stores would disagree about
     who confirmed the identity.

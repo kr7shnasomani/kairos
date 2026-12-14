@@ -1,13 +1,13 @@
 # Deploying Kairos
 
-The website runs on Vercel, and since 13 December 2026 its API and the connector run on AWS Lambda ([§18](#18-aws-lambda)).
+The website runs on AWS Amplify ([§12](#12-the-website-on-amplify)), and its API and the connector on AWS Lambda ([§18](#18-aws-lambda)).
 Search and the background workers run on one AWS EC2 server. Both are in Mumbai (`ap-south-1`).
 
 | To do this | Run |
 |---|---|
+| Deploy | Push to `main`. GitHub runs the checks, then deploys what changed ([§16](#16-deploy-on-push)) |
 | See what is out of step | `make sync-check` |
-| Deploy the backend (server and Lambda) | `make deploy-backend` |
-| Deploy the website without a push | `make deploy-frontend` (a push to `main` also deploys it) |
+| Deploy by hand, without GitHub | `make deploy-backend` (server and Lambda), `make deploy-frontend` (website) |
 | Change a live setting | `printf %s "$value" \| tools/settings.sh set NAME`, then `make deploy-backend` |
 | Open a shell on the server | `ssh kairos-ssm` ([§17](#17-ssh-without-an-ip-rule-session-manager)) |
 | Read the API's log | `aws logs tail /aws/lambda/kairos-api --follow --region ap-south-1` |
@@ -25,11 +25,11 @@ Sections 4 to 12 build the whole thing from nothing. Skip them for daily work.
 9. [Production settings](#9-production-settings)
 10. [Start the backend](#10-start-the-backend)
 11. [Verify](#11-verify)
-12. [Connect the Vercel frontend](#12-connect-the-vercel-frontend)
+12. [The website on Amplify](#12-the-website-on-amplify)
 13. [Never run on the server](#13-never-run-on-the-server)
 14. [Operate](#14-operate) and [staying in sync](#14b-staying-in-sync)
 15. [Troubleshooting](#15-troubleshooting)
-16. [Continuous deploy](#16-continuous-deploy)
+16. [Deploy on push](#16-deploy-on-push)
 17. [SSH without an IP rule (Session Manager)](#17-ssh-without-an-ip-rule-session-manager)
 18. [AWS Lambda](#18-aws-lambda)
 
@@ -38,17 +38,17 @@ Sections 4 to 12 build the whole thing from nothing. Skip them for daily work.
 ## 1. What runs where
 
 ```
-Browser ──► https://kairos.deterium.xyz            Vercel: Next.js website
+Browser ──► https://kairos.deterium.xyz            AWS Amplify: Next.js website
    │
    └──────► Lambda: the API with OPA, and the Go connector
                  ├─ EC2, behind Caddy :443: Elasticsearch, Temporal (with its Postgres), two Temporal workers, Celery
-                 └─ Aurora DSQL, Redis Cloud, Supabase, Neo4j Aura, Qdrant Cloud, Grafana Cloud and the model providers (hosted)
+                 └─ Aurora DSQL, Amazon S3, Redis Cloud, Amazon Cognito, Neo4j Aura, Qdrant Cloud, Grafana Cloud and the model providers (hosted)
 ```
 
 | | |
 |---|---|
-| Website | Vercel project `kairos`, team `kr1shnasomani-preview`, root `frontend`. `https://kairos-deterium.vercel.app` serves the same deployment |
-| Domain | `deterium.xyz`, registered at Gen.xyz. Record `A kairos → 76.76.21.21` (Vercel). The root domain is not configured |
+| Website | Amplify app `kairos`. `https://kairos.amplify.app` serves the same deployment |
+| Domain | `deterium.xyz`, registered at Gen.xyz. `kairos` is a `CNAME` to `kairos.amplify.app`; two more records prove ownership and must stay, because the certificate renews through them. The root domain is not configured |
 | Server | EC2 `i-012800d81f549557b`, `t3a.medium`, Ubuntu 24.04, 30 GB gp3 |
 | Address | Elastic IP `3.7.186.159`, DuckDNS name `kairos-deterium`. Caddy renews the Let's Encrypt certificate |
 | Open ports | 80 and 443 only |
@@ -93,7 +93,7 @@ so a long burst slows down instead of costing more. Watch `CPUCreditBalance` dur
 
 ## 3. Before you start
 
-You need an AWS account, a GitHub account (DuckDNS signs in with it), a Vercel account, Docker, and the AWS CLI.
+You need an AWS account, a GitHub account (DuckDNS signs in with it), Docker, and the AWS CLI.
 
 - [Plan](https://console.aws.amazon.com/billing/home#/freetier): a Free-plan account can launch only a few types, of which
   `c7i-flex.large` is the smallest that fits. It cannot charge your card, and it closes when the credit or 6 months run out.
@@ -207,10 +207,11 @@ These must differ from a development `.env`. Make each random value with `openss
 | `INTERNAL_API_KEY` | random | The default value gives admin rights |
 | `CONNECTOR_SHARED_SECRET` | random | The connector answers nothing but `/health` without it, and refuses to start on the default |
 | `MOC_WEBHOOK_SECRET` | random | Signs the plant's change-approval calls (`API.md`, `POST /governance/moc/webhook`) |
-| `SUPABASE_JWT_SECRET` | from Supabase | The API refuses to start without it |
-| `DSQL_ENDPOINT` | the cluster's address | Blank puts the tables back on Supabase ([DATABASE.md](./DATABASE.md#aurora-dsql)) |
-| `CORS_ORIGINS` | `["https://kairos-deterium.vercel.app","https://kairos.deterium.xyz"]` | Every address the website is served from |
-| `RATE_LIMIT_PER_MINUTE` | `600` | Per address. Vercel's own page renders come from a few shared addresses, so the default 120 is too low |
+| `DSQL_ENDPOINT` | the cluster's address | Where the tables are ([DATABASE.md](./DATABASE.md#aurora-dsql)). The API refuses to start without it |
+| `S3_VAULT_HOST` | the bucket's address | Where the files are ([DATABASE.md](./DATABASE.md#files-on-s3)). Same |
+| `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID` | the pool's id and its client's, printed by `tools/user_pool.sh` | Who may sign in ([DATABASE.md](./DATABASE.md#sign-in-on-cognito)). Same |
+| `CORS_ORIGINS` | `["https://kairos.deterium.xyz","https://kairos.amplify.app"]` | Every address the website is served from |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Per address. The website's own page renders come from a few shared addresses, so the default 120 is too low |
 | `KAIROS_DOMAIN` | `kairos-deterium.duckdns.org` | Caddy's certificate |
 
 ---
@@ -252,25 +253,44 @@ curl -s -o /dev/null -w '%{http_code}\n' https://es.kairos-deterium.duckdns.org/
 
 ---
 
-## 12. Connect the Vercel frontend
+## 12. The website on Amplify
 
-The project is linked to `kr7shnasomani/kairos`, and every push to `main` deploys it. For a new project, import the repository at
-[vercel.com/new](https://vercel.com/new) with root directory `frontend`, and keep **Include source files outside of the Root Directory in the
-Build Step** on: the public `/docs` pages are built from the repository's `docs/` folder.
+The website is on the free Basic plan of the new AWS Amplify (`aws amplifygen3`), since 14 December 2026. `make deploy-frontend` builds it in
+Docker and uploads the finished files; a push to `main` runs the same script. `tools/deploy_frontend.sh --preview` sends the same build
+to a separate preview address first.
 
-1. **Settings → Environment Variables → Production:**
+| Free each month, for the whole AWS account | Used |
+|---|---|
+| 5 processor hours | 40 seconds for about 1,300 server calls, so roughly half a million calls |
+| 400 GB-hours of memory, 1 million requests, 100 GB sent | Not close |
 
-   | Name | Value |
-   |---|---|
-   | `NEXT_PUBLIC_API_URL`, `API_INTERNAL_URL` | `API_URL` from `tools/_deploy_common.sh`. Add a `NEXT_PUBLIC_` one with `--type config`: Vercel refuses to change one stored as a Secret |
-   | `NEXT_PUBLIC_AUTH_STRICT` | `true` |
-   | `NEXT_PUBLIC_DEMO_EMAIL`, `NEXT_PUBLIC_DEMO_PASSWORD` | The demo account. Blank hides the demo button |
-   | `NEXT_PUBLIC_SUPABASE_URL` | The Supabase address. Files over 4 MB go straight to storage (§18) |
+At a limit the site pauses until the next month. It never bills.
 
-2. **Rebuild** with `make deploy-frontend`. `NEXT_PUBLIC_*` values are fixed at build time; without them the site calls `http://localhost:8000`.
-3. **Allow the website's address** in `CORS_ORIGINS` (§9). A missing one fails every browser call while `/health/` still answers.
-4. **Custom domain:** `vercel domains add kairos.deterium.xyz`, then an `A` record to `76.76.21.21` at the registrar.
-5. **Make it public:** Settings → Deployment Protection → Vercel Authentication is off.
+**Settings** are fixed at build time, and the script supplies them: the API's address from `tools/_deploy_common.sh`, and the files' address, the demo
+login and the Google Analytics id from Parameter Store. Change one with `printf %s "$value" | tools/settings.sh set NAME website`, then deploy. The API holds the demo login too
+([DATABASE.md](./DATABASE.md#sign-in-on-cognito)), so after changing that one run `make deploy-backend` as well. The website's address
+must also be in `CORS_ORIGINS` (§9) and in the bucket's list (`tools/vault_bucket.sh`), or the browser's calls fail while `/health/` still answers.
+
+**Visits** to the landing page are counted by Google Analytics when the setting `NEXT_PUBLIC_GA_ID` holds the property's id (`G-...`); blank turns
+it off. The numbers are at [analytics.google.com](https://analytics.google.com). There is no cookie notice, because Google is told to set no cookie for
+visitors in the EEA, the UK and Switzerland (`src/app/_landing/analytics.tsx`); expect those visits to be missing from the visitor numbers. The security
+headers let Google in on `/` alone, never on a page where someone is signed in.
+
+**What [`amplify-fixes.mjs`](../frontend/amplify-fixes.mjs) repairs.** AWS's Next.js adapter 1.1.0 has two open faults. The script stops the build when the
+adapter's output no longer looks as expected, which is the moment to check whether they are fixed.
+
+| Fault | Effect without the fix |
+|---|---|
+| [#133](https://github.com/aws-amplifygen3/amplifygen3/issues/133): a ready-made page answers a page-data request with HTML | A click to it reloads the whole site |
+| [#136](https://github.com/aws-amplifygen3/amplifygen3/issues/136): nothing is compressed | A first visit is two to three times heavier |
+
+**From nothing:** create the app `kairos` with a first `aws amplifygen3 deploy`, then
+`aws amplifygen3 domain add kairos.deterium.xyz --app kairos --env production --dns-type manual`. It prints three records for the registrar.
+Add the two that prove ownership, wait until `domain get` shows the certificate as issued, and only then point `kairos` at Amplify.
+If the name already points at another host by `CNAME`, the certificate is refused when that host's `CAA` record does not list Amazon. Use an `A` record to the
+old host until the certificate is issued.
+
+**Way back** from a bad release: `aws amplifygen3 rollback`, or revert the commit and push.
 
 ---
 
@@ -292,7 +312,7 @@ The server is connected to the stores that hold the golden dataset, which has no
 Nothing is lost. The website stays up, but search loses exact matches, and documents, voice notes and briefs wait until it is back.
 
 **Start again:** Instance state → Start, then wait two minutes. Every container starts by itself. After a long pause also check the AWS credit,
-that Supabase and Qdrant are not paused, and that `.github/workflows/uptime.yml` is enabled: it queries Neo4j daily, which otherwise
+that Qdrant is not paused, and that `.github/workflows/uptime.yml` is enabled: it queries Neo4j daily, which otherwise
 pauses after 3 idle days, and GitHub turns scheduled workflows off after 60 days without activity.
 
 **Restart after updates.** Security updates install themselves but a new kernel needs a restart, about 2 minutes of downtime:
@@ -313,13 +333,12 @@ ssh kairos-ssm 'sudo reboot'
 
 | Command | What it does |
 |---|---|
-| `make sync-check` | Changes nothing. Compares this tree with GitHub, the server, Lambda, Vercel and the local containers, and the server's settings with Parameter Store. `tools/sync_check.sh --deep` also signs in as the demo user |
+| `make sync-check` | Changes nothing. Compares this tree with GitHub, the server, Lambda, the website and the local containers, and the server's settings with Parameter Store. `tools/sync_check.sh --deep` also signs in as the demo user |
 | `make deploy-backend` | Builds the Lambda packages, backs up the server, copies the code, writes the settings, runs `make prod`, restarts OPA and Caddy, updates Lambda, checks the result, and keeps the newest 3 backups |
-| `make deploy-frontend` | Builds and publishes on Vercel from this tree |
+| `make deploy-frontend` | Builds the website from this tree and publishes it on Amplify |
 | `make local-refresh` | Rebuilds the local images and restarts the local containers |
 
-Differences that are intended: the API address, `APP_ENV`, `CORS_ORIGINS`, the secrets, and the website's mode (`next dev` locally). Vercel's values cannot be
-read back, so the check sees only that the names exist.
+Differences that are intended: the API address, `APP_ENV`, `CORS_ORIGINS`, the secrets, and the website's mode (`next dev` locally).
 
 ---
 
@@ -329,7 +348,7 @@ read back, so the check sees only that the names exist.
 |---|---|
 | The API stops at start with a settings error | A setting in §9 is missing or still a default. The message names it |
 | `kairos-backend-go` stops with "refusing to start" | `CONNECTOR_SHARED_SECRET` (or `INTERNAL_API_KEY`) is unset or still the default |
-| Every user is `field_worker` and gets 403 | The accounts have no role in `app_metadata`: run `scripts/migrate_roles_to_app_metadata.py`, dry run first |
+| Every user is `field_worker` and gets 403 | The accounts have no role. Set `custom:role` in the user pool ([DATABASE.md](./DATABASE.md#sign-in-on-cognito)) |
 | The API cannot reach Elasticsearch or Temporal | Ports 80 or 443 are closed, or DuckDNS has the wrong address. Certificate errors are in `docker logs kairos-caddy` |
 | CORS error in the browser | The website's address is missing from `CORS_ORIGINS`, or the API was not restarted after the change |
 | The Copilot says "Failed to fetch" | A redirect went to `http://`. `curl -sI ".../search?q=x"` must show an `https://` location; the flag that does it is `--forwarded-allow-ips` in `backend/Dockerfile` |
@@ -341,17 +360,26 @@ read back, so the check sees only that the names exist.
 
 ---
 
-## 16. Continuous deploy
+## 16. Deploy on push
 
-`.github/workflows/deploy-ec2.yml` can deploy `backend/**` changes to the server on every push to `main`. **It does nothing today**: without its
-secrets every step is skipped and the run is green.
+A push to `main` starts `.github/workflows/deploy.yml`:
 
-Before turning it on, know that it updates the server only. Lambda and the settings still need `make deploy-backend`, so the API and
-the workers could run different code. It needs:
+1. The tests, the linters and the website's build and package checks. If one fails, nothing is deployed.
+2. It compares the code with what is live (`/kairos/deployed/` in Parameter Store) and runs `tools/deploy_backend.sh`, `tools/deploy_frontend.sh`,
+   both or neither. They are the scripts `make deploy-backend` and `make deploy-frontend` run, so a deploy by hand gives the same result.
 
-- Repository secrets `AWS_EC2_HOST`, `AWS_EC2_USER` (`ubuntu`) and `AWS_EC2_SSH_KEY`, a new key used only for this, with its public half in the server's `~/.ssh/authorized_keys`.
-- `AWS_EC2_KNOWN_HOSTS`, the output of `ssh-keyscan -H <host>`. Without it the workflow trusts whatever server answers.
-- Port 22 open to `0.0.0.0/0`, because GitHub's machines have no fixed address.
+Each run shows under **Deployments → Production** on GitHub. A second push waits for the first deploy to finish. To deploy again without a commit, use
+**Run workflow** on the Deploy workflow. To go back, revert the commit and push.
+
+**Access.** GitHub stores no AWS key and no server key. Each run signs in with GitHub's own identity and gets the role `kairos-github-deploy` for an
+hour. Only this repository's `Production` environment may ask for it, and only `main` may use that environment. The role can read the live settings,
+update the Lambda functions and the website, and open a connection to the server, with a key that is made in the run and accepted for one minute.
+It cannot change any role, or reach the tables, files or users through AWS. The server itself holds the live settings, and nobody
+approves a run, so whoever can push to `main` can reach everything the server can. Give write access to this repository only to people you trust with
+the live system, and have them use two-factor sign-in.
+
+`tools/github_access.sh` creates all of this and can be run again. A deploy that changes the policy of a Lambda role stops on GitHub with
+`AccessDenied`: run `tools/lambda_deploy.sh` by hand once. To take the access away, delete the role `kairos-github-deploy` in IAM.
 
 ---
 
@@ -395,14 +423,14 @@ The deploy scripts use this alias when it exists. To take access away, deactivat
 | 5. Elasticsearch, Temporal and Celery | They stay on the server. After the AWS credit ends, about 11 April 2027, it costs about $24 a month: see [status.md](status.md#open-work) |
 
 ```
-Browser ──► Vercel (website)
+Browser ──► AWS Amplify (website)
    ├──────► Lambda kairos-api  [API + OPA]  ◄── kairos-wake, every 5 minutes
-   │            ├─► Aurora DSQL, Supabase, Neo4j Aura, Qdrant Cloud, Redis Cloud, model providers
+   │            ├─► Aurora DSQL, S3, Cognito, Neo4j Aura, Qdrant Cloud, Redis Cloud, model providers
    │            ├─► es.KAIROS_DOMAIN        password     ─┐
    │            └─► temporal.KAIROS_DOMAIN  certificate  ─┤
-   └──────► Supabase Storage (files over 4 MB)            ▼
+   └──────► S3 (files over 4 MB)                          ▼
             Lambda kairos-connector              EC2: Caddy ─► Elasticsearch, Temporal
-                                                      Celery and Temporal workers ─► Redis Cloud, Aurora DSQL
+                                                      Celery and Temporal workers ─► Redis Cloud, Aurora DSQL, S3
 ```
 
 ### Build and deploy
@@ -423,7 +451,7 @@ tools/lambda_deploy.sh    # create or update the functions, their roles, logs an
 | Own settings | [`infra/lambda/api.env`](../infra/lambda/api.env) | [`infra/lambda/connector.env`](../infra/lambda/connector.env) |
 
 - Settings come from Parameter Store. `/kairos/server/NAME` is a line of the server's `.env`; `/kairos/lambda/NAME` replaces it for Lambda.
-- Two limits are close: the unzipped API is 226 MB of 262 MB, and its settings use 3.9 KB of 4 KB. The scripts refuse a package over the limit and leave out settings that only repeat a default.
+- Two limits are close: the unzipped API is 231 MB of 262 MB, and its settings use 3.9 KB of 4 KB. The scripts refuse a package over the limit and leave out settings that only repeat a default.
 - The PDF library does not fit, so the worker counts a drawing's pages instead of the upload.
 - The API reports to Grafana as `kairos-api-lambda`. Sleeping copies send their traces when they next wake, so Grafana counts late.
 
@@ -460,11 +488,11 @@ Neither has a lock of its own, so Caddy is the lock ([`infra/caddy/stores`](../i
 ### The switch
 
 Done on 13 December 2026, in these steps. The demo login, every page of the app, System Health (11 of 11 APIs, 8 of 8 dependencies)
-and a Copilot answer worked on the live site, with no failed call. A file over 4 MB has not been uploaded through the live site, because that writes to storage.
+and a Copilot answer worked on the live site, with no failed call.
 
 1. `tools/lambda_deploy.sh --open` lets anyone call both functions and prints their addresses. The API checks sign-in itself, the connector its shared secret.
 2. Put the API's address in `API_URL` in `tools/_deploy_common.sh`, then `make deploy-backend`.
-3. In Vercel set `NEXT_PUBLIC_API_URL` and `API_INTERNAL_URL` to it and `NEXT_PUBLIC_SUPABASE_URL` to the Supabase address, then `make deploy-frontend`.
+3. `make deploy-frontend`, which builds that address into the website.
 4. Import both files in `infra/grafana/dashboards-import/` over the live dashboards, which still count request metrics Lambda does not send.
 5. Check `make sync-check`, the connector status page, a demo login and one Copilot answer.
 
@@ -474,7 +502,7 @@ Loading a dataset or starting with empty Elasticsearch indices needs `make prod-
 **Way back:**
 
 1. Name the three services in `PROD_API` (the Makefile says which), put `https://kairos-deterium.duckdns.org` in `API_URL`, and run `make deploy-backend`.
-2. Put the same address in both API variables in Vercel, then `make deploy-frontend`.
+2. `make deploy-frontend`.
 3. `tools/lambda_deploy.sh --close`.
 
 ### Risks

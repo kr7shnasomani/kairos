@@ -46,7 +46,7 @@ def is_fixture(manifest_context: dict | None) -> bool:
     return (manifest_context or {}).get("topology_source") == FIXTURE_SOURCE
 
 
-async def fixture_document_ids(supabase) -> set[str] | None:
+async def fixture_document_ids(db) -> set[str] | None:
     """Documents whose stored topology is a fixture. Their elements may carry `verified` edges in
     the graph (the demo loader once confirmed them), so every reader of verified topology (the
     Copilot's topology evidence, permit briefs, RCA evidence) drops elements from these documents.
@@ -55,7 +55,7 @@ async def fixture_document_ids(supabase) -> set[str] | None:
     empty set here would have let a stand-in drawing's isolation points into a permit brief."""
     try:
         rows = await asyncio.to_thread(
-            lambda: supabase.table("quarantine_items")
+            lambda: db.table("quarantine_items")
             .select("content")
             .like("content", "PID_TOPOLOGY_MANIFEST:*")
             .eq("session_context->>topology_source", FIXTURE_SOURCE)
@@ -67,7 +67,7 @@ async def fixture_document_ids(supabase) -> set[str] | None:
     return {r["content"].split(":", 1)[1] for r in (rows.data or []) if ":" in (r.get("content") or "")}
 
 
-async def trusted_topology(supabase, asset_tag: str, rows: list[dict]) -> list[dict] | None:
+async def trusted_topology(db, asset_tag: str, rows: list[dict]) -> list[dict] | None:
     """The verified elements that may speak for `asset_tag`, each with its drawing's `site_id`.
 
     The graph finds a drawing by the tags printed on it, and anyone who can upload a drawing chooses
@@ -78,7 +78,7 @@ async def trusted_topology(supabase, asset_tag: str, rows: list[dict]) -> list[d
     """
     if not rows:
         return []
-    fixtures = await fixture_document_ids(supabase)
+    fixtures = await fixture_document_ids(db)
     if fixtures is None:
         return None
     ids = sorted({r["document_id"] for r in rows if r.get("document_id")} - fixtures)
@@ -87,10 +87,10 @@ async def trusted_topology(supabase, asset_tag: str, rows: list[dict]) -> list[d
     try:
         docs, assets = await asyncio.gather(
             asyncio.to_thread(
-                lambda: supabase.table("documents").select("document_id, status, access_tags").in_("document_id", ids).execute()
+                lambda: db.table("documents").select("document_id, status, access_tags").in_("document_id", ids).execute()
             ),
             asyncio.to_thread(
-                lambda: supabase.table("assets").select("site_id").eq("asset_id", asset_tag).limit(1).execute()
+                lambda: db.table("assets").select("site_id").eq("asset_id", asset_tag).limit(1).execute()
             ),
         )
     except Exception as exc:  # noqa: BLE001 - callers fail closed on None
@@ -163,8 +163,8 @@ def _verification_of(review_status: str | None) -> str:
 
 
 class TopologyVerificationService:
-    def __init__(self, supabase, graph=None):
-        self.supabase = supabase
+    def __init__(self, db, graph=None):
+        self.db = db
         self.graph = graph
 
     async def _element_rows(self, document_id: str) -> list[dict[str, Any]]:
@@ -177,7 +177,7 @@ class TopologyVerificationService:
         element row. That returned an empty element map for drawings that plainly had elements.
         """
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("quarantine_items")
+            lambda: self.db.table("quarantine_items")
             .select("item_id, review_status, reviewer_id, reviewed_at, session_context")
             .eq("session_context->>source_document_id", document_id)
             .execute()
@@ -307,7 +307,7 @@ class TopologyVerificationService:
                     )
                     raise TopologyGraphUnavailable(element_id, applied) from exc
             await asyncio.to_thread(
-                lambda u=update, i=item_id: self.supabase.table("quarantine_items")
+                lambda u=update, i=item_id: self.db.table("quarantine_items")
                 .update(u)
                 .eq("item_id", i)
                 .execute()

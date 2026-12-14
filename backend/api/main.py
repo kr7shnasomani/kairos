@@ -209,14 +209,14 @@ def create_app() -> FastAPI:
     app.include_router(audit_log.router, prefix="/audit-log", tags=["Audit Log"])
 
     # -------------------------------------------------------------------------
-    # Supabase errors with a meaning of their own; everything else is ErrorMiddleware's 500
+    # Database errors with a meaning of their own; everything else is ErrorMiddleware's 500
     # -------------------------------------------------------------------------
     from postgrest.exceptions import APIError
 
     @app.exception_handler(APIError)
-    async def supabase_api_error_handler(request, exc: APIError) -> JSONResponse:
+    async def db_error_handler(request, exc: APIError) -> JSONResponse:
         code = getattr(exc, "code", None)
-        log.warning("supabase_api_error", code=code, detail=getattr(exc, "details", None), path=str(request.url))
+        log.warning("db.request_failed", code=code, detail=getattr(exc, "details", None), path=str(request.url))
         if code == "23503":  # foreign-key violation — the request referenced a record that does not exist
             return JSONResponse(status_code=422, content={"detail": "A referenced record does not exist."})
         if code == "23505":  # unique violation

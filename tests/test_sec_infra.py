@@ -23,28 +23,6 @@ def _read(rel: str) -> str:
     return p.read_text()
 
 
-def _rls_tables(sql: str) -> set[str]:
-    return set(re.findall(r"ALTER TABLE\s+(\w+)\s+ENABLE ROW LEVEL SECURITY", sql, re.I))
-
-
-def test_every_schema_table_has_rls():
-    """M1: Supabase exposes `public` tables through PostgREST, so a table without RLS is open to
-    anyone holding the anon key."""
-    sql = _read("db/schema.sql")
-    tables = set(re.findall(r"CREATE TABLE IF NOT EXISTS\s+(\w+)", sql, re.I))
-    assert len(tables) >= 19
-    assert tables - _rls_tables(sql) == set()
-
-
-def test_rls_migration_covers_the_tables_the_schema_enabled_late():
-    sql = _read("db/schema.sql")
-    mig = _read("db/migrations/017_enable_rls_remaining_tables.sql")
-    early = {"assets", "documents", "briefs", "quarantine_items", "audit_log"}
-    tables = set(re.findall(r"CREATE TABLE IF NOT EXISTS\s+(\w+)", sql, re.I))
-    assert _rls_tables(mig) == tables - early
-    assert "CREATE POLICY" not in mig  # service-role bypasses RLS; no policies on purpose
-
-
 def test_caddy_caps_request_bodies_and_sets_security_headers():
     """M11/L13."""
     cf = _read("infra/caddy/Caddyfile")
@@ -110,17 +88,6 @@ def test_every_test_file_is_in_the_unit_list_or_named_here_as_needing_the_stack(
     here = Path(__file__).parent
     unit = set((here / "unit.txt").read_text().split())
     assert unit == {f"tests/{f.name}" for f in here.glob("test_*.py")} - {f"tests/test_{n}.py" for n in needs_stack}
-
-
-def test_no_supabase_policy_lets_a_login_round_the_api():
-    """Every login holds a Supabase token, so any policy for `authenticated` bypasses roles and caps.
-    The vault's two let the public demo login read every file and upload without limit."""
-    sql = re.sub(r"--.*", "", _read("db/schema.sql"))
-    assert "CREATE POLICY" not in sql
-    mig = _read("db/migrations/019_close_direct_supabase_access.sql")
-    for name in ("authenticated_read", "authenticated_insert", "briefs_recipient_isolation", "quarantine_submitter_isolation"):
-        drop = f"DROP POLICY IF EXISTS {name} ON"
-        assert drop in sql and drop in mig, name
 
 
 def test_compose_hardening():

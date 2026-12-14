@@ -9,20 +9,29 @@
 
 A 13-layer platform organised into five planes: **perception, knowledge, governance, retrieval, and delivery**. A FastAPI core orchestrates five datastores, durable Temporal workflows, Celery workers, and Go OT connectors, with a Next.js interface on top.
 
-![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white)
-![Neo4j](https://img.shields.io/badge/Neo4j-Graph_DB-018BFF?style=flat-square&logo=neo4j&logoColor=white)
-![Qdrant](https://img.shields.io/badge/Qdrant-Vector_DB-FF0000?style=flat-square&logo=qdrant&logoColor=white)
-![Elasticsearch](https://img.shields.io/badge/Elasticsearch-Exact_Search-005571?style=flat-square&logo=elasticsearch&logoColor=white)
-![Supabase](https://img.shields.io/badge/Supabase-Auth_%26_Storage-3ECF8E?style=flat-square&logo=supabase&logoColor=white)
-![Temporal](https://img.shields.io/badge/Temporal-Workflows-111111?style=flat-square)
-![Redis](https://img.shields.io/badge/Redis-Streams_%26_Cache-DC382D?style=flat-square&logo=redis&logoColor=white)
-![Next.js](https://img.shields.io/badge/Next.js-Frontend-000000?style=flat-square&logo=nextdotjs&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-Local_Infra-2496ED?style=flat-square&logo=docker&logoColor=white)
-![Go](https://img.shields.io/badge/Go-OT_Connectors-00ADD8?style=flat-square&logo=go&logoColor=white)
-![NVIDIA_NIM](https://img.shields.io/badge/NVIDIA_NIM-LLM_Synthesis-76B900?style=flat-square&logo=nvidia&logoColor=white)
-![License](https://img.shields.io/badge/License-Proprietary-red?style=flat-square)
-![Grafana](https://img.shields.io/badge/Grafana-Observability-F46800?style=flat-square&logo=grafana&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![Go](https://img.shields.io/badge/Go-00ADD8?style=flat-square&logo=go&logoColor=white)
+![Temporal](https://img.shields.io/badge/Temporal-111111?style=flat-square&logo=temporal&logoColor=white)
+![Celery](https://img.shields.io/badge/Celery-37814A?style=flat-square&logo=celery&logoColor=white)
+![OPA](https://custom-icon-badges.demolab.com/badge/OPA-7D9199?style=flat-square&logo=opa&logoColor=white)
+![Neo4j](https://img.shields.io/badge/Neo4j-018BFF?style=flat-square&logo=neo4j&logoColor=white)
+![Qdrant](https://img.shields.io/badge/Qdrant-FF0000?style=flat-square&logo=qdrant&logoColor=white)
+![Elasticsearch](https://img.shields.io/badge/Elasticsearch-005571?style=flat-square&logo=elasticsearch&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-DC382D?style=flat-square&logo=redis&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-000000?style=flat-square&logo=nextdotjs&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)
+![NVIDIA NIM](https://img.shields.io/badge/NVIDIA_NIM-76B900?style=flat-square&logo=nvidia&logoColor=white)
+![Groq](https://custom-icon-badges.demolab.com/badge/Groq-F55036?style=flat-square&logo=groq&logoColor=white)
+![Jina](https://img.shields.io/badge/Jina-009191?style=flat-square)
+![AWS](https://custom-icon-badges.demolab.com/badge/AWS-232F3E?style=flat-square&logo=aws&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
+![Caddy](https://img.shields.io/badge/Caddy-1F88C0?style=flat-square&logo=caddy&logoColor=white)
+![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-000000?style=flat-square&logo=opentelemetry&logoColor=white)
+![Grafana](https://img.shields.io/badge/Grafana-F46800?style=flat-square&logo=grafana&logoColor=white)
 
 </div>
 
@@ -63,7 +72,7 @@ flowchart TB
     CORE["Application core<br/>FastAPI · OPA · Auth"]
     ORCH["Async orchestration<br/>Temporal · Celery · Go · Redis Streams"]
     SVC["Intelligence services<br/>Perception · Synthesis · Governance"]
-    DATA[("Knowledge and data stores<br/>Neo4j · Qdrant · Elasticsearch · Aurora DSQL · Supabase")]
+    DATA[("Knowledge and data stores<br/>Neo4j · Qdrant · Elasticsearch · Aurora DSQL · S3 · Cognito")]
     EXT["Model plane<br/>NVIDIA NIM · Groq · Jina"]
     HUM(["Human authority<br/>review · promote · sign off"])
     OBS["Observability<br/>OTEL to Grafana Cloud"]
@@ -118,10 +127,10 @@ For the full design, including the 13-layer breakdown, knowledge-graph mechanics
 | Layer | Technology |
 |---|---|
 | **Backend** | FastAPI (Python 3.12), Temporal (durable workflows), Celery (task queues), Go (Gin) OT connectors |
-| **Datastores** | Neo4j Aura (graph, cloud), Qdrant Cloud (vector), Elasticsearch (exact), Redis Cloud (streams/cache), Aurora DSQL (tables), Supabase (Auth · Storage · Vault) |
+| **Datastores** | Neo4j Aura (graph, cloud), Qdrant Cloud (vector), Elasticsearch (exact), Redis Cloud (streams/cache), Aurora DSQL (tables), Amazon S3 (files), Amazon Cognito (sign-in) |
 | **AI models** | NVIDIA NIM (LLM · NER · OCR), Groq Whisper (STT), Jina (embeddings). Cloud-only, no local weights. Synthesis runs on Nemotron 3 through a provider cascade (`services/model_providers.py`): Nebius Token Factory serving Super 120B (live since 25 Oct), then NVIDIA NIM serving Ultra 550B, then the fallbacks OpenRouter (Llama 3.1 70B), Gemini and Ollama. A tier with no key is skipped |
 | **Frontend** | Next.js 16, React 19, Tailwind CSS v4, TypeScript (strict) |
-| **Platform** | Docker Compose, AWS ([Lambda](./docs/DEPLOY.md#18-aws-lambda) for the API, EC2 for search and workers), Vercel, OPA (authz), Supabase Vault (secrets), OpenTelemetry → Grafana Cloud (traces + metrics) |
+| **Platform** | Docker Compose, AWS ([Lambda](./docs/DEPLOY.md#18-aws-lambda) for the API, [Amplify](./docs/DEPLOY.md#12-the-website-on-amplify) for the website, EC2 for search and workers), OPA (authz), AWS Parameter Store (secrets), OpenTelemetry → Grafana Cloud (traces + metrics) |
 
 ## Quick Start
 
@@ -133,7 +142,7 @@ Everything runs in Docker: no local Python, Node or Go.
 # 1. Clone and configure
 git clone https://github.com/kr7shnasomani/kairos.git
 cd kairos
-cp .env.example .env          # add your Supabase, Neo4j, Qdrant, NVIDIA NIM and Jina keys (Groq for voice notes)
+cp .env.example .env          # add your AWS, Neo4j, Qdrant, NVIDIA NIM and Jina keys (Groq for voice notes)
 
 # 2. Boot the full platform
 make dev
@@ -170,7 +179,7 @@ Passwords are not in the repository. Set one per role in your gitignored `.env`
 
 Compromised packages usually attack in one of three ways: through an install script, through a
 malicious version installed within hours of its release, or by swapping the contents of a version
-already in use. Kairos is set up so that none of these reach a developer machine, CI, Docker, Vercel
+already in use. Kairos is set up so that none of these reach a developer machine, CI, Docker
 or the server.
 
 | Guard | Where | Effect |
@@ -178,7 +187,7 @@ or the server.
 | No install scripts | `.npmrc` `ignore-scripts=true`, `strict-allow-scripts=true` (frontend, deck) | npm dependencies cannot run code during install. |
 | 7-day minimum age | `.npmrc` `min-release-age=7` | npm will not pick a version published less than a week ago. |
 | Exact versions | `package.json` (no `^` ranges), `.npmrc` `save-exact=true` | Versions change only through a reviewed commit. |
-| Lockfile installs only | `npm ci` in the Dockerfile, in CI and on Vercel (`frontend/vercel.json`) | Every install gets exactly the committed versions. |
+| Lockfile installs only | `npm ci` in the Dockerfile and in CI | Every install gets exactly the committed versions. |
 | Hash-locked Python | `backend/requirements.txt`, compiled from `requirements.in` by pip-compile | Every Python package, transitive ones included, is pinned with its sha256. The image installs with `--require-hashes`, so an unlisted or altered package fails the build. |
 | Signature check | CI step `npm audit signatures` | Every npm package must carry a valid registry signature. |
 | Vulnerability gates | `deps-audit.yml` (pip-audit, npm audit, govulncheck), `dependency-review.yml` on pull requests, Dependabot | A known high or critical advisory fails CI or blocks the pull request. |
@@ -188,7 +197,7 @@ or the server.
 | Pinned CI actions | `.github/workflows/*.yml` | Actions are pinned to commit SHAs, checkout does not keep the GitHub token, and every workflow defaults to a read-only token. |
 | Image attestations | `docker-publish.yml`, `release.yml` | Published images carry SLSA provenance and an SBOM. `docker-publish.yml` also signs them with cosign. |
 
-Node 24 (npm 11) runs everywhere: in Docker, in CI and on Vercel, so every `.npmrc` setting applies.
+Node 24 (npm 11) runs everywhere, in Docker and in CI, so every `.npmrc` setting applies.
 Go modules are verified against `go.sum` and the Go checksum database on every build.
 
 Working rules:
@@ -229,7 +238,7 @@ kairos/
 ├── frontend/           # Next.js point-of-action web app (field mobile + desktop)
 ├── benchmark/          # Retrieval/answer-quality harness + grader (results in RESULTS.md)
 ├── dataset/            # Golden demo + benchmark corpus (docs · events · telemetry)
-├── db/                 # Neo4j Cypher schema · consolidated Supabase schema · pending migrations · maintenance SQL
+├── db/                 # Neo4j Cypher schema · table schema · pending migrations
 ├── docs/               # Documentation
 ├── fixtures/           # Backend mock-by-design data (P&ID topology fallback, test audio)
 ├── infra/              # Caddy (HTTPS) · AWS Lambda · OPA policies · Temporal config · Grafana Cloud

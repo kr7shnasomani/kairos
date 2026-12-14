@@ -64,17 +64,20 @@ class Settings(BaseSettings):
         return self.APP_DEBUG and self.is_development
 
     # -------------------------------------------------------------------------
-    # Supabase (cloud — filled in later)
+    # Amazon: the tables, the files and the people. All three are reached with this machine's AWS identity (api/cloud.py)
     # -------------------------------------------------------------------------
-    SUPABASE_URL: str = ""
-    SUPABASE_ANON_KEY: str = ""
-    SUPABASE_SERVICE_ROLE_KEY: str = ""
-    SUPABASE_JWT_SECRET: str = ""
-    SUPABASE_STORAGE_BUCKET: str = "kairos-vault"
-    # Aurora DSQL host (<cluster>.dsql.<region>.on.aws). Set: every table is read and written there, signed in with
-    # this machine's AWS identity. Blank: Supabase. Sign-in and files use Supabase either way. See api/dsql.py.
+    # Aurora DSQL host (<cluster>.dsql.<region>.on.aws). See api/dsql.py.
     DSQL_ENDPOINT: str = ""
     DSQL_USER: str = "kairos"  # `admin` only for a person's own AWS sign-in; scripts/init_dsql.py says what each may do
+    # The vault's S3 bucket (<bucket>.s3.<region>.amazonaws.com). See api/s3_storage.py.
+    S3_VAULT_HOST: str = ""
+    # The Cognito user pool people sign in with, and the API's client in it. See api/cognito.py.
+    COGNITO_USER_POOL_ID: str = ""
+    COGNITO_CLIENT_ID: str = ""
+    # The demo login the website's button uses, public by design. Set: a wrong password for it is refused before
+    # Cognito is asked (routers/auth.py).
+    NEXT_PUBLIC_DEMO_EMAIL: str = ""
+    NEXT_PUBLIC_DEMO_PASSWORD: str = ""
 
     # -------------------------------------------------------------------------
     # Neo4j (local Docker)
@@ -290,7 +293,7 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     GO_CONNECTOR_PORT: int = 8090
     INTERNAL_API_KEY: str = "kairos-internal-dev-key"
-    # Cache verified JWTs for this many seconds to skip the per-request Supabase
+    # Cache verified JWTs for this many seconds to skip the per-request Cognito
     # Auth round-trip. Revocation staleness is bounded to this value. Set 0 to
     # disable (verify every request — strictest, slowest).
     AUTH_CACHE_TTL_SECONDS: int = 60
@@ -352,10 +355,7 @@ class Settings(BaseSettings):
             bad.append("APP_SECRET_KEY")
         if self.NEO4J_PASSWORD == "kairos_dev_password":
             bad.append("NEO4J_PASSWORD")
-        if not self.SUPABASE_SERVICE_ROLE_KEY:
-            bad.append("SUPABASE_SERVICE_ROLE_KEY")
-        if not self.SUPABASE_JWT_SECRET:
-            bad.append("SUPABASE_JWT_SECRET")
+        bad += [n for n in ("DSQL_ENDPOINT", "S3_VAULT_HOST", "COGNITO_USER_POOL_ID", "COGNITO_CLIENT_ID") if not getattr(self, n)]
         if not self.MOC_WEBHOOK_SECRET:
             # Without it the MoC webhook accepts unsigned bodies and takes `approved_by` from the
             # caller, so any role with the governance grant could approve MoC items as someone else.

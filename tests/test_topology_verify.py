@@ -1,5 +1,5 @@
 """
-P&ID element-by-element verification gate (Layer 3 → Layer 7) — no network, no Supabase.
+P&ID element-by-element verification gate (Layer 3 → Layer 7) — no network, no DSQL.
 
 Guards the gate the architecture calls non-negotiable: candidate topology must not be treated as
 canonical until an engineer has confirmed it element by element. Before this, the endpoint returned
@@ -17,7 +17,7 @@ DOC = "DOC-PID-1"
 
 
 class _Query:
-    """Chainable stand-in for the supabase-py query builder."""
+    """Chainable stand-in for the query builder."""
 
     def __init__(self, rows: list[dict], updates: list[dict]):
         self._rows, self._updates = rows, updates
@@ -43,7 +43,7 @@ class _Query:
         return type("Result", (), {"data": self._rows})()
 
 
-class FakeSupabase:
+class FakeDb:
     def __init__(self, rows: list[dict]):
         self.rows = rows
         self.updates: list[dict] = []
@@ -76,7 +76,7 @@ def _row(element_id: str, group: str, review_status: str = "pending") -> dict:
 
 
 async def test_unreviewed_drawing_is_unverified_and_not_canonical():
-    sb = FakeSupabase([_row("XV-203", "isolation_boundaries"), _row("FT-3047", "instrumentation_loops")])
+    sb = FakeDb([_row("XV-203", "isolation_boundaries"), _row("FT-3047", "instrumentation_loops")])
     svc = TopologyVerificationService(sb)
     summary = svc.summarize(await svc.element_statuses(DOC))
 
@@ -86,7 +86,7 @@ async def test_unreviewed_drawing_is_unverified_and_not_canonical():
 
 async def test_status_is_derived_per_element_not_per_document():
     """The bug this replaces: one document-level literal applied to every element."""
-    sb = FakeSupabase([
+    sb = FakeDb([
         _row("XV-203", "isolation_boundaries", "promoted"),
         _row("FT-3047", "instrumentation_loops", "pending"),
         _row("PG-18", "isolation_valves", "disputed"),
@@ -100,7 +100,7 @@ async def test_status_is_derived_per_element_not_per_document():
 
 
 async def test_partial_confirmation_does_not_reach_canonical():
-    sb = FakeSupabase([
+    sb = FakeDb([
         _row("XV-203", "isolation_boundaries", "promoted"),
         _row("FT-3047", "instrumentation_loops", "pending"),
     ])
@@ -112,7 +112,7 @@ async def test_partial_confirmation_does_not_reach_canonical():
 
 
 async def test_all_safety_critical_confirmed_is_canonical_ready():
-    sb = FakeSupabase([
+    sb = FakeDb([
         _row("XV-203", "isolation_boundaries", "promoted"),
         _row("FT-3047", "instrumentation_loops", "promoted"),
     ])
@@ -126,7 +126,7 @@ async def test_all_safety_critical_confirmed_is_canonical_ready():
 
 async def test_a_single_disputed_element_blocks_canonical():
     """A drawing with a contested element is not canonical, however much else is confirmed."""
-    sb = FakeSupabase([
+    sb = FakeDb([
         _row("XV-203", "isolation_boundaries", "promoted"),
         _row("FT-3047", "instrumentation_loops", "promoted"),
         _row("PG-18", "isolation_valves", "disputed"),
@@ -138,7 +138,7 @@ async def test_a_single_disputed_element_blocks_canonical():
 
 
 async def test_confirming_an_element_promotes_its_existing_graph_edge():
-    sb = FakeSupabase([_row("XV-203", "isolation_boundaries")])
+    sb = FakeDb([_row("XV-203", "isolation_boundaries")])
     graph = RecordingGraph()
     svc = TopologyVerificationService(sb, graph)
 
@@ -153,7 +153,7 @@ async def test_confirming_an_element_promotes_its_existing_graph_edge():
 
 
 async def test_rejecting_an_element_marks_it_disputed_not_verified():
-    sb = FakeSupabase([_row("XV-203", "isolation_boundaries")])
+    sb = FakeDb([_row("XV-203", "isolation_boundaries")])
     graph = RecordingGraph()
     svc = TopologyVerificationService(sb, graph)
 
@@ -166,7 +166,7 @@ async def test_rejecting_an_element_marks_it_disputed_not_verified():
 
 
 async def test_unknown_element_is_reported_not_silently_applied():
-    sb = FakeSupabase([_row("XV-203", "isolation_boundaries")])
+    sb = FakeDb([_row("XV-203", "isolation_boundaries")])
     svc = TopologyVerificationService(sb, RecordingGraph())
 
     result = await svc.verify_elements(
@@ -186,7 +186,7 @@ async def test_a_decision_the_graph_cannot_take_is_not_recorded():
         async def set_topology_element_verification(self, **_kw):
             raise RuntimeError("neo4j unreachable")
 
-    sb = FakeSupabase([_row("XV-203", "isolation_boundaries")])
+    sb = FakeDb([_row("XV-203", "isolation_boundaries")])
     svc = TopologyVerificationService(sb, BrokenGraph())
 
     with pytest.raises(TopologyGraphUnavailable) as caught:
@@ -221,7 +221,7 @@ async def test_manifest_row_is_excluded_but_element_rows_are_not():
             "topology": {},
         },
     }
-    sb = FakeSupabase([manifest, _row("XV-203", "isolation_boundaries"), _row("FT-3047", "instrumentation_loops")])
+    sb = FakeDb([manifest, _row("XV-203", "isolation_boundaries"), _row("FT-3047", "instrumentation_loops")])
     statuses = await TopologyVerificationService(sb).element_statuses(DOC)
 
     assert set(statuses) == {"XV-203", "FT-3047"}
@@ -259,7 +259,7 @@ def _element(label, group, auth=3):
 
 
 class _Vault:
-    """Supabase stand-in for `trusted_topology`: the drawings' vault rows and the asset's site."""
+    """DSQL stand-in for `trusted_topology`: the drawings' vault rows and the asset's site."""
 
     def __init__(self, docs, asset_site="SITE_A", fixtures=()):
         self.tables = {
@@ -292,7 +292,7 @@ async def test_topology_evidence_is_anchored_to_the_asset_in_the_question():
     from api.routers.search import _verified_topology_evidence
 
     graph = _FakeGraph({"V-247": [_element("XV-203", "isolation_valves")]})
-    ev = await _verified_topology_evidence("isolation boundary for V-247?", graph, None, supabase=_Vault([_drawing()]))
+    ev = await _verified_topology_evidence("isolation boundary for V-247?", graph, None, db=_Vault([_drawing()]))
 
     assert graph.asked == ["V-247"]
     assert [e["asset_id"] for e in ev] == ["V-247"]
@@ -305,7 +305,7 @@ async def test_topology_evidence_keeps_the_edges_own_authority():
     from api.routers.search import _verified_topology_evidence
 
     graph = _FakeGraph({"V-247": [_element("XV-203", "isolation_valves", auth=4)]})
-    ev = await _verified_topology_evidence("isolate V-247", graph, None, supabase=_Vault([_drawing()]))
+    ev = await _verified_topology_evidence("isolate V-247", graph, None, db=_Vault([_drawing()]))
 
     assert ev[0]["authority_level"] == 4
 
@@ -390,17 +390,17 @@ def test_fixture_elements_never_reach_copilot_evidence_or_permit_briefs(monkeypa
     monkeypatch.setattr("api.services.topology.fixture_document_ids", fixtures)
     vault = _Vault([_drawing("DOC-FIX"), _drawing("DOC-REAL")])
 
-    evidence = asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, supabase=vault))
+    evidence = asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, db=vault))
     assert {e["document_id"] for e in evidence} == {"DOC-REAL"}
 
     engine = object.__new__(brief_module.BriefEngine)
-    engine.graph, engine.supabase = Graph(), vault
+    engine.graph, engine.db = Graph(), vault
     elements = asyncio.run(engine._asset_pid_topology("V-247"))
     assert [e["element"] for e in elements] == ["XV-2"]
 
 
 def test_failed_fixture_lookup_admits_no_topology(monkeypatch):
-    """A Supabase blip used to return an empty fixture set, letting a stand-in drawing's isolation
+    """A DSQL blip used to return an empty fixture set, letting a stand-in drawing's isolation
     points into permit briefs and answers. Unknown now means none."""
     from api.routers import search as search_router
     from api.services import brief_engine as brief_module
@@ -414,9 +414,9 @@ def test_failed_fixture_lookup_admits_no_topology(monkeypatch):
 
     monkeypatch.setattr("api.services.topology.fixture_document_ids", failed)
 
-    assert asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, supabase=object())) == []
+    assert asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, db=object())) == []
     engine = object.__new__(brief_module.BriefEngine)
-    engine.graph, engine.supabase = Graph(), object()
+    engine.graph, engine.db = Graph(), object()
     # The brief path raises, so the tag-out brief says the topology was not checked (see
     # tests/test_brief_lookups.py) instead of listing no isolation devices as if there were none.
     with pytest.raises(RuntimeError):
@@ -451,7 +451,7 @@ async def test_a_site_pinned_reader_gets_no_other_sites_topology():
     graph = _FakeGraph({"V-247": [_element("XV-203", "isolation_valves")]})
     for site, expected in (("SITE_A", 1), ("SITE_B", 0)):
         ev = await _verified_topology_evidence(
-            "isolate V-247", graph, None, supabase=_Vault([_drawing()]),
+            "isolate V-247", graph, None, db=_Vault([_drawing()]),
             user={"user_id": "u", "role": "engineer", "site_id": site},
         )
         assert len(ev) == expected, site
@@ -478,7 +478,7 @@ def test_a_retried_drawing_keeps_its_edges_and_reading(monkeypatch):
              "documents": [{"authority_level": 4, "ingested_at": "2026-12-01T00:00:00+00:00", "access_tags": {}}]}
 
     class SB:
-        storage = type("S", (), {"from_": lambda self, _b: type("B", (), {"download": lambda self, _p: b"img"})()})()
+        vault = type("B", (), {"download": lambda self, _p: b"img"})()
 
         def table(self, name):
             self.name, self.filters, self.row = name, {}, None
@@ -529,7 +529,7 @@ def test_a_retried_drawing_keeps_its_edges_and_reading(monkeypatch):
             readings.append(1)
             return {"isolation_valves": [{"id": f"V{len(readings)}", "tag": "XV-1"}]}
 
-    monkeypatch.setattr(pipeline, "_get_supabase", SB)
+    monkeypatch.setattr(pipeline, "_get_db", SB)
     monkeypatch.setattr(pipeline, "_get_neo4j_driver", lambda: None)
     monkeypatch.setattr("api.services.graph.GraphService", Graph)
     monkeypatch.setattr("api.services.pid.PIDService", Model)

@@ -1,5 +1,5 @@
 """
-Instrumentation coverage map (Layer 5) — no network, no Supabase.
+Instrumentation coverage map (Layer 5) — no network, no DSQL.
 
 This replaces fabricated data. The previous Go handler returned hardcoded `{asset}-VIBE` /
 `{asset}-TEMP` / 75% for *every* asset on both branches, including the one labelled
@@ -47,7 +47,7 @@ class _Query:
         return type("Result", (), {"data": self._rows})()
 
 
-class FakeSupabase:
+class FakeDb:
     """Routes by table name; element review states drive what counts as verified."""
 
     def __init__(self, element_states: dict[str, str], topology=TOPOLOGY, linked=True):
@@ -89,7 +89,7 @@ class FakeSupabase:
 
 
 async def test_verified_loops_yield_direct_coverage_with_real_tags():
-    sb = FakeSupabase({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "promoted"})
+    sb = FakeDb({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "promoted"})
     cov = await OtCoverageService(sb).asset_coverage(ASSET)
 
     assert cov["coverage_type"] == "direct"
@@ -102,7 +102,7 @@ async def test_verified_loops_yield_direct_coverage_with_real_tags():
 
 async def test_unverified_topology_is_not_coverage():
     """A model's candidate reading is not evidence that a sensor exists."""
-    sb = FakeSupabase({"TOPO-LOOP-001": "pending", "TOPO-LOOP-002": "pending"})
+    sb = FakeDb({"TOPO-LOOP-001": "pending", "TOPO-LOOP-002": "pending"})
     cov = await OtCoverageService(sb).asset_coverage(ASSET)
 
     assert cov["has_direct_sensors"] is False
@@ -112,7 +112,7 @@ async def test_unverified_topology_is_not_coverage():
 
 
 async def test_partially_verified_reports_only_the_verified_tags():
-    sb = FakeSupabase({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "pending"})
+    sb = FakeDb({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "pending"})
     cov = await OtCoverageService(sb).asset_coverage(ASSET)
 
     assert cov["sensor_tags"] == ["FT-3047", "FV-3047"]
@@ -121,7 +121,7 @@ async def test_partially_verified_reports_only_the_verified_tags():
 
 
 async def test_asset_with_no_linked_drawing_reports_none_not_a_guess():
-    sb = FakeSupabase({}, linked=False)
+    sb = FakeDb({}, linked=False)
     cov = await OtCoverageService(sb).asset_coverage(ASSET)
 
     assert cov["coverage_type"] == "none"
@@ -132,7 +132,7 @@ async def test_asset_with_no_linked_drawing_reports_none_not_a_guess():
 async def test_verified_equipment_without_loops_is_macro_coverage():
     """The brownfield case: equipment is known, component condition is not directly measured."""
     topo = {"equipment_nodes": TOPOLOGY["equipment_nodes"], "instrumentation_loops": []}
-    sb = FakeSupabase({"TOPO-EQ-001": "promoted"}, topology=topo)
+    sb = FakeDb({"TOPO-EQ-001": "promoted"}, topology=topo)
     cov = await OtCoverageService(sb).asset_coverage(ASSET)
 
     assert cov["coverage_type"] == "macro"
@@ -147,7 +147,7 @@ async def test_duplicate_instrument_tags_are_not_double_counted():
             {"id": "TOPO-LOOP-002", "instruments": ["FT-3047"]},
         ],
     }
-    sb = FakeSupabase({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "promoted"}, topology=topo)
+    sb = FakeDb({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "promoted"}, topology=topo)
     cov = await OtCoverageService(sb).asset_coverage(ASSET)
 
     assert cov["sensor_tags"] == ["FT-3047"]
@@ -155,7 +155,7 @@ async def test_duplicate_instrument_tags_are_not_double_counted():
 
 async def test_a_replaced_drawing_is_not_coverage():
     """Its instruments may be gone; the drawing that replaced it is the one to read."""
-    sb = FakeSupabase({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "promoted"})
+    sb = FakeDb({"TOPO-LOOP-001": "promoted", "TOPO-LOOP-002": "promoted"})
     route = sb.table
     sb.table = lambda name: _Query([{"document_id": DOC}]) if name == "documents" else route(name)
     cov = await OtCoverageService(sb).asset_coverage(ASSET)

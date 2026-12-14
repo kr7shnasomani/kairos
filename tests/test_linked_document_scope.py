@@ -88,7 +88,7 @@ def _service(graph):
             return [0.1]
 
     svc = SearchService.__new__(SearchService)
-    svc.engine, svc.vector, svc.graph, svc.llm, svc.supabase = Engine(), Vector(), graph, LLM(), None
+    svc.engine, svc.vector, svc.graph, svc.llm, svc.db = Engine(), Vector(), graph, LLM(), None
     return svc, calls
 
 
@@ -217,7 +217,7 @@ def _dated_service(rows):
             return [0.1]
 
     svc = SearchService.__new__(SearchService)
-    svc.engine, svc.vector, svc.graph, svc.llm, svc.supabase = Engine(), Vector(), None, LLM(), _DocsTable(rows)
+    svc.engine, svc.vector, svc.graph, svc.llm, svc.db = Engine(), Vector(), None, LLM(), _DocsTable(rows)
     return svc, calls
 
 
@@ -304,12 +304,12 @@ async def test_rca_evidence_takes_the_vault_level_and_a_graph_level_survives_wit
     from api.services import rca_agent
     from api.services.corpus import UNVERIFIED_AUTHORITY
 
-    async def no_fixtures(_supabase):
+    async def no_fixtures(_db):
         return set()
 
     monkeypatch.setattr(rca_agent, "fixture_document_ids", no_fixtures)
     agent = rca_agent.RcaAgent.__new__(rca_agent.RcaAgent)
-    agent.supabase = _DocsTable(_FORGED)
+    agent.db = _DocsTable(_FORGED)
     inv = SimpleNamespace(evidence=[])
     await agent._add_documents(inv, [
         {"document_id": "DOC-FIELD", "authority_level": UNVERIFIED_AUTHORITY},  # from Qdrant

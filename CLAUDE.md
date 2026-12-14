@@ -8,7 +8,7 @@
 
 > ## 🛑 NEVER WRITE TO A CLOUD STORE
 >
-> **Do not create, modify or delete data in Aurora DSQL, Supabase, Neo4j Aura, Qdrant Cloud or Elasticsearch —
+> **Do not create, modify or delete data in Aurora DSQL, Amazon S3, Amazon Cognito, Neo4j Aura, Qdrant Cloud or Elasticsearch —
 > ever — without the user explicitly asking for that specific write in that specific session.**
 > These hold the **golden dataset**, every benchmark figure is measured against it, and there is no
 > backup. "It's just a backfill / re-index / one-off script" is exactly the thing this forbids.
@@ -71,7 +71,8 @@
 | Docker / Compose / multi-stage Dockerfile | `docker-expert` · `multi-stage-dockerfile` |
 | GitHub Actions / CI-CD | `github-actions-templates` |
 | Temporal workflow / activity / worker | `temporal-developer` |
-| Supabase / Postgres query / migration / auth | `supabase` · `supabase-postgres-best-practices` |
+| Aurora DSQL / Postgres query / migration | `aws-database` |
+| Cognito / S3 / Lambda / IAM / Amplify | `aws-auth` · `aws-storage` · `aws-serverless` · `aws-iam` · `aws-deployment` |
 | AI model selection / HuggingFace | `huggingface-best` · `huggingface-local-models` |
 | Complexity / YAGNI / over-engineering / debt | `ponytail` · `ponytail-review` · `ponytail-audit` · `ponytail-debt` |
 
@@ -90,7 +91,7 @@ Full manifest with descriptions: `.claude/SKILL_MANIFEST.md`
 | Every table and store · every page, design rules, offline | `docs/DATABASE.md` · `FRONTEND.md` |
 | Tests · datasets · benchmark method (results → `benchmark/RESULTS.md`) | `docs/TESTS.md` · `DATASET.md` · `BENCHMARKS.md` |
 | Stand-ins for plant systems · the showcase plant · checking pages by hand | `docs/FIXTURES.md` · `demo-data.md` · `e2e-sweep.md` |
-| Hosting: EC2, Vercel, settings, releases, AWS Lambda (§18) | `docs/DEPLOY.md` |
+| Hosting: Amplify, EC2, settings, releases, AWS Lambda (§18) | `docs/DEPLOY.md` |
 
 **One fact, one place.** After a change, update the page that owns the fact and link to it from others. `docs/problem_statement/` is the owner's: never touch it.
 
@@ -98,11 +99,11 @@ Full manifest with descriptions: `.claude/SKILL_MANIFEST.md`
 
 ## Stack
 
-**Backend:** FastAPI (Python 3.12) · **Neo4j Aura (cloud)** · **Qdrant Cloud** · ES 8.13 · Redis 7.2 · Temporal · Celery · Go 1.26 (Gin) · OPA · **OTEL → Grafana Cloud** · **Aurora DSQL** (the live site's tables, `api/dsql.py`, [`docs/DATABASE.md`](docs/DATABASE.md#aurora-dsql)) · Supabase (Storage + Auth, and the tables when `DSQL_ENDPOINT` is blank, as on a development machine)  
+**Backend:** FastAPI (Python 3.12) · **Neo4j Aura (cloud)** · **Qdrant Cloud** · ES 8.13 · Redis 7.2 · Temporal · Celery · Go 1.26 (Gin) · OPA · **OTEL → Grafana Cloud** · **Aurora DSQL** (the tables, `api/dsql.py`, [`docs/DATABASE.md`](docs/DATABASE.md#aurora-dsql)) · **Amazon S3** (the files, `api/s3_storage.py`) · **Amazon Cognito** (sign-in, `api/cognito.py`), all three behind one client, `api/cloud.py`  
 **Frontend:** Next.js 16 · React 19 · Tailwind CSS **v4** (not v3) · TypeScript strict · `node:24-alpine`  
 **Models (cloud only):** LLM → Nemotron 3 Super 120B on Nebius Token Factory (`nvidia/nemotron-3-super-120b-a12b`, paid), then Nemotron 3 Ultra 550B on NIM (`nvidia/nemotron-3-ultra-550b-a55b`, free), thinking off | NER → NIM `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | P&ID → NIM `nvidia/nemotron-3.5-super-vl-120b-a12b` | OCR → NIM `nvidia/nemotron-ocr-v2` | Embed → Jina `jina-embeddings-v3` | STT → Groq `whisper-large-v3` — names in `.env`  
 **Synthesis cascade:** Nebius Token Factory → NIM → OpenRouter → Gemini → Ollama, built by `services/model_providers.py` (`synthesis_cascade`). A tier with no API key is not in the list. **`NEBIUS_TOKEN_FACTORY_API_KEY` is set in the local `.env` and on the server, so every answer, RCA run and MoC draft spends credits;** comment the line out to use the free NIM model, with no code change. `tokenfactory` and `nim` both count as the pinned model; an OpenRouter or Gemini answer marks a benchmark run SUSPECT. `NVIDIA_NIM_TIMEOUT=60` **must stay under** the frontend's 90 s budget for `POST /search/synthesize`.  
-**Cloud stores:** Neo4j (Aura), Qdrant, Supabase, Grafana — creds in `.env` only; local Neo4j/Qdrant are profile-gated (`--profile local-stores`). ES · Redis · Temporal · OPA · Go stay local. **Ports:** API `8000` · Frontend `3000` · ES `9200` · Redis `6379` · Temporal `7233/8088` · OPA `8181` · Go `8090`
+**Cloud stores:** Neo4j (Aura), Qdrant, Grafana — creds in `.env` only; AWS with your own sign-in ([`docs/INFRA.md`](docs/INFRA.md#start)); local Neo4j/Qdrant are profile-gated (`--profile local-stores`). ES · Redis · Temporal · OPA · Go stay local. **Ports:** API `8000` · Frontend `3000` · ES `9200` · Redis `6379` · Temporal `7233/8088` · OPA `8181` · Go `8090`
 
 ---
 
@@ -140,7 +141,7 @@ Full list: `make help` and [`docs/INFRA.md`](docs/INFRA.md#commands). Gotcha reb
 
 ### Backend
 - **Neo4j edges — all 6 on every write:** `valid_from · valid_to · authority_level · document_id · confidence · verification_status`. `valid_to` uses sentinel `9999-12-31`, never NULL.
-- Vault: permanent. Never delete. Supersede by closing `valid_to`. Supabase Storage: immutable.
+- Vault: permanent. Never delete. Supersede by closing `valid_to`. Stored files: immutable.
   **This is the narrow case — the broad rule is 🛑 NEVER WRITE TO A CLOUD STORE at the top of this file.**
 - **Event ingest: `mark_seen` runs last** (a failed ingest must stay retryable), and `operational_events` rows go in through `_store_event` (insert, 409 on a conflicting `event_id`), never an upsert. The pending-brief slot is per work order. Document authority 1 to 3 may be asserted only by `reliability` or `admin` (others are capped to 4), and superseding a 1 to 3 document needs an approved MoC.
 - Quarantine: one-way gate. `confidence < 0.7` → quarantine. Human-only promotion. No auto-promote.
@@ -161,18 +162,18 @@ Full list: `make help` and [`docs/INFRA.md`](docs/INFRA.md#commands). Gotcha reb
 - Celery: lazy imports inside task body. 6 queues: `ingestion,extraction,attribution,transcription,elicitation,validation`.
 - Secrets: never hardcode. Seeded user passwords live only in `.env` as `KAIROS_SEED_PASSWORD_*` (gitignored); the Go connector needs `CONNECTOR_SHARED_SECRET` and refuses to start without it. All via `api/config.py` Settings → env vars. **`.env` and `.env.example` stay in sync** — same variable names, same order and section headings. Adding a setting means adding it to both: `.env.example` carries the safe default, `.env` the real value. Drifted twice before (19 variables missing locally on 2026-09-23) and it hides nothing until something silently falls back to a code default.
 - **Authz fails closed.** `_ask_opa` returns `self.debug` when OPA is unreachable — never bare `True`. Any `read_*` action added to `kairos.rego` must also go in `_sensitive_actions`, or the catch-all grants it to every role. The `compliance` auditor gets the catch-all minus the generic `write_api` (read-only; it keeps the Copilot); check policy changes with `tools/verify_authz_policy.sh`. The event ingest routes need the `ingest_event` action (engineer, reliability, admin, and the internal key, which resolves to admin). The `demo` role (public one-click demo) reads everything an admin reads and works the **showcase plant**: it holds the write actions in `kairos.rego`, but the API refuses a demo write unless the route is in `tenant.DEMO_WRITE_ALLOWED` (`dependencies.demo_write_fence`, an app-level dependency) and its handler guards the target to a showcase row (`tenant.guard_*`). It satisfies a role gate that names `engineer` or `reliability`, never one that names only `admin` (model gate, provider probes). A new write route is closed to it until someone lists it, and a test fails if a listed route has no guard. It is not in the catch-all. Never gate `OPTIONS` (a CORS preflight carries no token). Read grants mirror `frontend/src/components/use-role.ts` — a role that can open a page but not call its API is a broken page, not a closed boundary.
-- **The showcase plant shares the real stores and is kept apart by markers, never by a second deployment** (`services/tenant.py`, `docs/demo-data.md`). Showcase rows carry a `DEMO-` asset or person id, a `SITE_DEMO`/`SITE_DEMO_B` site, or a showcase `access_tags.site_id`; its documents and assets index into `<base>_demo` Qdrant collections and Elasticsearch indices. **Who sees it is one switch, `SHOWCASE_VISIBLE_TO_ALL` (default true, applied at startup as `tenant.VISIBLE_TO_ALL`): on, every login reads the showcase plant as well as the real one (and a site-pinned role reads its own site plus the showcase sites, never another real site: `site_scope`, `tenant.on_visible_site`, `tenant.pin_site`, `tenant.SITE_PIN_CYPHER`; a write never widens); off, a real account never reads a showcase row.** The demo role's WRITES are fenced to showcase rows either way. The partition is kept so the switch can go back: every list, count, aggregate and search read goes through `tenant.scope*`, `$hide_demo` in Cypher (`DEMO_VISIBLE_CYPHER`, default hide) or the `include_demo` flag on the search services, and `tests/test_tenant_isolation.py` keeps a registry of those reads. With the switch off, a real account asking for a showcase record **by id** gets the 404 a missing record gets (`dependencies.showcase_read_fence`, an app-level dependency; a test fails if a by-id GET route names a path parameter it cannot recognise). **A NULL asset means real**, so every showcase quarantine item, MoC and brief carries a showcase asset (`DEMO-GENERAL` when it has none). A demo action never feeds real statistics (`tenant.feeds_statistics`). Its uploads, quarantine promotes and handover answers carry per-IP caps (`dependencies.demo_upload_cap`, `demo_promote_cap`, `demo_answer_cap`); a test fails if one of those routes loses its cap. Wildcards in PostgREST filters are `*`, never `%` (this project's edge answers 500 to `%`). Nothing creates the `_demo` Qdrant collection except `scripts/load_showcase.py` (never `ensure_collections`).
-- **One token verifier: `dependencies.resolve_token`.** Role and `site_id` are read from `app_metadata` only (users can edit `user_metadata`; `scripts/migrate_roles_to_app_metadata.py` must run before a deploy of that change). Read the header only through `dependencies.bearer_token` (the scheme is case-insensitive; a hand-written `startswith("Bearer ")` let `bearer <token>` past every fence). Never decode a Supabase JWT by hand — this project issues **ES256**, so an HS256 decode silently rejects every token and degrades authz to the dev bypass. Verify by probing the live API with a restricted persona and confirming a **403**; policy tests alone cannot tell you the layer is reached.
+- **The showcase plant shares the real stores and is kept apart by markers, never by a second deployment** (`services/tenant.py`, `docs/demo-data.md`). Showcase rows carry a `DEMO-` asset or person id, a `SITE_DEMO`/`SITE_DEMO_B` site, or a showcase `access_tags.site_id`; its documents and assets index into `<base>_demo` Qdrant collections and Elasticsearch indices. **Who sees it is one switch, `SHOWCASE_VISIBLE_TO_ALL` (default true, applied at startup as `tenant.VISIBLE_TO_ALL`): on, every login reads the showcase plant as well as the real one (and a site-pinned role reads its own site plus the showcase sites, never another real site: `site_scope`, `tenant.on_visible_site`, `tenant.pin_site`, `tenant.SITE_PIN_CYPHER`; a write never widens); off, a real account never reads a showcase row.** The demo role's WRITES are fenced to showcase rows either way. The partition is kept so the switch can go back: every list, count, aggregate and search read goes through `tenant.scope*`, `$hide_demo` in Cypher (`DEMO_VISIBLE_CYPHER`, default hide) or the `include_demo` flag on the search services, and `tests/test_tenant_isolation.py` keeps a registry of those reads. With the switch off, a real account asking for a showcase record **by id** gets the 404 a missing record gets (`dependencies.showcase_read_fence`, an app-level dependency; a test fails if a by-id GET route names a path parameter it cannot recognise). **A NULL asset means real**, so every showcase quarantine item, MoC and brief carries a showcase asset (`DEMO-GENERAL` when it has none). A demo action never feeds real statistics (`tenant.feeds_statistics`). Its uploads, quarantine promotes and handover answers carry per-IP caps (`dependencies.demo_upload_cap`, `demo_promote_cap`, `demo_answer_cap`); a test fails if one of those routes loses its cap. Wildcards in table filters are `*`, never `%`. Nothing creates the `_demo` Qdrant collection except `scripts/load_showcase.py` (never `ensure_collections`).
+- **One token verifier: `dependencies.resolve_token`.** Role and `site_id` are read only from fields an administrator writes. Read the header only through `dependencies.bearer_token` (the scheme is case-insensitive; a hand-written `startswith("Bearer ")` let `bearer <token>` past every fence). They are `custom:role` and `custom:site_id`, read from the pool and not the token; the website only ever gets the ID token, never Cognito's access token, because with that a demo visitor could delete the demo account ([`docs/DATABASE.md`](docs/DATABASE.md#sign-in-on-cognito)). Never decode a token by hand: a hand-rolled decode once rejected every token and degraded authz to the dev bypass. Verify by probing the live API with a restricted persona and confirming a **403**; policy tests alone cannot tell you the layer is reached.
 - **Site scope comes from the token, never the query string** — `dependencies.site_scope`. A blank `site_id` means *no* rows, not *all* rows.
 
 ### Both
-- **NEVER modify or delete data in a cloud store.** Aurora DSQL, Supabase (`ernffgrvdcikwwhkhiix`), Neo4j Aura and
+- **NEVER modify or delete data in a cloud store.** Aurora DSQL, Amazon S3, Amazon Cognito, Neo4j Aura and
   Qdrant Cloud hold the demo/golden data and have **no local equivalent** — `docker-compose.yml` has
-  no local Supabase (its one postgres is Temporal's), so a bad delete is unrecoverable. Reads are
+  no local copy of the tables (its one postgres is Temporal's), so a bad delete is unrecoverable. Reads are
   fine. Standing user instruction, 2026-08-23. Two traps: (1) `backend/scripts/purge_test_data.py`
   runs as an **autouse session fixture** (`tests/conftest.py`), so merely adding a table to
-  `SUPABASE_TARGETS` arms an irreversible cloud delete on the next suite run — no one has to invoke
-  it; (2) the **full test suite writes heavily to cloud Supabase**. Only the service-free tier is
+  `TABLE_TARGETS` arms an irreversible cloud delete on the next suite run — no one has to invoke
+  it; (2) the **full test suite writes heavily to the live tables**. Only the service-free tier is
   safe to run. Propose cleanup as a dry run and stop — the deletion is the user's call.
 - Root-cause errors — one fix in the shared function beats guards at every caller.
 - `structlog` only. Never `print()`, never stdlib `logging`.
@@ -189,9 +190,9 @@ Full list: `make help` and [`docs/INFRA.md`](docs/INFRA.md#commands). Gotcha reb
 | Routers / Services / Models | `backend/api/routers\|services\|models/*.py` |
 | Temporal workflow · Celery/Temporal workers | `backend/workflows/document_pipeline.py` · `backend/workers/` |
 | Go OT connectors | `backend/connectors/` |
-| Neo4j · Supabase schema (source of truth) · unapplied SQL · seed scripts | `db/neo4j/init_schema.cypher` · `db/schema.sql` · `db/migrations/` · `backend/scripts/` |
+| Neo4j · table schema (source of truth) · unapplied SQL · seed scripts | `db/neo4j/init_schema.cypher` · `db/schema.sql` · `db/migrations/` · `backend/scripts/` |
 | Golden dataset (mounted `/app/dataset`) | `dataset/` · canon: `dataset/00_Reference/00_KAIROS_CANON.md` |
 | Frontend API client · types · primitives · shell | `frontend/src/lib/api.ts` · `types.ts` · `components/ui.tsx` · `app-shell.tsx` |
 | Frontend design tokens · icon set | `frontend/src/app/globals.css` · `components/icon.tsx` (Phosphor; never hand-draw an `<svg>` icon) |
 
-**Supabase** project `ernffgrvdcikwwhkhiix` · bucket `kairos-vault` (private, immutable, 500 MB) · **tooling** `gh` for PRs/CI, Supabase MCP for SQL (prefer over `docker exec`) · **release** `git tag v{version} && git push origin v{version}`
+**Tooling** `gh` for PRs/CI, `aws` for AWS · **release** `git tag v{version} && git push origin v{version}`

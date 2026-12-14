@@ -107,7 +107,7 @@ async def main(report_only: bool) -> int:
     from elasticsearch import AsyncElasticsearch
     from neo4j import AsyncGraphDatabase
     from qdrant_client import AsyncQdrantClient
-    from supabase import create_client
+    from api.cloud import connect
 
     from api.config import Settings
     from api.services.brief_engine import BriefEngine
@@ -115,7 +115,7 @@ async def main(report_only: bool) -> int:
     settings = Settings()
     cases = json.loads(EXPECTATIONS.read_text())["cases"]
 
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    db = connect()
     driver = AsyncGraphDatabase.driver(settings.NEO4J_URI, auth=(settings.NEO4J_USERNAME, settings.NEO4J_PASSWORD))
     qdrant = AsyncQdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY or None)
     es_kwargs: dict = {"hosts": [settings.ELASTICSEARCH_URL]}
@@ -125,7 +125,7 @@ async def main(report_only: bool) -> int:
 
     results = []
     try:
-        engine = BriefEngine(driver, qdrant, es, supabase, settings)
+        engine = BriefEngine(driver, qdrant, es, db, settings)
         for case in cases:
             try:
                 brief = await _assemble(engine, case)

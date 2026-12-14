@@ -22,7 +22,7 @@ come from load time, not from the dataset. Showcase programmes (a `DEMO-` person
 `redate_showcase.py` owns them, and anchoring them here would flatten their staggered schedules.
 
 Writes, in an order that makes a re-run after any failure safe:
-  1. Neo4j `Event.occurred_at` — absolute values computed from Supabase's pre-state, so a repeat
+  1. Neo4j `Event.occurred_at` — absolute values computed from DSQL's pre-state, so a repeat
      writes the same values.
   2. `operational_events` — one bulk upsert, i.e. one transaction. This moves the anchor, so it
      goes last among the event writes.
@@ -45,8 +45,8 @@ sys.path.insert(0, "/app")
 
 import structlog
 from neo4j import GraphDatabase
-from supabase import create_client
 
+from api.cloud import connect
 from api.config import Settings
 from api.services.tenant import is_demo_id
 from scripts.load_demo_dataset import DATASET_DIR, _event_endpoint_and_body
@@ -106,7 +106,7 @@ def plan_events(rows: list[dict], keys: set[tuple], now: datetime) -> tuple[time
                 payload[field] = _shift(payload[field], delta)
         occurred = _shift(r["occurred_at"], delta)
         # The event routes write the payload's own ISO string (its source offset) to Neo4j, and
-        # graph.py compares it as a string, so keep that representation rather than Supabase's UTC.
+        # graph.py compares it as a string, so keep that representation rather than DSQL's UTC.
         changes.append(({**r}, {**r, "occurred_at": occurred, "payload": payload}, payload.get("occurred_at") or occurred))
     return delta, changes
 
@@ -134,7 +134,7 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = Settings()
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    db = connect()
     now = datetime.now(UTC)
     log.info("redate.mode", apply=args.apply,
              note="writing to the cloud stores" if args.apply else "dry run, nothing written; pass --apply")
@@ -144,7 +144,7 @@ def main() -> None:
     keys = golden_keys(dataset_events)
     # ponytail: unpaginated, filtered to the dataset's own source systems and types; the loader writes
     # a handful of such rows, so PostgREST's 1,000-row page is never the ceiling.
-    rows = (supabase.table("operational_events").select("*")
+    rows = (db.table("operational_events").select("*")
             .in_("source_system", sorted({k[0] for k in keys}))
             .in_("event_type", sorted({k[1] for k in keys}))
             .execute()).data or []
@@ -155,9 +155,9 @@ def main() -> None:
                  before=old["occurred_at"], after=new["occurred_at"])
 
     offboarding = []
-    sessions = supabase.table("offboarding_sessions").select("id, retirement_date, personnel_id").execute().data or []
+    sessions = db.table("offboarding_sessions").select("id, retirement_date, personnel_id").execute().data or []
     for s in golden_sessions(sessions):
-        items = supabase.table("offboarding_session_items").select("*").eq("session_id", s["id"]).execute().data or []
+        items = db.table("offboarding_session_items").select("*").eq("session_id", s["id"]).execute().data or []
         off_delta, retirement, new_items = plan_offboarding(s, items, now)
         offboarding.append((s, retirement, new_items))
         log.info("redate.offboarding", session=s["id"], shift_days=off_delta.days,
@@ -172,17 +172,17 @@ def main() -> None:
                 "UNWIND $rows AS row MATCH (e:Event {event_id: row.id}) SET e.occurred_at = row.occurred_at",
                 rows=[{"id": str(new["event_id"]), "occurred_at": neo4j_occ} for _, new, neo4j_occ in changes],
             )
-        supabase.table("operational_events").upsert([new for _, new, _ in changes], on_conflict="event_id").execute()
+        db.table("operational_events").upsert([new for _, new, _ in changes], on_conflict="event_id").execute()
 
     for s, retirement, new_items in offboarding:
         if not new_items:
             continue
-        supabase.table("offboarding_sessions").update({"retirement_date": retirement}).eq("id", s["id"]).execute()
+        db.table("offboarding_sessions").update({"retirement_date": retirement}).eq("id", s["id"]).execute()
         try:
-            supabase.table("offboarding_session_items").upsert(new_items, on_conflict="id").execute()
+            db.table("offboarding_session_items").upsert(new_items, on_conflict="id").execute()
         except Exception:
             # Put the retirement date back so a re-run starts from a consistent programme.
-            supabase.table("offboarding_sessions").update(
+            db.table("offboarding_sessions").update(
                 {"retirement_date": s.get("retirement_date")}).eq("id", s["id"]).execute()
             raise
     log.info("redate.done")

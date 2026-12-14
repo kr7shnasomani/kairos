@@ -17,7 +17,7 @@ Only the `main` branch and the live deployment built from it receive security fi
 ## Scope
 
 In scope: the code in this repository and the live demo built from it. Out of scope: the third-party
-services Kairos calls (Supabase, Neo4j Aura, Qdrant Cloud, NVIDIA NIM, Nebius Token Factory, Groq,
+services Kairos calls (AWS, Neo4j Aura, Qdrant Cloud, NVIDIA NIM, Nebius Token Factory, Groq,
 Jina), denial-of-service by volume, and findings that need a compromised account or device.
 
 ## How dependencies are protected

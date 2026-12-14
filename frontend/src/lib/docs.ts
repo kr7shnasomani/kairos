@@ -19,7 +19,7 @@ const NAV: [group: string, entries: [file: string, label: string, summary: strin
     ["API", "API reference", "Every REST route: who may call it, what it takes and what it returns."],
     ["BACKEND", "Backend", "How the services, workers and workflows behave: access, search, the safety gate, documents, events and governance."],
     ["FRONTEND", "Frontend", "The Next.js app: every page, the design rules, and how it signs in, reads the API and works offline."],
-    ["DATABASE", "Databases", "Schemas for Supabase, Neo4j, Qdrant and Elasticsearch, and the rules each store enforces."],
+    ["DATABASE", "Databases", "What each store holds: tables, files, logins, the graph and search, and the rules for writing to it."],
     ["FIXTURES", "Stand-ins", "The plant systems that are simulated, how to tell, and how to connect the real ones."],
   ]],
   ["Quality", [
@@ -37,13 +37,11 @@ const NAV: [group: string, entries: [file: string, label: string, summary: strin
 const REDACTIONS: [RegExp, string][] = [
   [/\b([A-Za-z0-9_.-]+)@kairos\.local\b/g, "$1@example.com"],
   [/\b[a-z0-9-]+\.duckdns\.org\b/g, "<api-host>"],
-  [/\b[a-z0-9-]+\.vercel\.app\b/g, "<web-host>"],
+  [/\b[a-z0-9-]+\.amplify\.app\b/g, "<web-host>"],
   [/\bkairos-internal-dev-key\b/g, "<dev-internal-key>"],
   [/\bkairos_dev_password\b/g, "<dev-neo4j-password>"],
   [/\b(?!127\.0\.0\.1\b|0\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}\b/g, "<ip>"],
   [/\bi-[0-9a-f]{12,17}\b/g, "<instance-id>"],
-  [/\b(?:prj|team)_[A-Za-z0-9]{20,}\b/g, "<vercel-id>"],
-  [/\bernffgrvdcikwwhkhiix\b/g, "<project-ref>"],
   [/\b[0-9a-f]{8}\.databases\.neo4j\.io\b/g, "<aura-host>"],
 ];
 

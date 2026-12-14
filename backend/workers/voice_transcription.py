@@ -5,15 +5,14 @@ run NER on transcript, route result to quarantine_items.
 """
 
 import hashlib
-import os
 import sys
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from supabase import create_client
 
+from api.cloud import connect
 from workers.celery_app import celery_app
 
 # Workers run outside the FastAPI process — add /app to path for service imports
@@ -22,8 +21,8 @@ sys.path.insert(0, "/app")
 log = structlog.get_logger(__name__)
 
 
-def _supabase():
-    return create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
+def _db():
+    return connect()
 
 
 def _run_ner(text: str) -> list:
@@ -59,12 +58,11 @@ def transcribe_voice_note(
     log.info("voice_transcription.started",
              work_order_id=work_order_id, storage_path=storage_path)
 
-    sb = _supabase()
-    bucket = os.environ.get("SUPABASE_STORAGE_BUCKET", "kairos-vault")
+    sb = _db()
 
     # Download audio bytes from immutable vault
     try:
-        audio_bytes = sb.storage.from_(bucket).download(storage_path)
+        audio_bytes = sb.vault.download(storage_path)
     except Exception as exc:
         log.error("voice_transcription.download_failed", error=str(exc))
         if self.request.retries < self.max_retries:

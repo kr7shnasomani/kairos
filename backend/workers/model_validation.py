@@ -38,13 +38,13 @@ def run_model_gate(model_name: str) -> dict[str, Any]:
 
 async def _run_gate(model_name: str) -> dict[str, Any]:
     from elasticsearch import AsyncElasticsearch
-    from supabase import create_client
 
+    from api.cloud import connect
     from api.config import Settings
     from api.services.ner import FallbackCountingNER, NERService
 
     settings = Settings()
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    db = connect()
 
     es_kwargs: dict = {"hosts": [settings.ELASTICSEARCH_URL]}
     if settings.ELASTICSEARCH_USERNAME:
@@ -56,7 +56,7 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
     ner = FallbackCountingNER(NERService(model=model_name))  # the gate must score the model it was asked about
     try:
         corpus_result = await asyncio.to_thread(
-            lambda: supabase.table("validation_corpus").select("*").execute()
+            lambda: db.table("validation_corpus").select("*").execute()
         )
         corpus = corpus_result.data or []
 
@@ -82,7 +82,7 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
         # Partitioning costs no extra model calls *because* `run_cache` is shared across every
         # evaluate() call below. Without it each document is extracted twice — this comment
         # asserted the invariant before anything enforced it (fixed 2026-08-22).
-        class_map = await _document_asset_classes(supabase, [row["document_id"] for row in corpus])
+        class_map = await _document_asset_classes(db, [row["document_id"] for row in corpus])
         partitions: dict[str, list[dict[str, Any]]] = {}
         for row in corpus:
             partitions.setdefault(class_map.get(row["document_id"], "unclassified"), []).append(row)
@@ -99,7 +99,7 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
 
         # Per-document-type scoring — the cut the problem statement asks for. Same partition
         # mechanic as asset class, and free in model calls because `run_cache` is shared.
-        type_map = await _document_types(supabase, [row["document_id"] for row in corpus])
+        type_map = await _document_types(db, [row["document_id"] for row in corpus])
         type_partitions: dict[str, list[dict[str, Any]]] = {}
         for row in corpus:
             type_partitions.setdefault(type_map.get(row["document_id"], "unknown"), []).append(row)
@@ -124,7 +124,7 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
         # rather than TRUE. Runs predating this field are treated as unusable rather than assumed
         # good — the run that exposed this had 52/55 extractions fall back.
         baseline_result = await asyncio.to_thread(
-            lambda: supabase.table("audit_log")
+            lambda: db.table("audit_log")
             .select("details")
             .eq("action", "model_gate_result")
             .order("timestamp", desc=True)
@@ -177,7 +177,7 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
         }
 
         await asyncio.to_thread(
-            lambda: supabase.table("audit_log").insert({
+            lambda: db.table("audit_log").insert({
                 "action": "model_gate_result",
                 "entity_type": "model_gate",
                 "entity_id": model_name,
@@ -365,7 +365,7 @@ async def evaluate(
     }
 
 
-async def _document_types(supabase, document_ids: list[str]) -> dict[str, str]:
+async def _document_types(db, document_ids: list[str]) -> dict[str, str]:
     """Map each corpus document to its `documents.document_type`.
 
     The problem statement asks for extraction accuracy per **document type**; the gate previously
@@ -381,7 +381,7 @@ async def _document_types(supabase, document_ids: list[str]) -> dict[str, str]:
         return {}
 
     docs = await asyncio.to_thread(
-        lambda: supabase.table("documents")
+        lambda: db.table("documents")
         .select("document_id, document_type")
         .in_("document_id", unique_ids)
         .execute()
@@ -389,7 +389,7 @@ async def _document_types(supabase, document_ids: list[str]) -> dict[str, str]:
     return {r["document_id"]: r.get("document_type") or "unknown" for r in (docs.data or [])}
 
 
-async def _document_asset_classes(supabase, document_ids: list[str]) -> dict[str, str]:
+async def _document_asset_classes(db, document_ids: list[str]) -> dict[str, str]:
     """
     Map each corpus document to the equipment class of the asset it is linked to.
 
@@ -402,7 +402,7 @@ async def _document_asset_classes(supabase, document_ids: list[str]) -> dict[str
         return {}
 
     links = await asyncio.to_thread(
-        lambda: supabase.table("document_asset_links")
+        lambda: db.table("document_asset_links")
         .select("document_id, asset_id")
         .in_("document_id", unique_ids)
         .execute()
@@ -412,7 +412,7 @@ async def _document_asset_classes(supabase, document_ids: list[str]) -> dict[str
         return {}
 
     assets = await asyncio.to_thread(
-        lambda: supabase.table("assets")
+        lambda: db.table("assets")
         .select("asset_id, equipment_class")
         .in_("asset_id", list(set(doc_to_asset.values())))
         .execute()

@@ -1,7 +1,7 @@
 import { API_BASE, clearSession, expireSession, fetchWithSession, getToken, storeSession, wipeCaches } from "./api";
 import type { User } from "./types";
 
-// Real auth against POST /auth/login (Supabase-backed). Tokens live in localStorage;
+// Real auth against POST /auth/login. Tokens live in localStorage;
 // client-side writes attach the access token via api.ts. Server reads use dev-bypass.
 
 interface LoginResponse {

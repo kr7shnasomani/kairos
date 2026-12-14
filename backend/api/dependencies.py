@@ -21,11 +21,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
 from neo4j import AsyncDriver, AsyncGraphDatabase
 from qdrant_client import AsyncQdrantClient
-from supabase import Client, create_client
-from supabase_auth.errors import AuthApiError, AuthInvalidJwtError
 from temporalio.client import Client as TemporalClient
 from temporalio.service import TLSConfig
 
+from api.cloud import Cloud, connect
+from api.cognito import AuthApiError, AuthInvalidJwtError
 from api.config import Settings, get_settings
 from api.services import tenant
 from api.services.http import forget_shared_client
@@ -185,24 +185,20 @@ TemporalDep = Annotated[TemporalClient, Depends(get_temporal_client)]
 
 
 # =============================================================================
-# Supabase — Document Vault, Relational DB, Auth
-# Uses service role key: bypasses RLS (backend-only access)
+# The tables, the vault's files and sign-in, all on AWS (api/cloud.py)
 # =============================================================================
 
-_supabase_client: Client | None = None
+_db_client: Cloud | None = None
 
 
-def get_supabase(settings: SettingsDep) -> Client:
-    global _supabase_client
-    if _supabase_client is None:
-        _supabase_client = create_client(
-            settings.SUPABASE_URL,
-            settings.SUPABASE_SERVICE_ROLE_KEY,
-        )
-    return _supabase_client
+def get_db() -> Cloud:
+    global _db_client
+    if _db_client is None:
+        _db_client = connect()
+    return _db_client
 
 
-SupabaseDep = Annotated[Client, Depends(get_supabase)]
+DbDep = Annotated[Cloud, Depends(get_db)]
 
 
 # =============================================================================
@@ -220,7 +216,7 @@ def bearer_token(request: Request) -> str | None:
     return token if scheme.lower() == "bearer" and token else None
 
 # --- Verified-token cache -----------------------------------------------------
-# ponytail: tiny in-process TTL cache so a valid token skips the Supabase Auth
+# ponytail: tiny in-process TTL cache so a valid token skips the Cognito
 # round-trip on every request. Revocation is still enforced — just up to
 # AUTH_CACHE_TTL_SECONDS stale. Per-worker; entries keyed by token hash.
 _AUTH_CACHE_MAX = 2048
@@ -238,8 +234,8 @@ def _auth_cache_get(token: str) -> dict | None:
     return user
 
 
-# Rejected tokens, briefly. Only successes were cached, so a garbage bearer cost a fresh Supabase
-# round-trip on every check of every request. Only a definite "invalid" from Supabase is kept, never
+# Rejected tokens, briefly. Only successes were cached, so a garbage bearer cost a fresh
+# round-trip on every check of every request. Only a definite "invalid" is kept, never
 # a network failure, so an outage cannot lock valid users out.
 _REJECTED_TTL_SECONDS = 30
 _rejected_tokens: dict[str, float] = {}
@@ -262,12 +258,12 @@ def _remember_rejection(token: str) -> None:
     _rejected_tokens[hashlib.sha256(token.encode()).hexdigest()] = time.monotonic() + _REJECTED_TTL_SECONDS
 
 
-# Supabase checks in flight, by token hash, so concurrent requests with one token share a check.
+# Cognito checks in flight, by token hash, so concurrent requests with one token share a check.
 _verifying: dict[str, asyncio.Future] = {}
 
 
 class AuthUnavailable(HTTPException):
-    """Supabase could not answer whether a token is valid (network error, timeout, 5xx). A 503,
+    """Cognito could not answer whether a token is valid (network error, timeout, 5xx). A 503,
     never a 401: a 401 makes the frontend refresh and then sign the user out, and with the shared
     check one blip would do that to every request of a page load."""
 
@@ -292,12 +288,36 @@ def _auth_cache_put(token: str, user: dict, ttl: int) -> None:
 
 
 def auth_metadata(user) -> dict:
-    """The metadata that carries `role`, `site_id` and `name`: `app_metadata` ONLY.
-
-    `user_metadata` is writable by the user themselves (PUT /auth/v1/user), so reading a role from
-    it lets any account make itself admin.
-    """
+    """The metadata that carries `role`, `site_id` and `name`: `app_metadata` ONLY, which only an administrator
+    can write. A role read from a field users can change lets any account make itself admin."""
     return dict(user.app_metadata or {})
+
+
+def _ended_key(session_id: str) -> str:
+    return f"kairos:signed_out:{session_id}"
+
+
+async def _session_ended(client, token: str, settings: Settings) -> bool:
+    """Whether this sign-in was signed out: a Cognito token stays good on paper until it expires.
+    Fails open, like the login throttle: a cache outage must not sign everyone out."""
+    try:
+        session_id = await asyncio.to_thread(client.auth.session_id, token)
+        return bool(await (await get_redis(settings)).exists(_ended_key(session_id)))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("auth.signed_out_check_failed", error=str(exc))
+        return False
+
+
+async def end_session(client, token: str, refresh_token: str | None, settings: Settings) -> None:
+    """Sign one Cognito session out: its refresh token is revoked, and its ID tokens are refused until they expire."""
+    from api.cognito import TOKEN_S
+
+    try:
+        if refresh_token:
+            await asyncio.to_thread(client.auth.revoke, refresh_token)
+    finally:
+        session_id = await asyncio.to_thread(client.auth.session_id, token)
+        await (await get_redis(settings)).set(_ended_key(session_id), 1, ex=TOKEN_S)
 
 
 _MAX_TOKEN_CHARS = 8192
@@ -307,12 +327,10 @@ async def resolve_token(token: str, settings: Settings) -> dict | None:
     """Verify a bearer token and return the Kairos user dict, or None if it is not valid.
 
     **The single token-verification path.** The OPA middleware used to carry its own copy —
-    `jose.jwt.decode(..., algorithms=["HS256"])` against `SUPABASE_JWT_SECRET` — which could
-    never succeed: this project's Supabase issues **ES256** tokens signed with an asymmetric
-    JWT signing key, so every real token failed to decode, the middleware saw an anonymous
-    caller, and authorization silently did nothing. Verification belongs to Supabase, which
-    knows its own signing keys and rotation; duplicating it here meant one copy could be
-    (and was) wrong without anything failing loudly.
+    `jose.jwt.decode(..., algorithms=["HS256"])` against a shared secret — which could never
+    succeed: the tokens are signed with an asymmetric key, so every real token failed to
+    decode, the middleware saw an anonymous caller, and authorization silently did nothing.
+    Two copies meant one could be (and was) wrong without anything failing loudly.
 
     Returns None rather than raising, so the two callers can choose their own failure: the
     dependency raises 401, the middleware denies or falls through in dev.
@@ -322,12 +340,12 @@ async def resolve_token(token: str, settings: Settings) -> dict | None:
     if settings.INTERNAL_API_KEY and hmac.compare_digest(token.encode(), settings.INTERNAL_API_KEY.encode()):
         return {"user_id": "service-kairos-connector", "email": "connector@internal", "role": "admin", "site_id": "SITE_001", "sub": "service-connector"}
 
-    # A Supabase access token is about 1 KB. A huge one made Supabase's edge answer 520, which reads
-    # as an outage (503) and is never remembered, so each such request cost a round-trip.
+    # A real token is about 1 KB. A huge one can come back as an outage (503), which is never remembered,
+    # so each such request would cost a round-trip.
     if len(token) > _MAX_TOKEN_CHARS:
         return None
 
-    # Fast path: recently-verified token — skips the Supabase Auth round-trip. The middleware
+    # Fast path: recently-verified token — skips the Cognito round-trip. The middleware
     # runs before the dependency, so it populates this and the dependency reads it back: one
     # round-trip per token per TTL, not two.
     cached = _auth_cache_get(token)
@@ -336,7 +354,7 @@ async def resolve_token(token: str, settings: Settings) -> dict | None:
     if _rejected_recently(token):
         return None
 
-    # One Supabase check per token at a time. A page load sends ~20 requests with one token, and on a
+    # One Cognito check per token at a time. A page load sends ~20 requests with one token, and on a
     # cache miss (any reload more than AUTH_CACHE_TTL_SECONDS after the last) each ran its own check:
     # ~20 round trips queued on the thread pool ahead of the handlers' own reads, which pushed the
     # overview past the client's 4 s timeout.
@@ -352,11 +370,9 @@ async def resolve_token(token: str, settings: Settings) -> dict | None:
 
 
 async def _verify_token(token: str, settings: Settings) -> dict | None:
-    """The Supabase round-trip behind `resolve_token`; fills the cache on success."""
+    """The Cognito round-trip behind `resolve_token`; fills the cache on success."""
     try:
-        # Use a fresh client with anon key for token verification — keeps the global
-        # service-role client's session clean (auth.get_user mutates client state).
-        verify_client = create_client(settings.SUPABASE_URL, settings.SUPABASE_ANON_KEY)
+        verify_client = connect()
         result = await asyncio.to_thread(lambda: verify_client.auth.get_user(token))
         user = result.user
         if not user:
@@ -366,29 +382,30 @@ async def _verify_token(token: str, settings: Settings) -> dict | None:
         code = getattr(exc, "status", None)
         if isinstance(exc, AuthInvalidJwtError) or code in (401, 403):
             _remember_rejection(token)
-        # 429 is Supabase rate-limiting us, not a verdict on the token: answering 401 signed users out.
+        # 429 is Cognito rate-limiting us, not a verdict on the token: answering 401 signed users out.
         elif not code or code >= 500 or code == 429:
             log.warning("auth.check_unavailable", error=str(exc), status=code)
             raise AuthUnavailable() from exc
         log.info("auth.token_rejected", error=str(exc))
         return None
     except Exception as exc:
-        # Transport error or timeout: Supabase did not say the token is bad, so do not answer 401.
+        # Transport error or timeout: Cognito did not say the token is bad, so do not answer 401.
         log.warning("auth.check_unavailable", error=str(exc))
         raise AuthUnavailable() from exc
 
+    if await _session_ended(verify_client, token, settings):
+        _remember_rejection(token)
+        return None
+
     meta = auth_metadata(user)
     # No role, no access. A missing role used to default to field_worker, safe only while signup
-    # stays off: re-enabling signup, anonymous sign-in or an OAuth provider would have handed every
-    # new identity search, briefs and synthesis. Roles are set by `scripts/migrate_roles_to_app_metadata.py`.
+    # stays off: re-enabling it would have handed every new identity search, briefs and synthesis.
     if not meta.get("role"):
         log.warning("auth.token_without_role", user_id=str(user.id))
         return None
     user_dict = {
         "user_id": str(user.id),
         "email": user.email,
-        # The app role lives in app_metadata. The token's top-level `role` is Supabase's
-        # Postgres role ("authenticated"), which matches no entry in kairos.rego.
         "role": meta["role"],
         "site_id": meta.get("site_id", ""),
         "name": meta.get("name"),
@@ -400,7 +417,7 @@ async def _verify_token(token: str, settings: Settings) -> dict | None:
 
 def take_store_clients() -> list[tuple[str, object, str]]:
     """Forget the pooled clients, so the next use of each opens a new one, and return those to close."""
-    global _neo4j_driver, _qdrant_client, _es_client, _redis_client, _temporal_client, _supabase_client
+    global _neo4j_driver, _qdrant_client, _es_client, _redis_client, _temporal_client, _db_client
     taken = [
         ("neo4j", _neo4j_driver, "close"),
         ("qdrant", _qdrant_client, "close"),
@@ -408,7 +425,7 @@ def take_store_clients() -> list[tuple[str, object, str]]:
         ("redis", _redis_client, "aclose"),
         ("http", forget_shared_client(), "aclose"),
     ]
-    _neo4j_driver = _qdrant_client = _es_client = _redis_client = _temporal_client = _supabase_client = None
+    _neo4j_driver = _qdrant_client = _es_client = _redis_client = _temporal_client = _db_client = None
     return [entry for entry in taken if entry[1] is not None]
 
 
@@ -480,7 +497,7 @@ async def demo_write_fence(request: Request, settings: SettingsDep) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=tenant.DEMO_DENIED)
 
 
-async def showcase_read_fence(request: Request, settings: SettingsDep, supabase: SupabaseDep) -> None:
+async def showcase_read_fence(request: Request, settings: SettingsDep, db: DbDep) -> None:
     """Answer 404 when a real account reads a showcase record by its id.
 
     The lists, counts and searches are scoped in their queries; this closes the same door for a request
@@ -500,7 +517,7 @@ async def showcase_read_fence(request: Request, settings: SettingsDep, supabase:
     # showcase records (404 here, 401 otherwise) and spent a store read per request.
     if user is None or tenant.sees_showcase(user):
         return
-    if await tenant.names_showcase_record(supabase, request.path_params):
+    if await tenant.names_showcase_record(db, request.path_params):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
 
@@ -672,7 +689,7 @@ def valid_quarantine_item_id(item_id: str) -> str:
     """Reject a malformed `quarantine_items.item_id` before it reaches PostgREST.
 
     `item_id` is a UUID column (`db/schema.sql`), so a non-UUID path segment makes
-    PostgREST raise `22P02 invalid input syntax for type uuid`; supabase-py turns that
+    PostgREST raise `22P02 invalid input syntax for type uuid`; the client turns that
     into an exception and `main.py`'s global handler turns *that* into a **500**. The
     caller gets a server error for what is only an id that does not exist, and the
     handler's own 404 branch is never reached because the query raises first.

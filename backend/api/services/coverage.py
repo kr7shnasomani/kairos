@@ -3,7 +3,7 @@ Knowledge-coverage service — what the platform actually knows, per asset.
 
 Answers the question the deck calls a "knowledge-coverage heatmap": *where is our knowledge thin?*
 Every number is read live from the stores that already own it: the graph for facts and linked documents
-(the same edges the asset page and the graph view read), Supabase for quarantine. Nothing here is computed speculatively or
+(the same edges the asset page and the graph view read), DSQL for quarantine. Nothing here is computed speculatively or
 cached; a blank cell means "we genuinely hold nothing", which is the finding, not a rendering bug.
 
 Deliberately read-only and model-free: no OCR, NER or embedding call is made, so this costs no
@@ -27,12 +27,12 @@ AUTHORITATIVE_LEVEL = 3
 
 
 class CoverageService:
-    """Composes a per-asset coverage picture across Neo4j, Supabase and the compliance layer."""
+    """Composes a per-asset coverage picture across Neo4j, DSQL and the compliance layer."""
 
-    def __init__(self, driver, database: str, supabase):
+    def __init__(self, driver, database: str, db):
         self._driver = driver
         self._database = database
-        self._supabase = supabase
+        self._db = db
 
     async def asset_coverage(self, hide_demo: bool = True) -> list[dict[str, Any]]:
         """
@@ -48,7 +48,7 @@ class CoverageService:
         """
         rows = await self._graph_edges(hide_demo)
         doc_ids = {e["document_id"] for r in rows for e in r["edges"] if e.get("document_id")}
-        artifacts = partition_test_artifacts(await document_rows(self._supabase, doc_ids)) if doc_ids else set()
+        artifacts = partition_test_artifacts(await document_rows(self._db, doc_ids)) if doc_ids else set()
         quarantine = self._count("quarantine_items", "asset_id", eq=("review_status", "pending"))
 
         out: list[dict[str, Any]] = []
@@ -102,10 +102,10 @@ class CoverageService:
             return await result.data()
 
     def _count(self, table: str, column: str, eq: tuple[str, str] | None = None) -> dict[str, int]:
-        """Group-count a Supabase table by `column`. Failures degrade to {} rather than 500 the
+        """Group-count a DSQL table by `column`. Failures degrade to {} rather than 500 the
         whole page — a missing quarantine count should not hide the graph coverage beside it."""
         try:
-            q = self._supabase.table(table).select(column)
+            q = self._db.table(table).select(column)
             if eq:
                 q = q.eq(*eq)
             counts: dict[str, int] = {}

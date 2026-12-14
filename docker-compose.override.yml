@@ -12,6 +12,12 @@
 # See docs/DEPLOY.md.
 # =============================================================================
 
+# Your own AWS sign-in, passed into the containers that use the tables, the files and Cognito (docs/INFRA.md).
+x-aws: &aws
+  AWS_ACCESS_KEY_ID:
+  AWS_SECRET_ACCESS_KEY:
+  AWS_SESSION_TOKEN:
+
 services:
 
   # --- Frontend: dev server + hot-reload -----------------------------------
@@ -35,6 +41,7 @@ services:
   # --- API: --reload + source mount ----------------------------------------
   kairos-backend-api:
     user: root
+    environment: *aws
     depends_on:
       kairos-redis:
         condition: service_healthy
@@ -47,19 +54,21 @@ services:
   # --- Celery worker: source mount -----------------------------------------
   kairos-celery-worker:
     user: root
+    environment: *aws
     depends_on:
       kairos-redis:
         condition: service_healthy
     volumes:
       - ./backend:/app
     # No `-B`: beat runs SLA escalation every 15 min, and each run writes `escalated_at` and audit
-    # rows to cloud Supabase. A dev stack left idle must not write to the golden dataset unattended;
+    # rows to the live tables. A dev stack left idle must not write to the golden dataset unattended;
     # the server (base file only) keeps beat.
     command: ["celery", "-A", "workers.celery_app", "worker", "--loglevel=info", "--queues=ingestion,extraction,attribution,transcription,validation,elicitation"]
 
   # --- Temporal activity worker: source mount ------------------------------
   kairos-temporal-activity-worker:
     user: root
+    environment: *aws
     depends_on:
       kairos-redis:
         condition: service_healthy
@@ -69,6 +78,7 @@ services:
   # --- Elicitation worker: source mount ------------------------------------
   kairos-elicitation-worker:
     user: root
+    environment: *aws
     depends_on:
       kairos-redis:
         condition: service_healthy

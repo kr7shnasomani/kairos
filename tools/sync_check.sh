@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Report drift between this working tree, GitHub, the EC2 backend, Vercel and the local containers.
+# Report drift between this working tree, GitHub, the EC2 backend, the website and the local containers.
 # Read-only: it never changes anything. Exit status 1 when anything differs.
 #
 #   make sync-check            # or: tools/sync_check.sh
@@ -9,7 +9,7 @@
 #   GitHub    nothing uncommitted, nothing unpushed
 #   EC2       a checksum dry run of the deploy rsync finds zero differing files
 #   Lambda    the hash of the API and connector source equals the one recorded at their last deploy
-#   Vercel    the frontend source hash equals the hash recorded at the last `make deploy-frontend`
+#   Website   the frontend source hash equals the hash recorded at its last deploy
 #   Settings  behaviour flags resolve to the same value locally and on the server; names match
 #   Local     every local image is newer than the source it was built from
 # Intentional differences (the API address, APP_ENV, secrets) are listed in docs/DEPLOY.md.
@@ -38,7 +38,7 @@ ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo "?")
 
 section "Backend on EC2"
 if remote true 2>/dev/null; then
-  changed=$(rsync -azn --checksum --delete --itemize-changes "${RSYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" ./ "$SERVER:~/kairos/" 2>/dev/null | grep -vE '^\.d|^\.L|^cd' | wc -l | tr -d ' ')
+  changed=$(rsync -n --itemize-changes "${RSYNC_FLAGS[@]}" "${RSYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" ./ "$SERVER:~/kairos/" 2>/dev/null | grep -vE '^\.d|^\.L|^cd' | wc -l | tr -d ' ')
   [ "$changed" = "0" ] && row "code on server" OK "identical to this tree" || row "code on server" DRIFT "$changed files differ (run: make deploy-backend)"
   unhealthy=$(remote 'docker ps --format "{{.Names}} {{.Status}}" | grep -ciE "unhealthy|restarting|exited"' 2>/dev/null)
   up=$(remote 'docker ps -q | wc -l' 2>/dev/null | tr -d ' ')
@@ -69,27 +69,20 @@ for f in kairos-api kairos-connector; do
   else row "$f" DRIFT "deployed '$rec', this tree '$now' (run: make deploy-backend)"; fi
 done
 
-section "Frontend on Vercel"
-now=$(frontend_hash); rec=$(cat .vercel/deployed-frontend.sha 2>/dev/null || echo "")
-if [ -z "$rec" ]; then row "source vs last deploy" UNKNOWN "no record yet (run: make deploy-frontend)"
+section "Website on AWS Amplify"
+now=$(frontend_hash); rec=$(deployed website)
+if [ -z "$rec" ]; then row "source vs last deploy" UNKNOWN "AWS did not answer, or no deploy is recorded"
 elif [ "$now" = "$rec" ]; then row "source vs last deploy" OK "hash $now"
 else row "source vs last deploy" DRIFT "local $now, deployed $rec (run: make deploy-frontend)"; fi
 # The button renders in the browser (inside a Suspense boundary), so the server HTML never holds it;
 # look for the demo email that the build bakes into the login page's scripts instead.
 demo_email=$(effective NEXT_PUBLIC_DEMO_EMAIL "$(cat .env)")
-login_js=$(curl -s -m 20 "$WEB_URL/login" | grep -oE '/_next/static/chunks/[^"]+\.js' | sort -u |
-  while read -r c; do curl -s -m 20 "$WEB_URL$c"; done || true)
+login_js=$(curl -s --compressed -m 20 "$WEB_URL/login" | grep -oE '/_next/static/chunks/[^"]+\.js' | sort -u |
+  while read -r c; do curl -s --compressed -m 20 "$WEB_URL$c"; done || true)
 if [ -n "$demo_email" ] && grep -qF "$demo_email" <<<"$login_js"; then
   row "demo button on live login" OK "demo login built in"
 else
   row "demo button on live login" DRIFT "missing"
-fi
-if command -v vercel >/dev/null 2>&1; then
-  names=$(vercel env ls production --scope "$VERCEL_SCOPE" 2>/dev/null | grep -oE '^[[:space:]]*[A-Z_]+' | tr -d ' ' | sort | tr '\n' ' ')
-  for k in NEXT_PUBLIC_API_URL API_INTERNAL_URL NEXT_PUBLIC_AUTH_STRICT NEXT_PUBLIC_DEMO_EMAIL NEXT_PUBLIC_DEMO_PASSWORD; do
-    case " $names" in *" $k "*) ;; *) row "vercel env $k" DRIFT "missing"; esac
-  done
-  row "vercel env names" OK "values are encrypted and cannot be compared"
 fi
 
 section "Settings (local vs server, resolved with code defaults)"
@@ -101,7 +94,7 @@ if remote true 2>/dev/null; then
     a=$(effective "$k" "$loc"); b=$(effective "$k" "$srv")
     [ "$a" = "$b" ] || row "$k" DRIFT "local '$a' vs server '$b'"
   done
-  req="MOC_WEBHOOK_SECRET CONNECTOR_SHARED_SECRET INTERNAL_API_KEY APP_ENV SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY NEO4J_URI QDRANT_URL CORS_ORIGINS"
+  req="MOC_WEBHOOK_SECRET CONNECTOR_SHARED_SECRET INTERNAL_API_KEY APP_ENV DSQL_ENDPOINT S3_VAULT_HOST COGNITO_USER_POOL_ID COGNITO_CLIENT_ID NEO4J_URI QDRANT_URL CORS_ORIGINS"
   for k in $req; do printf '%s\n' "$srv" | grep -qE "^$k=" || row "server .env $k" DRIFT "missing"; done
   differ=$(tools/settings.sh diff 2>/dev/null | sed 's/^differ: *//') && { [ -z "$differ" ] && row "server .env" OK "same as Parameter Store" || row "server .env" DRIFT "not as in Parameter Store: $differ"; } || row "server .env" UNKNOWN "Parameter Store did not answer"
   printf '%s\n' "$srv" | grep -qE '^APP_ENV=production' && row "server APP_ENV" OK "production" || row "server APP_ENV" DRIFT "not production"
@@ -112,7 +105,7 @@ miss=$(comm -23 <(grep -oE '^[A-Z][A-Z0-9_]+=' .env.example | tr -d '=' | sort) 
 for k in NEXT_PUBLIC_DEMO_EMAIL NEXT_PUBLIC_DEMO_PASSWORD; do
   [ -n "$(grep -E "^$k=" .env | cut -d= -f2-)" ] || row "local $k" DRIFT "blank, so the local demo button is hidden"
 done
-[ "$(grep -E '^NEXT_PUBLIC_AUTH_STRICT=' .env | cut -d= -f2-)" = "true" ] && row "local AUTH_STRICT" OK "true, like Vercel" || row "local AUTH_STRICT" DRIFT "Vercel uses true"
+[ "$(grep -E '^NEXT_PUBLIC_AUTH_STRICT=' .env | cut -d= -f2-)" = "true" ] && row "local AUTH_STRICT" OK "true, like the live site" || row "local AUTH_STRICT" DRIFT "the live site uses true"
 
 section "Local containers"
 epoch() { python3 -c "import sys,datetime as d;print(int(d.datetime.fromisoformat(sys.argv[1].replace('Z','+00:00')[:26]+'+00:00').timestamp()))" "$1"; }

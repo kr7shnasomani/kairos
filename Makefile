@@ -55,7 +55,7 @@ dev:
 	@echo ""
 
 # Production / AWS server: base file only (no override) plus the `prod` profile, which adds
-# kairos-caddy (HTTPS for the API on 80/443). Backend services only — the frontend is on Vercel,
+# kairos-caddy (HTTPS for the API on 80/443). Backend services only — the frontend is on Amplify,
 # and a bare `up` would also try to build it. Run ON THE SERVER. Full procedure: docs/DEPLOY.md.
 PROD_SERVICES = kairos-elasticsearch kairos-temporal-postgres kairos-temporal kairos-celery-worker \
 	kairos-temporal-activity-worker kairos-elicitation-worker kairos-caddy
@@ -80,7 +80,7 @@ prod-api:
 prod-api-stop:
 	$(PROD_COMPOSE) rm -sf kairos-opa kairos-backend-api kairos-backend-go
 
-# Keep local, GitHub, the EC2 backend and the Vercel frontend identical. See docs/DEPLOY.md "Staying in sync".
+# Keep local, GitHub, the EC2 backend and the live website identical. See docs/DEPLOY.md "Staying in sync".
 sync-check:
 	@./tools/sync_check.sh
 
@@ -124,7 +124,7 @@ init-qdrant:
 
 # Needs DSQL_ENDPOINT in .env, and AWS credentials in this shell.
 init-dsql:
-	$(API_RUN) -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN kairos-backend-api python scripts/init_dsql.py
+	$(API_RUN) kairos-backend-api python scripts/init_dsql.py
 
 # Local Elasticsearch is per-machine and never synced from the cloud stores, so a fresh clone
 # always starts with an empty search index. db/snapshots/kairos-es-data.tar.gz is a checked-in
@@ -204,12 +204,11 @@ restore-superseded:
 purge-test-data:
 	$(API_RUN) kairos-backend-api python scripts/purge_test_data.py
 
-# Empty Neo4j, Elasticsearch and Qdrant. Stops if `.env` names a hosted one. Supabase is reset via db/maintenance/reset_all_data.sql.
+# Empty Neo4j, Elasticsearch and Qdrant. Stops if `.env` names a hosted one. It leaves the tables, the files and the people.
 wipe-local:
 	$(API_RUN) -e WIPE_CONFIRM kairos-backend-api python scripts/wipe_local_stores.py
 
 # One-shot pristine reset of local stores + reload the golden dataset.
-# (Truncate cloud Supabase first with db/maintenance/reset_all_data.sql — done separately.)
 reset-local: wipe-local seed load-dataset
 	@echo "Local stores wiped, reseeded, and reloaded from the golden dataset."
 

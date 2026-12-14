@@ -87,7 +87,7 @@ def _settings(**over) -> Settings:
 
 def test_middleware_and_dependency_share_one_verifier():
     # Regression guard for the defect that made authorization inert: the middleware had a
-    # second, HS256-only implementation, but this project's Supabase issues ES256 tokens, so
+    # second, HS256-only implementation, but the tokens are signed with an asymmetric key, so
     # it rejected every real token and fell through to the dev bypass. There must be exactly
     # one verifier, and the middleware must use it.
     import inspect
@@ -103,10 +103,10 @@ def test_internal_service_key_resolves_without_a_round_trip():
     assert user is not None and user["role"] == "admin"
 
 
-def test_cached_token_is_returned_without_calling_supabase(monkeypatch):
+def test_cached_token_is_returned_without_calling_cognito(monkeypatch):
     deps._auth_cache.clear()
     monkeypatch.setattr(
-        deps, "create_client", lambda *a, **k: pytest.fail("must not re-verify a cached token")
+        deps, "connect", lambda *a, **k: pytest.fail("must not re-verify a cached token")
     )
     deps._auth_cache_put("tok-live", {"user_id": "u9", "role": "compliance", "site_id": "S1"}, ttl=60)
     assert asyncio.run(resolve_token("tok-live", _settings()))["role"] == "compliance"
@@ -117,10 +117,10 @@ def test_unverifiable_token_is_not_a_user(monkeypatch):
     deps._auth_cache.clear()
 
     def _boom(*a, **k):
-        from supabase_auth.errors import AuthInvalidJwtError
-        raise AuthInvalidJwtError("supabase says no")
+        from api.cognito import AuthInvalidJwtError
+        raise AuthInvalidJwtError("db says no")
 
-    monkeypatch.setattr(deps, "create_client", _boom)
+    monkeypatch.setattr(deps, "connect", _boom)
     assert asyncio.run(resolve_token("garbage", _settings())) is None
 
 
@@ -219,8 +219,10 @@ def test_dev_bypass_allowed(env, debug, expected):
             "INTERNAL_API_KEY": "set",
             "APP_SECRET_KEY": "set",
             "NEO4J_PASSWORD": "set",
-            "SUPABASE_SERVICE_ROLE_KEY": "set",
-            "SUPABASE_JWT_SECRET": "set",
+            "DSQL_ENDPOINT": "set",
+            "S3_VAULT_HOST": "set",
+            "COGNITO_USER_POOL_ID": "set",
+            "COGNITO_CLIENT_ID": "set",
             "MOC_WEBHOOK_SECRET": "set",
         }
         if env == "production"

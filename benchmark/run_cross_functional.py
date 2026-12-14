@@ -84,7 +84,7 @@ def _reached(blob: str, q: dict) -> bool:
 
 async def main() -> int:
     from neo4j import AsyncGraphDatabase
-    from supabase import create_client
+    from api.cloud import connect
 
     from api.config import Settings
     from api.services.graph import GraphService
@@ -98,7 +98,7 @@ async def main() -> int:
     questions = raw if isinstance(raw, list) else raw.get("questions", [])
     questions = [q for q in questions if _expected_terms(q)]
 
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
     docs = sb.table("documents").select("document_id, document_type, status").execute().data or []
     fn_of_doc = {
         d["document_id"]: FUNCTION_OF.get(d.get("document_type") or "", "unmapped")

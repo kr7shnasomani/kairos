@@ -1,9 +1,8 @@
 -- =============================================================================
--- Kairos — Consolidated Supabase (PostgreSQL) schema
+-- Kairos — the tables
 -- =============================================================================
--- Single source of truth for the relational schema: migrations 001–016 folded
--- into their base tables. Apply to a fresh database to get the full current schema.
--- The live applied history is tracked by Supabase in supabase_migrations.schema_migrations.
+-- Single source of truth, in plain PostgreSQL. `make init-dsql` creates them on Aurora DSQL from this file and
+-- rewrites what DSQL spells differently (backend/scripts/init_dsql.py).
 -- docs/DATABASE.md has the rules for writing to these tables.
 -- =============================================================================
 
@@ -316,48 +315,3 @@ CREATE TABLE IF NOT EXISTS offboarding_session_items (
     completed_at        TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_offboarding_items_session ON offboarding_session_items(session_id);
-
--- ── Row-Level Security (migrations 001, 004) ────────────────────────────────
-ALTER TABLE assets            ENABLE ROW LEVEL SECURITY;
-ALTER TABLE documents         ENABLE ROW LEVEL SECURITY;
-ALTER TABLE briefs            ENABLE ROW LEVEL SECURITY;
-ALTER TABLE quarantine_items  ENABLE ROW LEVEL SECURITY;
-ALTER TABLE audit_log         ENABLE ROW LEVEL SECURITY;
-
--- Migration 017: the other 14 tables. Supabase exposes every `public` table through PostgREST, so
--- without RLS the public anon key could read, write and delete them directly, bypassing the API,
--- OPA and the audit log. No policies are defined on purpose: with RLS on and no policy, anon and
--- authenticated get no rows, and the backend (service-role key, which bypasses RLS) is unaffected.
-ALTER TABLE asset_alias_map            ENABLE ROW LEVEL SECURITY;
-ALTER TABLE document_asset_links       ENABLE ROW LEVEL SECURITY;
-ALTER TABLE extraction_jobs            ENABLE ROW LEVEL SECURITY;
-ALTER TABLE operational_events         ENABLE ROW LEVEL SECURITY;
-ALTER TABLE brief_feedback             ENABLE ROW LEVEL SECURITY;
-ALTER TABLE knowledge_conflicts        ENABLE ROW LEVEL SECURITY;
-ALTER TABLE moc_items                  ENABLE ROW LEVEL SECURITY;
-ALTER TABLE elicitation_sessions       ENABLE ROW LEVEL SECURITY;
-ALTER TABLE ner_annotations            ENABLE ROW LEVEL SECURITY;
-ALTER TABLE extraction_overrides       ENABLE ROW LEVEL SECURITY;
-ALTER TABLE plant_operating_states     ENABLE ROW LEVEL SECURITY;
-ALTER TABLE validation_corpus          ENABLE ROW LEVEL SECURITY;
-ALTER TABLE offboarding_sessions       ENABLE ROW LEVEL SECURITY;
-ALTER TABLE offboarding_session_items  ENABLE ROW LEVEL SECURITY;
-
--- The FastAPI backend uses the service-role key (bypasses RLS). There are no policies for the
--- anon and authenticated roles on purpose: every Kairos login holds a Supabase token, so a policy
--- here is a way round the API, its roles and its caps (migration 019).
-DROP POLICY IF EXISTS briefs_recipient_isolation ON briefs;
-DROP POLICY IF EXISTS quarantine_submitter_isolation ON quarantine_items;
-DROP POLICY IF EXISTS authenticated_read ON storage.objects;
-DROP POLICY IF EXISTS authenticated_insert ON storage.objects;
-
--- ── Storage: immutable vault bucket (migrations 002, 016) ───────────────────
-INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-VALUES (
-    'kairos-vault', 'kairos-vault', FALSE, 524288000,
-    ARRAY['application/pdf', 'image/png', 'image/jpeg', 'image/tiff',
-          'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'text/plain', 'text/csv', 'application/octet-stream',
-          'audio/mpeg', 'audio/wav', 'audio/webm', 'audio/mp4', 'audio/ogg']  -- audio: migration 016
-)
-ON CONFLICT (id) DO UPDATE SET allowed_mime_types = EXCLUDED.allowed_mime_types;

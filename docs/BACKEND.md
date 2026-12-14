@@ -28,7 +28,7 @@ Code that checks a path reads `request.scope["path"]`, never `request.url.path`.
 
 ### Who is calling
 
-`dependencies.resolve_token` is the only place a token is checked. It asks Supabase, remembers the answer for a minute, and takes the role and site from `app_metadata`, which users cannot edit.
+`dependencies.resolve_token` is the only place a token is checked. It asks Cognito, remembers the answer for a minute, and takes the role and site from fields that users cannot edit ([DATABASE.md](./DATABASE.md#sign-in-on-cognito)).
 Never decode a token by hand. Read the header with `bearer_token`.
 
 Use these in a route:
@@ -39,13 +39,13 @@ Use these in a route:
 | `Depends(require_role("engineer", "admin"))` | Limit a route to some roles |
 | `site_scope(user, requested)` | Which site the caller may see |
 | `tenant.scope(...)`, `tenant.guard_*(...)` | Keep showcase rows out of a read, or a demo write on showcase rows |
-| `Neo4jDep`, `QdrantDep`, `ElasticsearchDep`, `RedisDep`, `SupabaseDep`, `TemporalDep` | The shared store connections |
+| `Neo4jDep`, `QdrantDep`, `ElasticsearchDep`, `RedisDep`, `DbDep`, `TemporalDep` | The shared store connections |
 
-The Supabase client uses the service key, which skips row security. So a route that forgets `site_scope` or `tenant.scope` shows everything. Never sign a user in with that client: make a new one with the anon key.
+The database client sees every row. So a route that forgets `site_scope` or `tenant.scope` shows everything.
 
-Every Supabase client is adjusted in one place, `api/supabase_http.py`, which loads with the `api` package. It is also where every table call is sent to Aurora DSQL ([DATABASE.md](./DATABASE.md#aurora-dsql)).
+`api/cloud.py` is the one client for AWS: `db.table(...)` asks Aurora DSQL, `db.vault` is the files on S3 and `db.auth` is Cognito ([DATABASE.md](./DATABASE.md#aurora-dsql)). A program outside a route gets one with `connect()`.
 
-Workers and the connector call the API with `INTERNAL_API_KEY` as their token. It counts as an admin and is checked without Supabase.
+Workers and the connector call the API with `INTERNAL_API_KEY` as their token. It counts as an admin and is checked without asking anyone.
 
 ### What each role may do
 
@@ -181,7 +181,7 @@ only through `trusted_topology`, which leaves out examples, replaced drawings an
 ### Large files
 
 AWS Lambda accepts requests up to about 4.5 MB of file, so the browser can send a file straight to storage with a one-time link (`uploads`). The API then reads it from `uploads/<user>/`, removes it there and stores the checked copy. This is on when the
-website is built with `NEXT_PUBLIC_SUPABASE_URL`, as the live one is.
+website is built with `NEXT_PUBLIC_STORAGE_URL`, as the live one is.
 
 ## Interviews
 

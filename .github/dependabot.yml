@@ -92,8 +92,8 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # The frontend image stays on the Node 24 LTS line, as CI and Vercel do. Moving the runtime is
-      # one decision for all three places, not a base-image bump.
+      # The frontend image stays on the Node 24 LTS line, as CI does. Moving the runtime is
+      # one decision for both places, not a base-image bump.
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
     groups:

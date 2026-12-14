@@ -4,6 +4,7 @@ Sends the events Lambda would send to the emulator in Amazon's image. No network
 it proves the package starts and refuses strangers, not that it reaches the stores.
 """
 
+import base64
 import json
 import os
 import sys
@@ -41,8 +42,11 @@ def send(name: str, event: dict, status: int, contains: str) -> None:
 def check_api() -> None:
     send("first request, cold", web("GET", "/health/"), 200, '"status":"ok"')
     send("no token", web("GET", "/assets/"), 401, "")
-    # 503, not 401: with no network nobody can say whether the token is real, so nobody gets in.
-    send("forged token", web("GET", "/assets/", {"authorization": "Bearer x.y.z"}), 503, "Sign-in check unavailable")
+    send("broken token", web("GET", "/assets/", {"authorization": "Bearer x.y.z"}), 401, "Invalid or expired token")
+    # 503, not 401: with no network nobody can fetch the pool's keys to say whether the token is real, so nobody gets in.
+    header, claims = (base64.urlsafe_b64encode(json.dumps(part).encode()).decode().rstrip("=") for part in (
+        {"alg": "RS256", "kid": "forged"}, {"custom:role": "admin"}))
+    send("forged token", web("GET", "/assets/", {"authorization": f"Bearer {header}.{claims}.c2ln"}), 503, "Sign-in check unavailable")
     send("scheduled wake-up", {"source": "kairos.schedule"}, 200, '"neo4j"')
 
     # The packaged policy, asked the way the API asks it.

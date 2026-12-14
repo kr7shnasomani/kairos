@@ -34,13 +34,10 @@ def generate_offboarding_questions(item_id: str) -> dict[str, Any]:
 @celery_app.task(name="workers.offboarding.generate_due_questions")
 def generate_due_questions() -> int:
     """Queue question generation for every session whose date has come (beat, every 15 minutes)."""
-    from supabase import create_client
+    from api.cloud import connect
 
-    from api.config import Settings
-
-    settings = Settings()
     due = (
-        create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+        connect()
         .table("offboarding_session_items").select("id")
         .eq("status", "pending").lte("scheduled_for", datetime.now(UTC).isoformat())
         .order("scheduled_for").limit(20).execute()
@@ -54,16 +51,16 @@ def generate_due_questions() -> int:
 
 async def _generate(item_id: str) -> dict[str, Any]:
     from neo4j import AsyncGraphDatabase
-    from supabase import create_client
 
+    from api.cloud import connect
     from api.config import Settings
     from api.services.llm import LLMService
 
     settings = Settings()
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    db = connect()
 
     item_result = await asyncio.to_thread(
-        lambda: supabase.table("offboarding_session_items")
+        lambda: db.table("offboarding_session_items")
         .select("id, session_id, session_number, equipment_family, status")
         .eq("id", item_id)
         .single()
@@ -170,7 +167,7 @@ async def _generate(item_id: str) -> dict[str, Any]:
         ]
 
     await asyncio.to_thread(
-        lambda: supabase.table("offboarding_session_items").update({
+        lambda: db.table("offboarding_session_items").update({
             "questions": questions,
             "status": "questions_ready",
         }).eq("id", item_id).eq("status", "pending").execute()  # a redelivered task never replaces questions already shown

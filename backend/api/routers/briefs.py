@@ -12,7 +12,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from api.config import settings as app_settings
-from api.dependencies import BriefIdDep, CurrentUserDep, RedisDep, SettingsDep, SupabaseDep, require_role, site_scope
+from api.dependencies import BriefIdDep, CurrentUserDep, DbDep, RedisDep, SettingsDep, require_role, site_scope
 from api.models.brief import BriefFeedback
 from api.services import tenant
 from api.services.brief_engine import distinct_sources
@@ -186,7 +186,7 @@ def _may_read(brief: dict, current_user: dict) -> bool:
     )
 
 
-async def _on_callers_site(supabase, brief: dict, current_user: dict) -> bool:
+async def _on_callers_site(db, brief: dict, current_user: dict) -> bool:
     """Whether a brief belongs to a site the caller may see. The PTW exception in `_may_read` lets
     staff open a permit addressed to someone else, and it used to do so for any site. The site is
     the brief's site-wide address (`site-X`), else its asset's site; an admin sees every site."""
@@ -199,7 +199,7 @@ async def _on_callers_site(supabase, brief: dict, current_user: dict) -> bool:
     site = recipient[len("site-"):] if recipient.startswith("site-") else None
     if site is None and brief.get("asset_id"):
         row = await asyncio.to_thread(
-            lambda: supabase.table("assets").select("site_id").eq("asset_id", brief["asset_id"]).limit(1).execute()
+            lambda: db.table("assets").select("site_id").eq("asset_id", brief["asset_id"]).limit(1).execute()
         )
         site = (row.data or [{}])[0].get("site_id")
     return tenant.on_visible_site(current_user, site, pinned)
@@ -214,7 +214,7 @@ def _present(brief: dict) -> dict:
 @router.get("/", summary="Get pending briefs for the current user")
 async def get_my_briefs(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     redis: RedisDep,
     settings: SettingsDep,
     unacknowledged_only: bool = Query(True),
@@ -232,7 +232,7 @@ async def get_my_briefs(
     site_id = current_user.get("site_id", "")
 
     query = (
-        supabase.table("briefs")
+        db.table("briefs")
         .select(
             "brief_id, trigger_event_id, trigger_event_type, asset_id, work_order_id, ptw_id, "
             "recipient_user_id, priority, headline, body, action_items, warnings, "
@@ -256,7 +256,7 @@ async def get_my_briefs(
     # briefs. Resolved here (I/O) and passed as a verdict into the pure pager.
     plant_suppressed = False
     if site_id:
-        plant_state = await bus.get_plant_state(site_id, supabase)
+        plant_state = await bus.get_plant_state(site_id, db)
         plant_suppressed = plant_state in ("turnaround", "shutdown", "emergency")
 
     # A brief delivered over an hour ago is outside the rolling window and is never charged
@@ -342,7 +342,7 @@ async def get_governor_status(
 async def get_brief(
     brief_id: BriefIdDep,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """Returns a single brief with full evidence lineage. Enforces recipient ownership —
     the user's own briefs plus **site-wide** briefs addressed to their site (`site-{site_id}`),
@@ -358,7 +358,7 @@ async def get_brief(
     listing, and it does not grant the right to *sign* — countersigning remains reliability/admin
     (`require_role` + OPA `countersign_brief`)."""
     result = await asyncio.to_thread(
-        lambda: supabase.table("briefs")
+        lambda: db.table("briefs")
         .select("*")
         .eq("brief_id", brief_id)
         .limit(1)
@@ -368,10 +368,10 @@ async def get_brief(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief '{brief_id}' not found")
 
     brief = _present(result.data[0])
-    if not _may_read(brief, current_user) or not await _on_callers_site(supabase, result.data[0], current_user):
+    if not _may_read(brief, current_user) or not await _on_callers_site(db, result.data[0], current_user):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief '{brief_id}' not found")
     # Signers are stored as auth UUIDs; the sign-off panel shows who signed, not an opaque id.
-    names = await display_names(supabase, [brief.get("acknowledged_by"), brief.get("countersigned_by")])
+    names = await display_names(db, [brief.get("acknowledged_by"), brief.get("countersigned_by")])
     brief["acknowledged_by_name"] = readable_signer(names, brief.get("acknowledged_by"))
     brief["countersigned_by_name"] = readable_signer(names, brief.get("countersigned_by"))
     # The client used to re-derive who may sign from the user id and home site, which missed the
@@ -388,7 +388,7 @@ async def get_brief(
 async def ack_brief(
     brief_id: BriefIdDep,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """
     Cryptographically logs that the user acknowledged the brief content.
@@ -399,10 +399,10 @@ async def ack_brief(
     from datetime import datetime
     user_id = current_user.get("user_id", "")
     now = datetime.now(UTC).isoformat()
-    await tenant.guard_row(supabase, current_user, "briefs", brief_id)
+    await tenant.guard_row(db, current_user, "briefs", brief_id)
 
     result = await asyncio.to_thread(
-        lambda: supabase.table("briefs")
+        lambda: db.table("briefs")
         .select("brief_id, requires_countersignature, acknowledged_by, acknowledged_at")
         .eq("brief_id", brief_id)
         .in_("recipient_user_id", _brief_recipients(current_user))
@@ -428,7 +428,7 @@ async def ack_brief(
     # Conditional on the row still being unacknowledged: two concurrent acks both passed the check
     # above, the second overwrote the first and both wrote a signed audit row.
     won = await asyncio.to_thread(
-        lambda: supabase.table("briefs").update(update).eq("brief_id", brief_id)
+        lambda: db.table("briefs").update(update).eq("brief_id", brief_id)
         .is_("acknowledged_by", "null").execute()
     )
     if not won.data:
@@ -437,7 +437,7 @@ async def ack_brief(
         )
     signature = _sign_acknowledgment(app_settings.APP_SECRET_KEY, brief_id, user_id, "acknowledged", now)
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "brief_acknowledged",
             "entity_type": "brief",
             "entity_id": brief_id,
@@ -461,7 +461,7 @@ async def ack_brief(
 @router.post("/{brief_id}/countersign", summary="Countersign a PTW brief (second authority)")
 async def countersign_brief(
     brief_id: BriefIdDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     current_user: dict = Depends(require_role("reliability", "admin")),
 ) -> dict:
     """
@@ -476,7 +476,7 @@ async def countersign_brief(
 
     user_id = current_user.get("user_id", "")
     now = datetime.now(UTC).isoformat()
-    await tenant.guard_row(supabase, current_user, "briefs", brief_id)
+    await tenant.guard_row(db, current_user, "briefs", brief_id)
 
     # Deliberately NOT scoped by recipient. The countersigner is, by definition, someone other
     # than the person the brief was delivered to — Flow B has the issuing engineer acknowledge and
@@ -487,14 +487,14 @@ async def countersign_brief(
     #
     # Site-scoped below via the brief's address or asset (`_on_callers_site`).
     result = await asyncio.to_thread(
-        lambda: supabase.table("briefs")
+        lambda: db.table("briefs")
         .select("brief_id, asset_id, recipient_user_id, requires_countersignature, acknowledged_by, acknowledged_at, countersigned_by")
         .eq("brief_id", brief_id)
         .limit(1)
         .execute()
     )
     # Same site rule as reading it: a countersigner on one site cannot sign another site's permit.
-    if not result.data or not await _on_callers_site(supabase, result.data[0], current_user):
+    if not result.data or not await _on_callers_site(db, result.data[0], current_user):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief '{brief_id}' not found")
 
     brief_row = result.data[0]
@@ -525,7 +525,7 @@ async def countersign_brief(
 
     # Conditional, like `ack`: a second concurrent countersign must not overwrite the first.
     won = await asyncio.to_thread(
-        lambda: supabase.table("briefs").update({
+        lambda: db.table("briefs").update({
             "countersigned_by": user_id,
             "countersigned_at": now,
             "acknowledged_at": now,  # both signatures now present
@@ -540,7 +540,7 @@ async def countersign_brief(
         app_settings.APP_SECRET_KEY, brief_id, user_id, "countersigned", now
     )
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "brief_countersigned",
             "entity_type": "brief",
             "entity_id": brief_id,
@@ -576,14 +576,14 @@ async def submit_feedback(
     brief_id: BriefIdDep,
     payload: BriefFeedback,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """Stores a person's rating of a brief. `incorrect` also starts a new check of the documents it cited."""
     user_id = current_user.get("user_id", "")
-    await tenant.guard_row(supabase, current_user, "briefs", brief_id)
+    await tenant.guard_row(db, current_user, "briefs", brief_id)
     # Same visibility rule as reading the brief: feedback on a brief you cannot open is a 404.
     found = await asyncio.to_thread(
-        lambda: supabase.table("briefs")
+        lambda: db.table("briefs")
         .select("brief_id, recipient_user_id, requires_countersignature")
         .eq("brief_id", brief_id)
         .limit(1)
@@ -593,7 +593,7 @@ async def submit_feedback(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief {brief_id} not found.")
     try:
         await asyncio.to_thread(
-            lambda: supabase.table("brief_feedback").insert({
+            lambda: db.table("brief_feedback").insert({
                 "brief_id": brief_id,
                 "submitted_by": user_id,
                 "rating": payload.rating,
@@ -609,12 +609,12 @@ async def submit_feedback(
 
     if payload.rating == "incorrect":
         # Before the reply: work left running after it is lost on a host that freezes between requests.
-        await _recheck_brief_sources(brief_id, user_id, supabase)
+        await _recheck_brief_sources(brief_id, user_id, db)
 
     return {"status": "received", "brief_id": brief_id, "rating": payload.rating}
 
 
-async def _recheck_brief_sources(brief_id: str, submitted_by: str, supabase) -> None:
+async def _recheck_brief_sources(brief_id: str, submitted_by: str, db) -> None:
     """
     Fetches source document IDs from the brief and queues a confidence
     recheck entry in audit_log. Task 16 attribution worker reads these entries and applies
@@ -623,7 +623,7 @@ async def _recheck_brief_sources(brief_id: str, submitted_by: str, supabase) -> 
     from datetime import datetime
     try:
         result = await asyncio.to_thread(
-            lambda: supabase.table("briefs").select("sources, asset_id").eq("brief_id", brief_id).limit(1).execute()
+            lambda: db.table("briefs").select("sources, asset_id").eq("brief_id", brief_id).limit(1).execute()
         )
         if not result.data:
             return
@@ -632,7 +632,7 @@ async def _recheck_brief_sources(brief_id: str, submitted_by: str, supabase) -> 
         doc_ids = [s["document_id"] for s in sources if isinstance(s, dict) and s.get("document_id")]
 
         await asyncio.to_thread(
-            lambda: supabase.table("audit_log").insert({
+            lambda: db.table("audit_log").insert({
                 "action": "confidence_recheck_queued",
                 "entity_type": "brief",
                 "entity_id": brief_id,

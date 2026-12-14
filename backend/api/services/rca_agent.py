@@ -123,9 +123,9 @@ def parse_check(text: str | None, count: int) -> list[tuple[bool, str]] | None:
 
 
 class RcaAgent:
-    def __init__(self, *, llm, graph, vector_store, supabase, settings, user: dict, asset_id: str,
+    def __init__(self, *, llm, graph, vector_store, db, settings, user: dict, asset_id: str,
                  asset_class: str, site_pin: str | None, include_quarantine: bool):
-        self.llm, self.graph, self.vector_store, self.supabase = llm, graph, vector_store, supabase
+        self.llm, self.graph, self.vector_store, self.db = llm, graph, vector_store, db
         self.settings, self.user, self.asset_id = settings, user, asset_id
         self.asset_class, self.site_pin, self.include_quarantine = asset_class, site_pin, include_quarantine
 
@@ -214,7 +214,7 @@ class RcaAgent:
     async def _tool_failure_history(self, inv: Investigation, failure_code: str, incident_date: datetime, years: int = 5) -> str:
         since = (incident_date - timedelta(days=365 * years)).isoformat()
         rows = await asyncio.to_thread(
-            lambda: self.supabase.table("operational_events")
+            lambda: self.db.table("operational_events")
             .select("event_id, event_type, occurred_at, payload")
             .eq("asset_id", self.asset_id).gte("occurred_at", since).lt("occurred_at", rca_window_end(incident_date).isoformat())
             .in_("event_type", _FAILURE_EVENTS).order("occurred_at").limit(100).execute()
@@ -232,7 +232,7 @@ class RcaAgent:
     async def _tool_sister_assets(self, inv: Investigation, failure_code: str, incident_date: datetime) -> str:
         if not self.asset_class:
             return "The asset has no equipment class, so it has no sister assets."
-        query = self.supabase.table("assets").select("asset_id, site_id").eq("equipment_class", self.asset_class).neq("asset_id", self.asset_id)
+        query = self.db.table("assets").select("asset_id, site_id").eq("equipment_class", self.asset_class).neq("asset_id", self.asset_id)
         query = tenant.pin_site(tenant.scope(query, self.user, "asset_id"), self.user, self.site_pin)
         # Sister equipment comes from the same plant: a real asset's investigation never reasons from the
         # showcase plant's pumps, even for an account that may read both.
@@ -243,7 +243,7 @@ class RcaAgent:
             return "No sister assets on sites you can read."
         since = (incident_date - timedelta(days=365 * 3)).isoformat()
         rows = (await asyncio.to_thread(
-            lambda: self.supabase.table("operational_events").select("asset_id, occurred_at, payload")
+            lambda: self.db.table("operational_events").select("asset_id, occurred_at, payload")
             .in_("asset_id", ids).eq("event_type", "work_order_created").gte("occurred_at", since)
             .order("occurred_at", desc=True).limit(100).execute()
         )).data or []
@@ -276,11 +276,11 @@ class RcaAgent:
 
     async def _tool_pending_changes(self, inv: Investigation, failure_code: str, incident_date: datetime) -> str:
         conflicts = (await asyncio.to_thread(
-            lambda: self.supabase.table("knowledge_conflicts").select("parameter, severity, status")
+            lambda: self.db.table("knowledge_conflicts").select("parameter, severity, status")
             .eq("asset_id", self.asset_id).neq("status", "resolved").limit(20).execute()
         )).data or []
         mocs = (await asyncio.to_thread(
-            lambda: self.supabase.table("moc_items").select("moc_id, description, status")
+            lambda: self.db.table("moc_items").select("moc_id, description, status")
             .eq("asset_id", self.asset_id).neq("status", "approved").limit(20).execute()
         )).data or []
         for c in conflicts:
@@ -305,7 +305,7 @@ class RcaAgent:
         return f"{added} new document(s) for \"{query}\""
 
     async def _tool_field_notes(self, inv: Investigation, failure_code: str, incident_date: datetime) -> str:
-        query = self.supabase.table("quarantine_items").select("content, input_type, submitted_at, review_status").eq("asset_id", self.asset_id)
+        query = self.db.table("quarantine_items").select("content, input_type, submitted_at, review_status").eq("asset_id", self.asset_id)
         rows = (await asyncio.to_thread(lambda: tenant.scope(query, self.user, "asset_id").limit(20).execute())).data or []
         for r in rows:
             kind = str(r.get("input_type") or "note").replace("_", " ")
@@ -319,8 +319,8 @@ class RcaAgent:
         fresh = [i for i in items if i.get("document_id") and i["document_id"] not in known]
         if not fresh:
             return 0
-        rows = await document_rows(self.supabase, [i["document_id"] for i in fresh], "document_id, file_name, document_type, authority_level")
-        artifacts = partition_test_artifacts(rows) | fixture_exclusions(await fixture_document_ids(self.supabase), rows)
+        rows = await document_rows(self.db, [i["document_id"] for i in fresh], "document_id, file_name, document_type, authority_level")
+        artifacts = partition_test_artifacts(rows) | fixture_exclusions(await fixture_document_ids(self.db), rows)
         names = {r["document_id"]: r.get("file_name") for r in rows}
         # The vault's level wins; with no row an item keeps what its caller set (a graph edge's, or unverified).
         levels = vault_authority(rows)

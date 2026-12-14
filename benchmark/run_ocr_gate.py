@@ -18,7 +18,7 @@ standards references, dates — not character error rate. See `api/services/ocr_
 
 COST
   **Zero model calls. This harness is read-only.** It compares text already indexed in
-  Elasticsearch — the image document's against its clean sibling's — and touches Supabase only with
+  Elasticsearch — the image document's against its clean sibling's — and touches DSQL only with
   a SELECT on `documents`. It is free to run and safe to run alongside anything.
 
   The corollary is the part that matters: **fixing `services/ocr.py` does not change this gate's
@@ -72,13 +72,13 @@ async def _text_for(es, settings, document_id: str) -> str:
 
 async def main() -> int:
     from elasticsearch import AsyncElasticsearch
-    from supabase import create_client
+    from api.cloud import connect
 
     from api.config import Settings
     from api.services.ocr_gate import reference_entry, score_ocr
 
     settings = Settings()
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
 
     wanted = set(PAIRINGS) | set(PAIRINGS.values())
     rows = sb.table("documents").select("document_id, file_name, status").execute().data or []

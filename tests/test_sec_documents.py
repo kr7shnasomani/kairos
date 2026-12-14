@@ -1,12 +1,13 @@
 """Service-free: security-review fixes for documents, ingestion and storage (H5, H6, M11-M13, L9, L10, L12, L6).
 
-No stack, secrets or network: Supabase, Neo4j and Temporal are replaced by in-memory fakes.
+No stack, secrets or network: DSQL, Neo4j and Temporal are replaced by in-memory fakes.
 """
 
 import hashlib
 import io
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import fitz
 import openpyxl
@@ -75,14 +76,14 @@ class FakeBucket:
     def remove(self, paths):
         self.db.removed.extend(paths)
 
-    def create_signed_url(self, path, expires):
-        return {"signedURL": f"https://x.supabase.co/storage/v1/object/sign/kairos-vault/{path}?token=t"}
+    def create_signed_url(self, path, expires, options):
+        return f"https://files.example/{path}?token=t&{urlencode(options)}"
 
 
-class FakeSupabase:
+class FakeDb:
     def __init__(self, **tables):
         self.tables, self.writes, self.eq_calls, self.uploads, self.removed = tables, [], [], [], []
-        self.storage = SimpleNamespace(from_=lambda bucket: FakeBucket(self))
+        self.vault = FakeBucket(self)
 
     def table(self, name):
         return FakeQuery(self, name)
@@ -111,12 +112,12 @@ def user(role, user_id="u-1"):
     return {"user_id": user_id, "role": role}
 
 
-async def ingest(supabase, current_user, **form):
+async def ingest(db, current_user, **form):
     args = {"asset_id": None, "document_type": "procedure", "source_system": "manual_upload",
             "authority_level": 4, "occurred_at": None, "file": upload()}
     args.update(form)
     temporal = FakeTemporal()
-    result = await docs.ingest_document(current_user=current_user, supabase=supabase, temporal=temporal, **args)
+    result = await docs.ingest_document(current_user=current_user, db=db, temporal=temporal, **args)
     return result, temporal
 
 
@@ -139,7 +140,7 @@ def test_filename_is_reduced_to_a_safe_leaf(name, expected):
 
 
 async def test_ingest_builds_the_storage_path_from_vetted_parts():
-    db = FakeSupabase()
+    db = FakeDb()
     result, temporal = await ingest(db, user("admin"), file=upload("../../x/../evil name.txt"))
     path = db.uploads[0][0]
     assert path.startswith("procedure/DOC-") and path.endswith("/evil_name.txt")
@@ -149,7 +150,7 @@ async def test_ingest_builds_the_storage_path_from_vetted_parts():
 
 @pytest.mark.parametrize("doc_type", ["../escape", "free text", "", "OEM_MANUAL"])
 async def test_ingest_rejects_a_document_type_outside_the_fixed_list(doc_type):
-    db = FakeSupabase()
+    db = FakeDb()
     with pytest.raises(HTTPException) as exc:
         await ingest(db, user("admin"), document_type=doc_type)
     assert exc.value.status_code == 422
@@ -162,7 +163,7 @@ async def test_ingest_rejects_a_document_type_outside_the_fixed_list(doc_type):
 
 @pytest.mark.parametrize("role", ["engineer", "operator", "field_worker"])
 async def test_a_non_designated_role_is_capped_to_level_four_and_it_is_disclosed(role):
-    db = FakeSupabase()
+    db = FakeDb()
     result, temporal = await ingest(db, user(role), authority_level=1)
 
     assert result["authority_level"] == 4 and result["authority_capped"] is True
@@ -177,14 +178,14 @@ async def test_a_non_designated_role_is_capped_to_level_four_and_it_is_disclosed
 async def test_the_public_demo_account_is_capped_on_a_showcase_asset():
     """`has_role` lets demo pass as reliability, so it filed authority 1 documents that cleared the
     safety gate for every account reading the showcase plant."""
-    db = FakeSupabase(assets=[{"asset_id": "DEMO-P-1101A"}])
+    db = FakeDb(assets=[{"asset_id": "DEMO-P-1101A"}])
     result, _ = await ingest(db, user("demo"), asset_id="DEMO-P-1101A", authority_level=1)
     assert result["authority_level"] == 4 and result["authority_capped"] is True
 
 
 @pytest.mark.parametrize("role", ["admin", "reliability"])
 async def test_a_designated_role_may_assert_levels_one_to_three_and_is_recorded(role):
-    db = FakeSupabase()
+    db = FakeDb()
     result, temporal = await ingest(db, user(role, "boss-9"), authority_level=1)
 
     assert result["authority_level"] == 1 and result["authority_capped"] is False
@@ -194,13 +195,13 @@ async def test_a_designated_role_may_assert_levels_one_to_three_and_is_recorded(
 
 
 async def test_levels_four_and_five_are_open_to_any_uploader():
-    db = FakeSupabase()
+    db = FakeDb()
     result, _ = await ingest(db, user("engineer"), authority_level=5)
     assert result["authority_level"] == 5 and result["authority_capped"] is False
 
 
 async def test_an_unknown_asset_is_refused_before_anything_is_stored():
-    db = FakeSupabase(assets=[{"asset_id": "HE-301"}])
+    db = FakeDb(assets=[{"asset_id": "HE-301"}])
     with pytest.raises(HTTPException) as exc:
         await ingest(db, user("admin"), asset_id="HE-999")
     assert exc.value.status_code == 422 and db.uploads == []
@@ -211,7 +212,7 @@ async def test_an_unknown_asset_is_refused_before_anything_is_stored():
 
 @pytest.mark.parametrize("value", ["1990-01-01T00:00:00Z", "2999-01-01T00:00:00Z", "not a date"])
 async def test_occurred_at_cannot_backdate_forward_date_or_be_garbage(value):
-    db = FakeSupabase()
+    db = FakeDb()
     with pytest.raises(HTTPException) as exc:
         await ingest(db, user("admin"), occurred_at=value)
     assert exc.value.status_code == 422 and db.uploads == []
@@ -239,32 +240,32 @@ def test_only_known_document_types_are_stored(sent, stored):
 
 
 async def test_the_stored_content_type_is_the_normalised_one():
-    db = FakeSupabase()
+    db = FakeDb()
     await ingest(db, user("admin"), file=upload("page.html", b"<script>1</script>", "text/html"))
     assert db.uploads[0][1] == {"content-type": "application/octet-stream"}
     assert db.inserted("documents")[0]["mime_type"] == "application/octet-stream"
 
 
 async def test_signed_urls_force_a_download():
-    url = f"https://x.supabase.co/storage/v1/object/authenticated/{docs.settings.SUPABASE_STORAGE_BUCKET}/procedure/DOC-1/a.pdf"
-    db = FakeSupabase(documents=[{"document_id": "DOC-1", "vault_url": url, "file_name": "../a b.pdf"}])
-    out = await docs.get_artifact_url("DOC-1", current_user=user("engineer"), supabase=db)
+    url = "https://files.example/object/authenticated/kairos-vault/procedure/DOC-1/a.pdf"
+    db = FakeDb(documents=[{"document_id": "DOC-1", "vault_url": url, "file_name": "../a b.pdf"}])
+    out = await docs.get_artifact_url("DOC-1", current_user=user("engineer"), db=db)
     assert out["signed_url"].endswith("&download=a_b.pdf")
 
 
 async def test_a_storage_failure_returns_no_exception_text():
-    class Boom(FakeSupabase):
+    class Boom(FakeDb):
         def __init__(self):
             super().__init__()
-            self.storage = SimpleNamespace(from_=lambda b: SimpleNamespace(
-                upload=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("secret-bucket-detail"))))
+            self.vault = SimpleNamespace(
+                upload=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("secret-bucket-detail")))
 
     with pytest.raises(HTTPException) as exc:
         await ingest(Boom(), user("admin"))
     assert exc.value.status_code == 502 and "secret-bucket-detail" not in exc.value.detail
 
 
-class _FailingInsert(FakeSupabase):
+class _FailingInsert(FakeDb):
     """Fails the insert into one table, as a dropped connection would."""
 
     def __init__(self, failing):
@@ -298,7 +299,7 @@ async def test_a_failed_job_insert_keeps_the_file_of_a_stored_document():
 
 class _DuplicateInsert(_FailingInsert):
     def table(self, name):
-        query = FakeSupabase.table(self, name)
+        query = FakeDb.table(self, name)
         if name == self.failing:
             query.insert = lambda _row: SimpleNamespace(
                 execute=lambda: (_ for _ in ()).throw(RuntimeError("{'code': '23505', 'message': 'duplicate key'}")))
@@ -317,11 +318,11 @@ async def test_a_showcase_copy_does_not_stop_the_real_plant_filing_its_own():
 
     demo_copy = {"document_id": "DOC-DEMO", "sha256_hash": hashlib.sha256(b"hello").hexdigest(), "file_name": "m.txt",
                  "status": "active", "access_tags": {"site_id": "SITE_DEMO"}}
-    db = FakeSupabase(documents=[demo_copy])
+    db = FakeDb(documents=[demo_copy])
     result, _ = await ingest(db, user("admin"))
     assert result["status"] == "accepted" and db.inserted("documents")
     # The same plant's own copy is still a duplicate.
-    db = FakeSupabase(documents=[{**demo_copy, "document_id": "DOC-REAL", "access_tags": {}}])
+    db = FakeDb(documents=[{**demo_copy, "document_id": "DOC-REAL", "access_tags": {}}])
     result, _ = await ingest(db, user("admin"))
     assert result["status"] == "duplicate" and not db.inserted("documents")
 
@@ -367,14 +368,14 @@ def supersede_env(monkeypatch):
 async def supersede(db, role, old="DOC-OLD", new="DOC-NEW"):
     response = Response()
     body = await docs.supersede_document(
-        old, current_user=user(role), response=response, supabase=db, driver=None, es=OkIndex(),
+        old, current_user=user(role), response=response, db=db, driver=None, es=OkIndex(),
         qdrant=None, settings_dep=docs.settings, new_document_id=new,
     )
     return body, response
 
 
 def vault(old_authority=1, new_status="active", **extra):
-    return FakeSupabase(documents=[
+    return FakeDb(documents=[
         {"document_id": "DOC-OLD", "status": "active", "authority_level": old_authority},
         {"document_id": "DOC-NEW", "status": new_status, "authority_level": 4, "ingested_by": "u-2"},
     ], **extra)
@@ -513,13 +514,9 @@ def test_bad_file_failures_are_not_retried():
 async def test_an_integrity_failure_is_raised_as_non_retryable(monkeypatch):
     from temporalio.exceptions import ApplicationError
 
-    class Storage:
-        def from_(self, bucket):
-            return SimpleNamespace(download=lambda path: b"tampered")
-
-    db = FakeSupabase(documents=[{"document_id": "DOC-1", "sha256_hash": "0" * 64}])
-    db.storage = Storage()
-    monkeypatch.setattr(pipeline, "_get_supabase", lambda: db)
+    db = FakeDb(documents=[{"document_id": "DOC-1", "sha256_hash": "0" * 64}])
+    db.vault = SimpleNamespace(download=lambda path: b"tampered")
+    monkeypatch.setattr(pipeline, "_get_db", lambda: db)
     with pytest.raises(ApplicationError) as exc:
         await pipeline.store_in_vault("DOC-1", "p/DOC-1/a.txt", "text/plain", "job-1")
     assert exc.value.non_retryable and exc.value.type == "BadFile"
@@ -530,8 +527,8 @@ async def test_an_integrity_failure_is_raised_as_non_retryable(monkeypatch):
 # ---------------------------------------------------------------------------
 
 async def test_the_pipeline_loads_confirmed_aliases_only(monkeypatch):
-    db = FakeSupabase(documents=[{"document_id": "DOC-1", "document_type": "procedure"}])
-    monkeypatch.setattr(pipeline, "_get_supabase", lambda: db)
+    db = FakeDb(documents=[{"document_id": "DOC-1", "document_type": "procedure"}])
+    monkeypatch.setattr(pipeline, "_get_db", lambda: db)
     monkeypatch.setattr(pipeline, "_get_neo4j_driver", lambda: None)
 
     class Graph:
@@ -552,7 +549,7 @@ async def test_the_pipeline_loads_confirmed_aliases_only(monkeypatch):
 ])
 async def test_a_showcase_alias_captures_a_tag_only_in_a_showcase_document(monkeypatch, tags, own, linked):
     """`asset_alias_map` is shared, so a real document naming P-1101A was linked to DEMO-P-1101A."""
-    db = FakeSupabase(
+    db = FakeDb(
         documents=[{"document_id": "DOC-1", "document_type": "procedure", "access_tags": tags}],
         asset_alias_map=[{"alias": "P-1101A", "canonical_asset_id": "DEMO-P-1101A", "confirmed": True}], assets=own,
     )
@@ -569,7 +566,7 @@ async def test_a_showcase_alias_captures_a_tag_only_in_a_showcase_document(monke
             edges.append(kw["source_id"])
             return {"edge_id": "e", "conflict": None, "written": True}
 
-    monkeypatch.setattr(pipeline, "_get_supabase", lambda: db)
+    monkeypatch.setattr(pipeline, "_get_db", lambda: db)
     monkeypatch.setattr(pipeline, "_get_neo4j_driver", lambda: None)
     monkeypatch.setattr("api.services.graph.GraphService", Graph)
     entity = {"text": "P-1101A", "entity_type": "ASSET_TAG", "confidence": 0.95}
@@ -667,7 +664,7 @@ async def test_a_duplicate_upload_does_not_name_another_sites_document():
 
     async def upload(user):
         return await documents_router.ingest_document(
-            current_user=user, supabase=sb, temporal=None,
+            current_user=user, db=sb, temporal=None,
             file=UploadFile(io.BytesIO(b"%PDF-1.4 same bytes"), filename="a.pdf"),
             asset_id=None, document_type="procedure", source_system="manual_upload", authority_level=4, occurred_at=None,
         )
@@ -682,9 +679,9 @@ async def test_a_failed_showcase_lookup_is_raised_not_guessed_real(monkeypatch):
     """Guessing "real" indexed a showcase document into the real collection; raising lets the
     indexing activity retry."""
     def broken():
-        raise RuntimeError("supabase unavailable")
+        raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr(pipeline, "_get_supabase", broken)
+    monkeypatch.setattr(pipeline, "_get_db", broken)
     with pytest.raises(RuntimeError):
         await pipeline._is_showcase("DOC-1", {})
     assert await pipeline._is_showcase("DOC-2", {"asset_id": "DEMO-P-101"}) is True  # the asset alone decides
@@ -759,7 +756,7 @@ def _supersede(monkeypatch, old_status="active", chain=None, graph_fails=False):
     store = _Store()
     monkeypatch.setattr(docs, "GraphService", graph)
     monkeypatch.setattr(docs, "VectorStoreService", lambda *_a: store)
-    db = FakeSupabase(documents=[
+    db = FakeDb(documents=[
         {"document_id": "DOC-OLD", "status": old_status, "authority_level": 5, "access_tags": {}},
         {"document_id": "DOC-NEW", "status": "active", "authority_level": 5, "ingested_by": "u-1", "version_chain": chain},
     ])
@@ -803,7 +800,7 @@ async def test_a_drawing_set_is_refused_rather_than_read_in_part():
 
     with pytest.raises(HTTPException) as exc:
         await documents_router.ingest_document(
-            current_user={"user_id": "e", "role": "engineer", "site_id": "SITE_A"}, supabase=None, temporal=None,
+            current_user={"user_id": "e", "role": "engineer", "site_id": "SITE_A"}, db=None, temporal=None,
             file=UploadFile(io.BytesIO(pdf_bytes(3)), filename="set.pdf", headers=Headers({"content-type": "application/pdf"})),
             asset_id=None, document_type="pid_drawing", source_system="manual_upload", authority_level=4, occurred_at=None,
         )
@@ -827,9 +824,9 @@ async def test_the_worker_refuses_a_drawing_set_the_upload_route_could_not_count
     """The route counts PDF sheets only where the PDF library is installed, so the worker checks too."""
     from temporalio.exceptions import ActivityError, ApplicationError
 
-    db = FakeSupabase(documents=[{"document_id": "DOC-1", "authority_level": 4, "access_tags": {}}], quarantine_items=[])
-    db.storage = SimpleNamespace(from_=lambda _b: SimpleNamespace(download=lambda _p: pdf_bytes(3)))
-    monkeypatch.setattr(pipeline, "_get_supabase", lambda: db)
+    db = FakeDb(documents=[{"document_id": "DOC-1", "authority_level": 4, "access_tags": {}}], quarantine_items=[])
+    db.vault = SimpleNamespace(download=lambda _p: pdf_bytes(3))
+    monkeypatch.setattr(pipeline, "_get_db", lambda: db)
 
     async def model_call(*_a):
         raise AssertionError("no model call for a file that is refused")
@@ -907,17 +904,17 @@ class HoldingBucket(FakeBucket):
         super().__init__(db)
         self.files = files  # path -> (bytes, created_at)
 
-    def create_signed_upload_url(self, path):
-        return {"signed_url": f"https://x.supabase.co/storage/v1/object/upload/sign/kairos-vault/{path}?token=t"}
+    def create_signed_upload_url(self, path, size):
+        return {"signed_url": f"https://files.example/{path}?token=t&size={size}", "headers": {"If-None-Match": "*"}}
 
     def list(self, folder):
         return [{"name": p.rsplit("/", 1)[1], "created_at": c} for p, (_, c) in self.files.items() if p.rsplit("/", 1)[0] == folder]
 
     def info(self, path):
-        from storage3.exceptions import StorageApiError
+        from api.s3_storage import StorageApiError
 
         if path not in self.files:
-            raise StorageApiError("Object not found", "not_found", 404)
+            raise StorageApiError("Object not found")
         return {"size": len(self.files[path][0])}
 
     def download(self, path):
@@ -939,12 +936,12 @@ def _upload_client(files, user_id="u-1", max_mb=25):
     from api import dependencies as deps
     from api.config import Settings
 
-    db, temporal = FakeSupabase(), FakeTemporal()
-    db.storage = SimpleNamespace(from_=lambda _b: HoldingBucket(db, files))
+    db, temporal = FakeDb(), FakeTemporal()
+    db.vault = HoldingBucket(db, files)
     app = FastAPI()
     app.include_router(docs.router, prefix="/documents")
     app.dependency_overrides.update({
-        deps.get_current_user: lambda: user("engineer", user_id), deps.get_supabase: lambda: db,
+        deps.get_current_user: lambda: user("engineer", user_id), deps.get_db: lambda: db,
         deps.get_temporal_client: lambda: temporal, deps.get_redis: lambda: None,
         deps.get_settings: lambda: Settings(MAX_UPLOAD_MB=max_mb),
     })
@@ -992,9 +989,15 @@ def test_an_upload_link_points_at_the_callers_folder_and_clears_only_abandoned_f
     old, new = datetime(2026, 1, 1, tzinfo=UTC).isoformat(), datetime.now(UTC).isoformat()
     files = {"uploads/u-1/old": (b"", old), "uploads/u-1/new": (b"", new), "uploads/u-2/old": (b"", old)}
     client, _, _ = _upload_client(files)
-    link = client.post("/documents/upload-link").json()
-    assert f"/kairos-vault/uploads/u-1/{link['upload_id']}?token=" in link["url"]
+    link = client.post("/documents/upload-link", json={"size": 5_000_000}).json()
+    assert f"/uploads/u-1/{link['upload_id']}?token=" in link["url"]
     assert set(files) == {"uploads/u-1/new", "uploads/u-2/old"}
+
+
+@pytest.mark.parametrize(("body", "code"), [({"size": 1024 * 1024}, 200), ({"size": 1024 * 1024 + 1}, 413), ({"size": 0}, 422), ({}, 422)])
+def test_an_upload_link_is_only_given_for_a_size_within_the_limit(body, code):
+    client, _, _ = _upload_client({}, max_mb=1)
+    assert client.post("/documents/upload-link", json=body).status_code == code
 
 
 def test_an_upload_with_no_file_at_all_is_refused():

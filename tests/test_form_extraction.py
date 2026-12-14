@@ -182,7 +182,7 @@ class _Query:
         return self
 
 
-class _FormSupabase:
+class _FormDb:
     def __init__(self, doc, existing=0, link=None):
         self._tables = {
             "documents": _Query([doc] if doc else []),
@@ -195,7 +195,7 @@ class _FormSupabase:
         return self._tables[name]
 
 
-def _extract(monkeypatch, supabase, role="reliability"):
+def _extract(monkeypatch, db, role="reliability"):
     import asyncio
 
     import workers.extraction as extraction
@@ -209,11 +209,11 @@ def _extract(monkeypatch, supabase, role="reliability"):
 
     monkeypatch.setattr(extraction, "extract_form", fake_extract)
     user = {"user_id": "u-9", "role": role}
-    return asyncio.run(documents.extract_form_fields("DOC-1", supabase, current_user=user)), calls
+    return asyncio.run(documents.extract_form_fields("DOC-1", db, current_user=user)), calls
 
 
 def test_extract_form_runs_once_and_names_the_person_who_asked(monkeypatch):
-    out, calls = _extract(monkeypatch, _FormSupabase({"document_id": "DOC-1", "access_tags": {}}, link="XV-203"))
+    out, calls = _extract(monkeypatch, _FormDb({"document_id": "DOC-1", "access_tags": {}}, link="XV-203"))
     assert out == {"document_id": "DOC-1", "fields": 13, "status": "quarantined"}
     assert calls == [("DOC-1", "XV-203", "u-9")]
 
@@ -223,7 +223,7 @@ def test_a_second_request_for_the_same_document_is_refused(monkeypatch):
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as exc:
-        _extract(monkeypatch, _FormSupabase({"document_id": "DOC-1", "access_tags": {}}, existing=13))
+        _extract(monkeypatch, _FormDb({"document_id": "DOC-1", "access_tags": {}}, existing=13))
     assert exc.value.status_code == 409
 
 
@@ -232,7 +232,7 @@ def test_an_unknown_document_is_a_404(monkeypatch):
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as exc:
-        _extract(monkeypatch, _FormSupabase(None))
+        _extract(monkeypatch, _FormDb(None))
     assert exc.value.status_code == 404
 
 
@@ -240,9 +240,9 @@ def test_a_showcase_document_with_no_asset_gets_the_showcase_placeholder_never_n
     from api.services import tenant
 
     doc = {"document_id": "DOC-1", "access_tags": {"site_id": sorted(tenant.DEMO_SITES)[0]}}
-    _, calls = _extract(monkeypatch, _FormSupabase(doc), role="demo")
+    _, calls = _extract(monkeypatch, _FormDb(doc), role="demo")
     assert calls[0][1] == tenant.DEMO_GENERAL_ASSET
-    _, real = _extract(monkeypatch, _FormSupabase({"document_id": "DOC-1", "access_tags": {}}))
+    _, real = _extract(monkeypatch, _FormDb({"document_id": "DOC-1", "access_tags": {}}))
     assert real[0][1] is None
 
 

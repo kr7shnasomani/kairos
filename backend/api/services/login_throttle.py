@@ -1,7 +1,7 @@
 """Failed-login throttle for `POST /auth/login`.
 
 The only limit on login was the global 120 per minute per IP, so one client could try passwords for
-any account at that rate, and its failures got the API's own egress IP throttled by Supabase, which
+any account at that rate, and its failures got the API's own egress IP throttled, which
 blocked every login. Failed attempts are now counted over a 15-minute window per client IP (a spray
 across accounts) and per account from that IP (guessing one password). The account count is keyed by
 IP on purpose: counted per email alone, anyone could lock any account, including the one-click demo
@@ -28,9 +28,9 @@ def _keys(ip: str, email: str) -> tuple[str, str]:
 
 
 async def reserve(redis, ip: str, email: str) -> bool:
-    """Count this attempt before Supabase is asked, then compare: True when it is over a limit.
+    """Count this attempt before Cognito is asked, then compare: True when it is over a limit.
 
-    Checking first and counting after the Supabase call let a parallel burst pass the check
+    Checking first and counting after the Cognito call let a parallel burst pass the check
     together, so one burst got up to the global per-IP rate in guesses against one account.
     An attempt that turns out not to be a wrong password gives its count back (`release`).
     """
@@ -56,7 +56,7 @@ async def _give_back(redis, key: str) -> None:
 
 
 async def release(redis, ip: str, email: str) -> None:
-    """Give back a reserved attempt that was not a wrong password (an outage, Supabase's own 429)."""
+    """Give back a reserved attempt that was not a wrong password (an outage, Cognito's own 429)."""
     try:
         for key in _keys(ip, email):
             await _give_back(redis, key)

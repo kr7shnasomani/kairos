@@ -54,13 +54,13 @@ def _parse(ts: str) -> datetime | None:
 
 
 class TimestampAlignmentService:
-    def __init__(self, supabase, settings):
-        self.supabase = supabase
+    def __init__(self, db, settings):
+        self.db = db
         self.settings = settings
 
     async def _compound_siblings(self, compound_event_id: str) -> list[dict[str, Any]]:
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("operational_events")
+            lambda: self.db.table("operational_events")
             .select("event_id, source_system, occurred_at, asset_id, event_type")
             .eq("compound_event_id", compound_event_id)
             .execute()
@@ -156,7 +156,7 @@ class TimestampAlignmentService:
         # safety-critical parameter conflict, so it must never open an engineering MoC.
         try:
             existing = await asyncio.to_thread(
-                lambda: self.supabase.table("knowledge_conflicts")
+                lambda: self.db.table("knowledge_conflicts")
                 .select("conflict_id")
                 .eq("parameter", "event_timestamp")
                 .eq("source_a->>compound_event_id", compound_event_id)
@@ -167,7 +167,7 @@ class TimestampAlignmentService:
                 result["action"] = "conflict_exists"
                 return result
             await asyncio.to_thread(
-                lambda: self.supabase.table("knowledge_conflicts").insert({
+                lambda: self.db.table("knowledge_conflicts").insert({
                     "track": "administrative",
                     "asset_id": asset_id or result["asset_id"],
                     "parameter": "event_timestamp",

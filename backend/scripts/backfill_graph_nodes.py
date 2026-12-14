@@ -3,7 +3,7 @@ Backfill Layer 4 node types onto the existing corpus.
 
 All six designed node types write correctly, but only forward: `Event` has been written by the
 six event routes and `Person` / `Organisation` by the extraction path only since 2026-08-17.
-Anything ingested before that exists in Supabase and nowhere in the graph, so a traversal cannot
+Anything ingested before that exists in DSQL and nowhere in the graph, so a traversal cannot
 reach it. The write path is closed; this closes the data gap behind it.
 
 Two halves, deliberately separable because they cost wildly different amounts:
@@ -32,8 +32,8 @@ sys.path.insert(0, "/app")
 
 import structlog
 from neo4j import AsyncGraphDatabase
-from supabase import create_client
 
+from api.cloud import connect
 from api.config import Settings
 
 log = structlog.get_logger(__name__)
@@ -45,10 +45,10 @@ _ENTITY_CALL_DELAY_S = 1.5
 _MIN_CONFIDENCE = 0.7  # Layer 6: below this a mention is a candidate, not a fact
 
 
-async def _event_gap(supabase, driver) -> tuple[list[dict], int]:
-    """Events in Supabase that have no `Event` node in the graph."""
+async def _event_gap(db, driver) -> tuple[list[dict], int]:
+    """Events in DSQL that have no `Event` node in the graph."""
     rows = await asyncio.to_thread(
-        lambda: supabase.table("operational_events")
+        lambda: db.table("operational_events")
         .select("event_id, event_type, occurred_at, asset_id, event_subtype, source_system")
         .execute()
     )
@@ -65,11 +65,11 @@ async def _event_gap(supabase, driver) -> tuple[list[dict], int]:
     return missing, len(events)
 
 
-async def _backfill_events(supabase, driver, apply: bool) -> None:
+async def _backfill_events(db, driver, apply: bool) -> None:
     from api.services.graph import GraphService
 
-    missing, total = await _event_gap(supabase, driver)
-    print(f"\nEvents: {total} in Supabase, {len(missing)} missing from the graph")
+    missing, total = await _event_gap(db, driver)
+    print(f"\nEvents: {total} in DSQL, {len(missing)} missing from the graph")
     if not missing:
         print("  nothing to do")
         return
@@ -98,7 +98,7 @@ async def _backfill_events(supabase, driver, apply: bool) -> None:
     print(f"  wrote {written} Event nodes")
 
 
-async def _entity_gap(supabase, driver, force: bool = False) -> tuple[list[dict], int]:
+async def _entity_gap(db, driver, force: bool = False) -> tuple[list[dict], int]:
     """Documents still needing a Person/Organisation extraction pass.
 
     Absence of an edge is NOT sufficient on its own: a document that genuinely mentions nobody
@@ -111,7 +111,7 @@ async def _entity_gap(supabase, driver, force: bool = False) -> tuple[list[dict]
     only looks like an absence of people.
     """
     rows = await asyncio.to_thread(
-        lambda: supabase.table("documents").select("document_id, document_type").execute()
+        lambda: db.table("documents").select("document_id, document_type").execute()
     )
     docs = rows.data or []
     if not docs:
@@ -172,8 +172,8 @@ async def _partition_by_text(settings, docs: list[dict]) -> tuple[list[dict], li
     return have, lack
 
 
-async def _backfill_entities(supabase, driver, settings, apply: bool, force: bool = False) -> None:
-    missing, total = await _entity_gap(supabase, driver, force=force)
+async def _backfill_entities(db, driver, settings, apply: bool, force: bool = False) -> None:
+    missing, total = await _entity_gap(db, driver, force=force)
 
     # A document with no indexed text can never be extracted, so counting it in the same number
     # as "not yet done" produces a gap that never closes and a run that reports 0 extractions
@@ -287,7 +287,7 @@ async def main() -> None:
 
     both = not args.events and not args.entities
     settings = Settings()
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    db = connect()
     driver = AsyncGraphDatabase.driver(
         settings.NEO4J_URI, auth=(settings.NEO4J_USERNAME, settings.NEO4J_PASSWORD)
     )
@@ -295,9 +295,9 @@ async def main() -> None:
         print("DRY RUN — nothing will be written. Pass --apply to write." if not args.apply
               else "APPLYING — writes are MERGEs and safe to re-run.")
         if args.events or both:
-            await _backfill_events(supabase, driver, args.apply)
+            await _backfill_events(db, driver, args.apply)
         if args.entities or both:
-            await _backfill_entities(supabase, driver, settings, args.apply, force=args.force)
+            await _backfill_entities(db, driver, settings, args.apply, force=args.force)
     finally:
         await driver.close()
 

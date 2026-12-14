@@ -18,7 +18,7 @@ def _engine(monkeypatch, **overrides):
         async def get_asset_knowledge_at(self, _asset_id, *a, **k):
             return []
 
-    engine.graph, engine.supabase = Graph(), object()
+    engine.graph, engine.db = Graph(), object()
 
     async def empty(*_a, **_k):
         return []
@@ -35,7 +35,7 @@ def _engine(monkeypatch, **overrides):
 
 
 async def _fails(*_a, **_k):
-    raise RuntimeError("supabase unavailable")
+    raise RuntimeError("database unavailable")
 
 
 def _ptw():
@@ -140,7 +140,7 @@ def test_a_retried_assembly_stores_one_brief(monkeypatch):
     from api.models.brief import Brief
 
     engine = object.__new__(be.BriefEngine)
-    engine.supabase, engine.settings = _Briefs(), SimpleNamespace(KAIROS_PHASE=2)
+    engine.db, engine.settings = _Briefs(), SimpleNamespace(KAIROS_PHASE=2)
     monkeypatch.setattr(be, "raised_deviation_open", lambda *_a: False)
 
     def brief(trigger):
@@ -151,7 +151,7 @@ def test_a_retried_assembly_stores_one_brief(monkeypatch):
     again = asyncio.run(engine.deliver(brief("EVT-1"), redis=None))
     other = asyncio.run(engine.deliver(brief("EVT-2"), redis=None))
     assert first == again != other
-    assert [r["brief_id"] for r in engine.supabase.rows] == [first, other]
+    assert [r["brief_id"] for r in engine.db.rows] == [first, other]
 
 
 def test_the_brief_task_retries_with_backoff():

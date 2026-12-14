@@ -18,7 +18,7 @@ _ESCALATION_ROLE = "reliability_engineer"
 
 class SLAService:
     @staticmethod
-    async def check_and_escalate(supabase) -> dict[str, Any]:
+    async def check_and_escalate(db) -> dict[str, Any]:
         """
         Finds overdue conflicts and quarantine items, marks them escalated, and writes audit_log rows.
         Returns counts for the SLA report. Idempotent — escalated_at IS NOT NULL rows are skipped.
@@ -31,7 +31,7 @@ class SLAService:
             # Test assets and E2E items are hidden from every list; escalating them only wrote
             # cloud rows and audit entries nobody can see.
             lambda: real_assets(
-                supabase.table("knowledge_conflicts")
+                db.table("knowledge_conflicts")
                 .select("conflict_id, track, asset_id, sla_deadline, status")
                 .lt("sla_deadline", now)
                 .is_("escalated_at", "null")
@@ -44,15 +44,15 @@ class SLAService:
         # It ran one update and one audit insert per row, on every list GET, so two concurrent reads
         # escalated the same row twice and wrote two audit rows for it.
         conflict_rows = await _escalate(
-            supabase, "knowledge_conflicts", "conflict_id", overdue_conflicts.data or [],
+            db, "knowledge_conflicts", "conflict_id", overdue_conflicts.data or [],
             {"escalated_at": now, "escalated_to": _ESCALATION_ROLE},
         )
-        await _audit(supabase, "knowledge_conflict", "conflict_id", conflict_rows, lambda r: {
+        await _audit(db, "knowledge_conflict", "conflict_id", conflict_rows, lambda r: {
             "track": r["track"], "asset_id": r["asset_id"], "sla_deadline": r["sla_deadline"],
         })
 
         overdue_quarantine = await asyncio.to_thread(
-            lambda: supabase.table("quarantine_items")
+            lambda: db.table("quarantine_items")
             .select("item_id, asset_id, input_type, sla_due_at")
             .lt("sla_due_at", now)
             .is_("escalated_at", "null")
@@ -62,9 +62,9 @@ class SLAService:
             .execute()
         )
         quarantine_rows = await _escalate(
-            supabase, "quarantine_items", "item_id", overdue_quarantine.data or [], {"escalated_at": now},
+            db, "quarantine_items", "item_id", overdue_quarantine.data or [], {"escalated_at": now},
         )
-        await _audit(supabase, "quarantine_item", "item_id", quarantine_rows, lambda r: {
+        await _audit(db, "quarantine_item", "item_id", quarantine_rows, lambda r: {
             "asset_id": r["asset_id"], "input_type": r["input_type"], "sla_due_at": r["sla_due_at"],
         })
 
@@ -78,7 +78,7 @@ class SLAService:
 _ESCALATE_CHUNK = 100
 
 
-async def _escalate(supabase, table: str, key: str, rows: list[dict], values: dict) -> list[dict]:
+async def _escalate(db, table: str, key: str, rows: list[dict], values: dict) -> list[dict]:
     """Mark `rows` escalated in one update, only where still unescalated. Returns the rows it changed."""
     import asyncio
     if not rows:
@@ -91,17 +91,17 @@ async def _escalate(supabase, table: str, key: str, rows: list[dict], values: di
     for start in range(0, len(ids), _ESCALATE_CHUNK):
         chunk = ids[start:start + _ESCALATE_CHUNK]
         changed = await asyncio.to_thread(
-            lambda c=chunk: supabase.table(table).update(values).in_(key, c).is_("escalated_at", "null").execute()
+            lambda c=chunk: db.table(table).update(values).in_(key, c).is_("escalated_at", "null").execute()
         )
         escalated += [by_id[r[key]] for r in (changed.data or []) if r.get(key) in by_id]
     return escalated
 
 
-async def _audit(supabase, entity_type: str, key: str, rows: list[dict], details) -> None:
+async def _audit(db, entity_type: str, key: str, rows: list[dict], details) -> None:
     import asyncio
     if not rows:
         return
-    await asyncio.to_thread(lambda: supabase.table("audit_log").insert([{
+    await asyncio.to_thread(lambda: db.table("audit_log").insert([{
         "action": "sla_escalated",
         "entity_type": entity_type,
         "entity_id": r[key],

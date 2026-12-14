@@ -90,7 +90,7 @@ CASES=(
   "reliability:rca_pack:true"
   "admin:rca_pack:true"
   "engineer:answer_feedback:true"
-  # --- the Postgres role on a raw Supabase token is not an app role -----------
+  # --- a role that is not one of ours gets nothing ---------------------------
   "authenticated:read_compliance:false"
   "authenticated:write_api:false"
   ""

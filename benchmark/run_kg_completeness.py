@@ -43,7 +43,7 @@ import asyncio
 import sys
 
 from neo4j import AsyncGraphDatabase
-from supabase import create_client
+from api.cloud import connect
 
 from api.config import Settings
 from api.services import tenant
@@ -69,7 +69,7 @@ _PROMOTED_PREFIX = "PROMOTED-"
 
 async def measure() -> dict:
     settings = Settings()
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
 
     all_rows = sb.table("documents").select("document_id, status, document_type, file_name, access_tags").execute().data or []
     # Showcase documents (services/tenant.py) are a separate plant; the real linkage is measured without them,

@@ -45,15 +45,15 @@ async def _assemble(event_type: str, event_dict: dict) -> str:
     from elasticsearch import AsyncElasticsearch
     from neo4j import AsyncGraphDatabase
     from qdrant_client import AsyncQdrantClient
-    from supabase import create_client
 
+    from api.cloud import connect
     from api.config import Settings
     from api.models.event import PTWEvent, ShiftHandoverEvent, WorkOrderEvent
     from api.services.brief_engine import BriefEngine
 
     settings = Settings()
 
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    db = connect()
     driver = AsyncGraphDatabase.driver(
         settings.NEO4J_URI,
         auth=(settings.NEO4J_USERNAME, settings.NEO4J_PASSWORD),
@@ -68,7 +68,7 @@ async def _assemble(event_type: str, event_dict: dict) -> str:
     redis_client = aioredis.from_url(settings.REDIS_URL)
 
     try:
-        engine = BriefEngine(driver, qdrant, es, supabase, settings)
+        engine = BriefEngine(driver, qdrant, es, db, settings)
 
         if event_type == "work_order_created":
             brief = await engine.assemble_work_order_brief(WorkOrderEvent(**event_dict))

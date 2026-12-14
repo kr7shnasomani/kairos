@@ -33,8 +33,8 @@ def _weekly_counts(timestamps: list[str], now: datetime) -> list[int]:
 
 
 class CircuitBreakerService:
-    def __init__(self, supabase) -> None:
-        self.supabase = supabase
+    def __init__(self, db) -> None:
+        self.db = db
 
     async def model_gate_block(self, asset_class: str) -> bool:
         """
@@ -48,7 +48,7 @@ class CircuitBreakerService:
         """
         try:
             result = await asyncio.to_thread(
-                lambda: self.supabase.table("audit_log")
+                lambda: self.db.table("audit_log")
                 .select("details")
                 .eq("action", "model_gate_result")
                 .order("timestamp", desc=True)
@@ -86,7 +86,7 @@ class CircuitBreakerService:
         window_start = (now - timedelta(days=_WEEKS * 7)).isoformat()
 
         all_rows = await asyncio.to_thread(
-            lambda: self.supabase.table("extraction_overrides")
+            lambda: self.db.table("extraction_overrides")
             .select("created_at")
             .eq("asset_class", asset_class)
             .gte("created_at", window_start)
@@ -137,7 +137,7 @@ class CircuitBreakerService:
     ) -> None:
         """Insert an extraction_overrides row for SPC tracking."""
         await asyncio.to_thread(
-            lambda: self.supabase.table("extraction_overrides").insert({
+            lambda: self.db.table("extraction_overrides").insert({
                 "asset_class": asset_class,
                 "document_id": document_id,
                 "override_type": override_type,
@@ -157,7 +157,7 @@ class CircuitBreakerService:
         """
         window_start = (datetime.now(UTC) - timedelta(days=_WEEKS * 7)).isoformat()
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("extraction_overrides")
+            lambda: self.db.table("extraction_overrides")
             .select("asset_class")
             .gte("created_at", window_start)
             .execute()

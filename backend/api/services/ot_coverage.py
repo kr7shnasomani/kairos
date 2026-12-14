@@ -14,7 +14,7 @@ disclosure rule forbids.
 
 Only **engineer-verified** topology counts. An unverified drawing is a model's candidate reading,
 not evidence that a sensor exists — treating it as coverage would launder an extraction into a
-telemetry claim. Supabase-only by design, so the Celery attribution worker can use it directly
+telemetry claim. DSQL-only by design, so the Celery attribution worker can use it directly
 without an HTTP hop.
 """
 
@@ -29,12 +29,12 @@ log = structlog.get_logger(__name__)
 
 
 class OtCoverageService:
-    def __init__(self, supabase):
-        self.supabase = supabase
+    def __init__(self, db):
+        self.db = db
 
     async def _pid_documents_for_asset(self, asset_id: str) -> list[str]:
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("document_asset_links")
+            lambda: self.db.table("document_asset_links")
             .select("document_id")
             .eq("asset_id", asset_id)
             .execute()
@@ -44,7 +44,7 @@ class OtCoverageService:
             return []
         # A replaced drawing says nothing about the instruments there now.
         replaced = await asyncio.to_thread(
-            lambda: self.supabase.table("documents").select("document_id")
+            lambda: self.db.table("documents").select("document_id")
             .in_("document_id", ids).eq("status", "superseded").execute()
         )
         gone = {r["document_id"] for r in (replaced.data or [])}
@@ -52,7 +52,7 @@ class OtCoverageService:
 
     async def _topology_for_document(self, document_id: str) -> dict[str, Any] | None:
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("quarantine_items")
+            lambda: self.db.table("quarantine_items")
             .select("session_context")
             .eq("content", f"PID_TOPOLOGY_MANIFEST:{document_id}")
             .limit(1)
@@ -79,7 +79,7 @@ class OtCoverageService:
           - `direct` — at least one verified instrumentation loop, with named instrument tags.
         """
         documents = await self._pid_documents_for_asset(asset_id)
-        topo_svc = TopologyVerificationService(self.supabase)
+        topo_svc = TopologyVerificationService(self.db)
 
         sensor_tags: list[str] = []
         equipment_tags: list[str] = []

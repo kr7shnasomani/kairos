@@ -1,5 +1,5 @@
 """
-Direct uploads: the browser sends a big file straight to Supabase Storage, then names it to the API.
+Direct uploads: the browser sends a big file straight to Amazon S3, then names it to the API.
 
 An AWS Lambda request stops at 6 MB (about 4.5 MB of file), so a 25 MB document cannot pass through
 the API there. The browser asks for a one-time signed link, puts the bytes in a holding folder, and
@@ -18,15 +18,24 @@ from typing import Annotated
 import shortuuid
 import structlog
 from fastapi import Depends, File, Form, HTTPException, UploadFile, status
+from pydantic import BaseModel, Field
 from starlette.datastructures import Headers
-from storage3.exceptions import StorageApiError
 
-from api.dependencies import CurrentUserDep, SettingsDep, SupabaseDep
+from api.dependencies import CurrentUserDep, DbDep, SettingsDep
+from api.s3_storage import StorageApiError
 
 log = structlog.get_logger(__name__)
 
 # A signed link lasts two hours, so nothing older can still be waiting for its upload call.
 _ABANDONED_AFTER = timedelta(hours=3)
+
+
+class UploadLinkRequest(BaseModel):
+    size: int = Field(gt=0, description="The file's size in bytes. The link takes a file of this size and no other")
+
+
+def _too_big(settings) -> HTTPException:
+    return HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=f"File exceeds the {settings.MAX_UPLOAD_MB} MB limit.")
 
 
 def _folder(user: dict) -> str:
@@ -35,17 +44,19 @@ def _folder(user: dict) -> str:
     return f"uploads/{user['user_id']}"
 
 
-async def upload_link(user: dict, supabase, settings) -> dict:
-    """A one-time link the browser can PUT one file to."""
-    bucket = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET)
+async def upload_link(user: dict, db, settings, size: int) -> dict:
+    """A one-time link the browser can PUT one file of `size` bytes to, with the headers to send."""
+    if size > settings.MAX_UPLOAD_MB * 1024 * 1024:
+        raise _too_big(settings)
+    bucket = db.vault
     folder, upload_id = _folder(user), shortuuid.uuid()
     await _drop_abandoned(bucket, folder)
     try:
-        link = await asyncio.to_thread(bucket.create_signed_upload_url, f"{folder}/{upload_id}")
+        link = await asyncio.to_thread(bucket.create_signed_upload_url, f"{folder}/{upload_id}", size)
     except Exception as exc:
         log.error("upload.link_failed", error=str(exc))
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="File storage did not answer. Try again.") from exc
-    return {"upload_id": upload_id, "url": link["signed_url"]}
+    return {"upload_id": upload_id, "url": link["signed_url"], "headers": link["headers"]}
 
 
 async def _drop_abandoned(bucket, folder: str) -> None:
@@ -64,7 +75,7 @@ async def _drop_abandoned(bucket, folder: str) -> None:
 
 async def received_file(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     file: Annotated[UploadFile | None, File()] = None,
     upload_id: Annotated[str | None, Form(pattern=r"^[A-Za-z0-9]{22}$", description="From the upload-link route, in place of `file`")] = None,
@@ -77,11 +88,11 @@ async def received_file(
     if upload_id is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Choose a file to upload.")
 
-    bucket = supabase.storage.from_(settings.SUPABASE_STORAGE_BUCKET)
+    bucket = db.vault
     path = f"{_folder(current_user)}/{upload_id}"
     try:
         size = (await asyncio.to_thread(bucket.info, path)).get("size") or 0
-        too_big = size > settings.MAX_UPLOAD_MB * 1024 * 1024  # the link itself cannot cap the size
+        too_big = size > settings.MAX_UPLOAD_MB * 1024 * 1024
         data = b"" if too_big else await asyncio.to_thread(bucket.download, path)
     except StorageApiError as exc:
         log.warning("upload.held_file_unreadable", error=str(exc))
@@ -97,9 +108,7 @@ async def received_file(
     except Exception as exc:  # noqa: BLE001 - left behind, it goes with the next abandoned sweep
         log.warning("upload.held_file_not_removed", error=str(exc))
     if too_big:
-        raise HTTPException(
-            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=f"File exceeds the {settings.MAX_UPLOAD_MB} MB limit."
-        )
+        raise _too_big(settings)
     return UploadFile(
         io.BytesIO(data), size=len(data), filename=file_name, headers=Headers({"content-type": content_type or ""})
     )

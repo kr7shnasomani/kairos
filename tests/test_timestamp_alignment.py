@@ -1,5 +1,5 @@
 """
-Cross-source timestamp alignment (Layer 4) — pure logic, no network, no Supabase.
+Cross-source timestamp alignment (Layer 4) — pure logic, no network, no DSQL.
 
 The trap this guards against is in what gets compared. Comparing `occurred_at` against
 `ingested_at` would flag essentially every document in the golden corpus — those values sit months

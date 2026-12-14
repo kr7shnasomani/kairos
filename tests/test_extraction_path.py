@@ -1,5 +1,5 @@
 """
-Extraction-path flagging (Layer 3) — no network, no Supabase.
+Extraction-path flagging (Layer 3) — no network, no DSQL.
 
 The architecture wants handwritten content marked with "lower initial confidence scores, flagged
 explicitly in the extraction output". The flag is the requirement; the score change is not — and

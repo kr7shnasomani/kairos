@@ -232,7 +232,7 @@ export interface AssetDetail extends AssetSummary {
 export type ConflictTrack = "administrative" | "engineering";
 export type ConflictStatus = "open" | "pending_moc" | "resolved";
 
-/** A conflict source is a JSON blob from Supabase, and the two producers write different keys.
+/** A conflict source is a JSON blob, and the two producers write different keys.
  *  `services/graph.py detect_conflict` writes `document_id` / `authority_level` / `edge_id` /
  *  `confidence` and **no `value`** — it never compares what the edges assert, so there is no
  *  contradicting value to record. The seeded engineering conflict (HE-301 pressure limit) does

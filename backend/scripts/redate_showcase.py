@@ -18,8 +18,8 @@ sys.path.insert(0, "/app")
 
 import structlog
 from neo4j import GraphDatabase
-from supabase import create_client
 
+from api.cloud import connect
 from api.config import Settings
 from scripts.showcase import files
 from scripts.showcase.redate import redate
@@ -28,7 +28,7 @@ log = structlog.get_logger(__name__)
 
 
 def run(settings: Settings, *, apply: bool) -> dict:
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
     sc = files.read(files.showcase_root()).showcase  # only its ids are used: they do not depend on the user or the date
     driver = GraphDatabase.driver(settings.NEO4J_URI, auth=(settings.NEO4J_USERNAME, settings.NEO4J_PASSWORD))
     try:

@@ -4,7 +4,7 @@ Crash-resilient: if the activity worker dies mid-ingestion, Temporal resumes
 from the last completed activity checkpoint on restart.
 
 Param convention: workflow receives vault_path (not raw bytes) so activities
-download directly from Supabase Storage — the vault is the source of truth.
+download directly from S3 — the vault is the source of truth.
 """
 
 import asyncio
@@ -17,8 +17,6 @@ import structlog
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
-
-import api  # noqa: F401  every Supabase client here must go through api/supabase_http.py
 
 log = structlog.get_logger(__name__)
 
@@ -34,28 +32,24 @@ DEFAULT_RETRY = RetryPolicy(
 
 
 # =============================================================================
-# Activity helpers — shared Supabase client factory (sync, thread-safe)
+# Activity helpers — shared client factory (sync, thread-safe)
 # =============================================================================
 
-_supabase_client = None
+_db_client = None
 _redis_client = None
 _neo4j_driver = None
 _qdrant_client = None
 _es_client = None
 
 
-def _get_supabase():
-    """Returns a cached Supabase client — one connection per worker process."""
-    global _supabase_client
-    if _supabase_client is None:
-        import os
+def _get_db():
+    """Returns one cached client per worker process."""
+    global _db_client
+    if _db_client is None:
+        from api.cloud import connect
 
-        from supabase import create_client
-        _supabase_client = create_client(
-            os.environ["SUPABASE_URL"],
-            os.environ["SUPABASE_SERVICE_ROLE_KEY"],
-        )
-    return _supabase_client
+        _db_client = connect()
+    return _db_client
 
 
 def _get_redis():
@@ -103,7 +97,7 @@ async def _is_showcase(document_id: str, metadata: dict[str, Any]) -> bool:
         return True
     try:
         row = await asyncio.to_thread(
-            lambda: _get_supabase().table("documents").select("access_tags").eq("document_id", document_id).limit(1).execute()
+            lambda: _get_db().table("documents").select("access_tags").eq("document_id", document_id).limit(1).execute()
         )
         return tenant.is_demo_document((row.data or [{}])[0])
     except Exception as exc:
@@ -144,14 +138,14 @@ def _get_es_client():
 # Activity 1: store_in_vault
 # =============================================================================
 
-async def _quarantine_once(supabase, row: dict[str, Any], doc_key: str, document_id: str) -> bool:
+async def _quarantine_once(db, row: dict[str, Any], doc_key: str, document_id: str) -> bool:
     """Insert a pipeline quarantine row unless the same one (content, source document) exists.
 
     Temporal retries an activity up to five times, and each attempt re-inserted every row, so one
     drawing could leave five copies of each element in the review queue. Returns True if inserted.
     """
     existing = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items")
+        lambda: db.table("quarantine_items")
         .select("item_id")
         .eq("content", row["content"])
         .eq(f"session_context->>{doc_key}", document_id)
@@ -160,7 +154,7 @@ async def _quarantine_once(supabase, row: dict[str, Any], doc_key: str, document
     )
     if existing.data:
         return False
-    await asyncio.to_thread(lambda: supabase.table("quarantine_items").insert(row).execute())
+    await asyncio.to_thread(lambda: db.table("quarantine_items").insert(row).execute())
     return True
 
 
@@ -172,21 +166,21 @@ async def store_in_vault(
     job_id: str,
 ) -> dict[str, Any]:
     """
-    Downloads the document from Supabase Storage, verifies its SHA-256 against
+    Downloads the document from S3, verifies its SHA-256 against
     the canonical hash in the documents table, and advances the job to ocr_running.
     The vault is the source of truth — bytes come from Storage, not workflow params.
     """
-    supabase = _get_supabase()
+    db = _get_db()
 
     # Download raw bytes from vault
     file_bytes = await asyncio.to_thread(
-        lambda: supabase.storage.from_("kairos-vault").download(vault_path)
+        lambda: db.vault.download(vault_path)
     )
     computed_sha256 = hashlib.sha256(file_bytes).hexdigest()
 
     # Verify SHA-256 against canonical record
     doc_result = await asyncio.to_thread(
-        lambda: supabase.table("documents")
+        lambda: db.table("documents")
         .select("sha256_hash")
         .eq("document_id", document_id)
         .execute()
@@ -205,7 +199,7 @@ async def store_in_vault(
 
     # Advance job stage → ocr_running
     await asyncio.to_thread(
-        lambda: supabase.table("extraction_jobs").update({
+        lambda: db.table("extraction_jobs").update({
             "pipeline_stage": "ocr_running",
             "progress_pct": 10,
             "started_at": datetime.now(UTC).isoformat(),
@@ -251,7 +245,7 @@ async def run_ocr(
     from api.services.ocr import OCRService
     from api.services.tenant import PIPELINE_SUBMITTER
 
-    supabase = _get_supabase()
+    db = _get_db()
 
     # ── PID drawing fast path: topology extraction, no OCR ──────────────────
     if document_type == "pid_drawing":
@@ -262,7 +256,7 @@ async def run_ocr(
         # A NULL asset means real, so a showcase drawing's review rows carry the showcase asset; they
         # showed in real review queues and fed real statistics when disputed.
         vault_row = await asyncio.to_thread(
-            lambda: supabase.table("documents").select("authority_level, ingested_at, access_tags")
+            lambda: db.table("documents").select("authority_level, ingested_at, access_tags")
             .eq("document_id", document_id).limit(1).execute()
         )
         doc_row = vault_row.data[0]  # store_in_vault has already refused a document with no row
@@ -280,7 +274,7 @@ async def run_ocr(
         # drawing can number its elements differently, and the review queue and graph would hold both.
         manifest_key = f"PID_TOPOLOGY_MANIFEST:{document_id}"
         stored = await asyncio.to_thread(
-            lambda: supabase.table("quarantine_items").select("session_context").eq("content", manifest_key).limit(1).execute()
+            lambda: db.table("quarantine_items").select("session_context").eq("content", manifest_key).limit(1).execute()
         )
         if stored.data:
             topology = stored.data[0]["session_context"]["topology"]
@@ -288,7 +282,7 @@ async def run_ocr(
         else:
             fixture_path = os.path.join(os.path.dirname(__file__), "..", "fixtures", "pid_topology_mock.json")
             file_bytes = await asyncio.to_thread(
-                lambda: supabase.storage.from_("kairos-vault").download(vault_path)
+                lambda: db.vault.download(vault_path)
             )
             # The upload route refuses these at once, but only where the PDF library is installed.
             sheets = await asyncio.to_thread(sheet_count, file_bytes, mime_type)
@@ -303,7 +297,7 @@ async def run_ocr(
                 topology_source = "demo_fixture"
             # One manifest item with the full topology JSON — serves GET /topology
             await asyncio.to_thread(
-                lambda: supabase.table("quarantine_items").insert({
+                lambda: db.table("quarantine_items").insert({
                     "asset_id": row_asset,
                     "content": manifest_key,
                     "input_type": "deviation_flag",
@@ -337,7 +331,7 @@ async def run_ocr(
             elem_id = elem["id"]
             elem_group = elem["element_group"]
             # The model's element ids ("TOPO-EQ-001") repeat across drawings, so the graph node id is
-            # scoped to this document. Supabase rows and the manifest keep the raw id.
+            # scoped to this document. DSQL rows and the manifest keep the raw id.
             node_id = graph.topology_node_id(document_id, elem_id)
 
             # Merge Concept node so the KNOWLEDGE_EDGE MATCH succeeds
@@ -366,7 +360,7 @@ async def run_ocr(
             ctx = {k: v for k, v in elem.items() if k != "element_group"}
             ctx["source_document_id"] = document_id
             ctx["element_group"] = elem_group
-            await _quarantine_once(supabase, {
+            await _quarantine_once(db, {
                 "asset_id": row_asset,
                 "content": f"PID element: {elem_id} ({elem_group})",
                 "input_type": "deviation_flag",
@@ -376,7 +370,7 @@ async def run_ocr(
             element_count += 1
 
         await asyncio.to_thread(
-            lambda: supabase.table("extraction_jobs").update({
+            lambda: db.table("extraction_jobs").update({
                 "pipeline_stage": "pid_topology_queued",
                 "progress_pct": 80,
                 "entity_count": element_count,
@@ -396,7 +390,7 @@ async def run_ocr(
 
     # Download bytes from vault (activities re-download independently — vault is truth)
     file_bytes = await asyncio.to_thread(
-        lambda: supabase.storage.from_("kairos-vault").download(vault_path)
+        lambda: db.vault.download(vault_path)
     )
 
     # Run extraction
@@ -433,7 +427,7 @@ async def run_ocr(
             ),
         }[review_reason]
         await asyncio.to_thread(
-            lambda: supabase.table("extraction_jobs").update({
+            lambda: db.table("extraction_jobs").update({
                 "pipeline_stage": "review_required",
                 "progress_pct": 20,
                 "ocr_confidence": overall_confidence,
@@ -470,7 +464,7 @@ async def run_ocr(
     else:
         # Advance to NER stage
         await asyncio.to_thread(
-            lambda: supabase.table("extraction_jobs").update({
+            lambda: db.table("extraction_jobs").update({
                 "pipeline_stage": "ner_running",
                 "progress_pct": 30,
                 "ocr_confidence": overall_confidence,
@@ -505,13 +499,13 @@ async def run_ner(document_id: str, text: str, job_id: str) -> dict[str, Any]:
     """Step 3: NER entity extraction — NVIDIA NIM, degrades gracefully when model absent."""
     from api.services.ner import NERService
 
-    supabase = _get_supabase()
+    db = _get_db()
     ner = NERService()
     result = await ner.extract_entities(text)
     entities = result.get("entities", [])
 
     await asyncio.to_thread(
-        lambda: supabase.table("extraction_jobs").update({
+        lambda: db.table("extraction_jobs").update({
             "pipeline_stage": "graph_linking",
             "progress_pct": 50,
             "entity_count": len(entities),
@@ -545,15 +539,15 @@ async def link_to_graph(
     from api.services.ner import NERService
     from api.services.tenant import PIPELINE_SUBMITTER
 
-    supabase = _get_supabase()
+    db = _get_db()
     graph = GraphService(_get_neo4j_driver())
     ner = NERService()
 
-    # Build alias lookup from Supabase {alias: canonical_asset_id}. Confirmed aliases only: an
+    # Build alias lookup from DSQL {alias: canonical_asset_id}. Confirmed aliases only: an
     # unconfirmed one is this pipeline's own guess, and resolving later documents through it would
     # turn one wrong guess into a standing link (the API side filters the same way).
     alias_result = await asyncio.to_thread(
-        lambda: supabase.table("asset_alias_map")
+        lambda: db.table("asset_alias_map")
         .select("alias, canonical_asset_id")
         .eq("confirmed", True)
         .execute()
@@ -561,7 +555,7 @@ async def link_to_graph(
     alias_map = {row["alias"]: row["canonical_asset_id"] for row in (alias_result.data or [])}
 
     doc_meta = await asyncio.to_thread(
-        lambda: supabase.table("documents")
+        lambda: db.table("documents")
         .select("document_type, occurred_at, ingested_at, access_tags")
         .eq("document_id", document_id)
         .execute()
@@ -576,7 +570,7 @@ async def link_to_graph(
     # Also map canonical asset_ids to themselves so tags that directly match a
     # canonical ID (e.g. "P-101") resolve without needing an alias_map entry.
     canonical_result = await asyncio.to_thread(
-        lambda: supabase.table("assets").select("asset_id").execute()
+        lambda: db.table("assets").select("asset_id").execute()
     )
     for row in (canonical_result.data or []):
         cid = row["asset_id"]
@@ -588,7 +582,7 @@ async def link_to_graph(
 
     # Circuit breaker pre-flight: check Z-score per asset_class before any graph writes
     from api.services.circuit_breaker import CircuitBreakerService
-    cb = CircuitBreakerService(supabase)
+    cb = CircuitBreakerService(db)
 
     candidate_ids = list({
         cid for cid in (
@@ -601,7 +595,7 @@ async def link_to_graph(
     asset_class_map: dict[str, str] = {}
     if candidate_ids:
         asset_rows = await asyncio.to_thread(
-            lambda: supabase.table("assets").select("asset_id, equipment_class").in_("asset_id", candidate_ids).execute()
+            lambda: db.table("assets").select("asset_id, equipment_class").in_("asset_id", candidate_ids).execute()
         )
         asset_class_map = {
             r["asset_id"]: (r.get("equipment_class") or "unknown")
@@ -688,7 +682,7 @@ async def link_to_graph(
                 _tol = int(os.environ.get("TIMESTAMP_DRIFT_TOLERANCE_MINUTES", "60"))
                 if abs(_lag) > _tol:
                     await asyncio.to_thread(
-                        lambda: supabase.table("audit_log").insert({
+                        lambda: db.table("audit_log").insert({
                             "action": "ingest_lag_recorded",
                             "entity_type": "document",
                             "entity_id": document_id,
@@ -735,7 +729,7 @@ async def link_to_graph(
             _lo = (canonical_valid_from - timedelta(minutes=_window)).isoformat()
             _hi = (canonical_valid_from + timedelta(minutes=_window)).isoformat()
             _siblings = await asyncio.to_thread(
-                lambda: supabase.table("operational_events")
+                lambda: db.table("operational_events")
                 .select("event_id, source_system, occurred_at")
                 .eq("asset_id", asset_id)
                 .gte("occurred_at", _lo)
@@ -753,7 +747,7 @@ async def link_to_graph(
                 )
                 if _alignment.get("drift_detected"):
                     await asyncio.to_thread(
-                        lambda a=_alignment: supabase.table("audit_log").insert({
+                        lambda a=_alignment: db.table("audit_log").insert({
                             "action": "timestamp_drift_detected",
                             "entity_type": "document",
                             "entity_id": document_id,
@@ -851,7 +845,7 @@ async def link_to_graph(
 
         # Low confidence → quarantine regardless of resolution; never touch the graph
         if confidence < 0.7:
-            if await _quarantine_once(supabase, {
+            if await _quarantine_once(db, {
                 "asset_id": asset_id,
                 "content": f"Low-confidence entity: '{raw_tag}' (confidence={confidence:.2f})",
                 "input_type": "deviation_flag",
@@ -889,7 +883,7 @@ async def link_to_graph(
                 conflict = result.get("conflict")
                 if conflict:
                     await asyncio.to_thread(
-                        lambda cd=conflict, aid=canonical_id: supabase.table("knowledge_conflicts").insert({
+                        lambda cd=conflict, aid=canonical_id: db.table("knowledge_conflicts").insert({
                             "track": cd["track"],
                             "asset_id": aid,
                             "parameter": cd["parameter"],
@@ -923,7 +917,7 @@ async def link_to_graph(
                 try:
                     normalized = raw_tag.strip().upper().replace(" ", "")
                     await asyncio.to_thread(
-                        lambda na=normalized: supabase.table("asset_alias_map").upsert({
+                        lambda na=normalized: db.table("asset_alias_map").upsert({
                             "canonical_asset_id": asset_id,
                             "alias": na,
                             "alias_source": f"ner_extraction:{document_id}",
@@ -959,7 +953,7 @@ async def link_to_graph(
             # naming the same part number used to queue "FSL-2240B" three times over.
             content = f"Unresolved asset tag: '{raw_tag}'"
             already_queued = await asyncio.to_thread(
-                lambda c=content: supabase.table("quarantine_items")
+                lambda c=content: db.table("quarantine_items")
                 .select("item_id")
                 .eq("content", c)
                 .eq("review_status", "pending")
@@ -970,7 +964,7 @@ async def link_to_graph(
                 log.info("link.unresolved_tag_already_queued", document_id=document_id, tag=raw_tag)
                 continue
             await asyncio.to_thread(
-                lambda e=entity, rt=raw_tag: supabase.table("quarantine_items").insert({
+                lambda e=entity, rt=raw_tag: db.table("quarantine_items").insert({
                     "asset_id": asset_id,
                     "content": f"Unresolved asset tag: '{rt}'",
                     "input_type": "deviation_flag",
@@ -982,7 +976,7 @@ async def link_to_graph(
 
     # Persist edge count so GET /documents/{id}/status can report it
     await asyncio.to_thread(
-        lambda: supabase.table("extraction_jobs").update({
+        lambda: db.table("extraction_jobs").update({
             "graph_edges": edges_created,
         }).eq("job_id", job_id).execute()
     )
@@ -1061,7 +1055,7 @@ async def index_vectors(
                 "authority_level": authority_level,
                 "is_quarantine": False,
                 # Mirrors the vault status so retrieval can drop superseded chunks without a
-                # Supabase round-trip per hit. Flipped by POST /documents/{id}/supersede.
+                # DSQL round-trip per hit. Flipped by POST /documents/{id}/supersede.
                 "status": "active",
                 "text": chunk_text,
             },
@@ -1135,7 +1129,7 @@ async def _reapply_supersession(document_id: str) -> None:
     from api.services.vector_store import VectorStoreService
 
     row = await asyncio.to_thread(
-        lambda: _get_supabase().table("documents").select("status, access_tags").eq("document_id", document_id).limit(1).execute()
+        lambda: _get_db().table("documents").select("status, access_tags").eq("document_id", document_id).limit(1).execute()
     )
     if not row.data or row.data[0].get("status") != "superseded":
         return
@@ -1159,9 +1153,9 @@ async def _reapply_supersession(document_id: str) -> None:
 async def mark_complete(job_id: str, document_id: str) -> None:
     """Sets pipeline_stage to 'complete' and progress to 100 in extraction_jobs."""
     await _reapply_supersession(document_id)
-    supabase = _get_supabase()
+    db = _get_db()
     await asyncio.to_thread(
-        lambda: supabase.table("extraction_jobs").update({
+        lambda: db.table("extraction_jobs").update({
             "pipeline_stage": "complete",
             "progress_pct": 100,
             "completed_at": datetime.now(UTC).isoformat(),
@@ -1175,7 +1169,7 @@ async def mark_failed(job_id: str, document_id: str, error: str) -> None:
     """Sets pipeline_stage to 'failed' with a reason a person can act on. Uploading the same file again
     re-runs it (POST /documents/ingest). Without this a run that gave up showed as in progress for good."""
     await asyncio.to_thread(
-        lambda: _get_supabase().table("extraction_jobs").update({
+        lambda: _get_db().table("extraction_jobs").update({
             "pipeline_stage": "failed", "error": error,
         }).eq("job_id", job_id).execute()
     )
@@ -1345,7 +1339,7 @@ class DocumentIngestionWorkflow:
             ))
             return {"document_id": document_id, "status": "failed", "reason": "circuit_breaker_halted"}
 
-        # ── Step 7: Mark complete in Supabase ───────────────────────────────
+        # ── Step 7: Mark complete in DSQL ───────────────────────────────
         await workflow.execute_activity(
             mark_complete,
             args=[job_id, document_id],

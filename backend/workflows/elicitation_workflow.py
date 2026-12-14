@@ -13,10 +13,10 @@ from typing import Any
 
 import structlog
 from neo4j import AsyncGraphDatabase
-from supabase import create_client
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 
+from api.cloud import connect
 from api.config import Settings
 from api.services.llm import LLMService
 
@@ -36,11 +36,8 @@ def _get_neo4j():
     )
 
 
-def _get_supabase():
-    return create_client(
-        os.environ["SUPABASE_URL"],
-        os.environ["SUPABASE_SERVICE_ROLE_KEY"],
-    )
+def _get_db():
+    return connect()
 
 
 @activity.defn
@@ -50,17 +47,17 @@ async def generate_interview_questions(params: dict[str, Any]) -> dict[str, Any]
     failure_code = params.get("failure_code", "")
     triggered_by = params.get("triggered_by", "system")
 
-    supabase = _get_supabase()
+    db = _get_db()
     now = datetime.now(UTC).isoformat()
 
     # A retry carries on with the session an earlier attempt opened; each attempt used to add one.
     session_row = await asyncio.to_thread(
-        lambda: supabase.table("elicitation_sessions").select("session_id")
+        lambda: db.table("elicitation_sessions").select("session_id")
         .eq("work_order_id", work_order_id).eq("status", "pending").limit(1).execute()
     )
     if not session_row.data:
         session_row = await asyncio.to_thread(
-            lambda: supabase.table("elicitation_sessions").insert({
+            lambda: db.table("elicitation_sessions").insert({
                 "work_order_id": work_order_id,
                 "asset_id": asset_id,
                 "triggered_by": triggered_by,
@@ -166,7 +163,7 @@ async def generate_interview_questions(params: dict[str, Any]) -> dict[str, Any]
         ]
 
     await asyncio.to_thread(
-        lambda: supabase.table("elicitation_sessions").update({
+        lambda: db.table("elicitation_sessions").update({
             "questions": questions,
             "status": "questions_ready",
             "updated_at": datetime.now(UTC).isoformat(),
@@ -187,13 +184,13 @@ async def store_elicitation_response(params: dict[str, Any]) -> dict[str, Any]:
     questions = params.get("questions", [])
     session_id = params.get("session_id")
 
-    supabase = _get_supabase()
+    db = _get_db()
 
     # Claim the interview before filing: two submissions with different ids each read it open and
     # each filed the answers. The claim is undone if the filing fails, so a retry can still file them.
     if session_id:
         claim = await asyncio.to_thread(
-            lambda: supabase.table("elicitation_sessions").update({
+            lambda: db.table("elicitation_sessions").update({
                 "status": "completed", "updated_at": datetime.now(UTC).isoformat(),
             }).eq("session_id", session_id).eq("status", "questions_ready").execute()
         )
@@ -202,7 +199,7 @@ async def store_elicitation_response(params: dict[str, Any]) -> dict[str, Any]:
 
     try:
         row = await asyncio.to_thread(
-            lambda: supabase.table("quarantine_items").insert({
+            lambda: db.table("quarantine_items").insert({
                 "asset_id": asset_id,
                 "content": json.dumps(responses),
                 "input_type": "elicitation_response",
@@ -218,7 +215,7 @@ async def store_elicitation_response(params: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         if session_id:
             await asyncio.to_thread(
-                lambda: supabase.table("elicitation_sessions").update({"status": "questions_ready"})
+                lambda: db.table("elicitation_sessions").update({"status": "questions_ready"})
                 .eq("session_id", session_id).execute()
             )
         raise
@@ -227,7 +224,7 @@ async def store_elicitation_response(params: dict[str, Any]) -> dict[str, Any]:
     if not session_id:
         # A run started before the session id was passed closes the work order's interview as before.
         await asyncio.to_thread(
-            lambda: supabase.table("elicitation_sessions").update({
+            lambda: db.table("elicitation_sessions").update({
                 "status": "completed",
                 "updated_at": datetime.now(UTC).isoformat(),
             }).eq("work_order_id", work_order_id).execute()

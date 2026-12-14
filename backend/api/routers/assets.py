@@ -13,10 +13,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from api.dependencies import (
     CurrentUserDep,
+    DbDep,
     ElasticsearchDep,
     Neo4jDep,
     SettingsDep,
-    SupabaseDep,
     require_role,
     site_scope,
 )
@@ -35,7 +35,7 @@ router = APIRouter()
 _SITE_ASSET_CAP = 10000
 
 
-async def resolve_canonical_asset_id(asset_id: str, graph: GraphService, supabase) -> str | None:
+async def resolve_canonical_asset_id(asset_id: str, graph: GraphService, db) -> str | None:
     """Resolve a tag to its canonical asset_id.
 
     Returns `asset_id` unchanged if it's already a canonical graph node; if it's a
@@ -46,7 +46,7 @@ async def resolve_canonical_asset_id(asset_id: str, graph: GraphService, supabas
     if await graph.get_asset(asset_id):
         return asset_id
     res = await asyncio.to_thread(
-        lambda: supabase.table("asset_alias_map")
+        lambda: db.table("asset_alias_map")
         .select("canonical_asset_id")
         .eq("alias", asset_id)
         .eq("confirmed", True)
@@ -58,14 +58,14 @@ async def resolve_canonical_asset_id(asset_id: str, graph: GraphService, supabas
     return None
 
 
-async def confirmed_alias_targets(supabase, ids: list[str]) -> dict[str, str]:
+async def confirmed_alias_targets(db, ids: list[str]) -> dict[str, str]:
     """`{alias: canonical asset}` for the ids that are a confirmed alias of some other asset. Registering
     one as its own asset splits the equipment in two: the new node wins every later lookup of the tag.
     A showcase alias does not count: it would stop the real plant registering its own tag."""
     found: dict[str, str] = {}
     for i in range(0, len(ids), 100):  # the ids travel in the request URL
         res = await asyncio.to_thread(
-            lambda part=ids[i:i + 100]: supabase.table("asset_alias_map").select("alias, canonical_asset_id")
+            lambda part=ids[i:i + 100]: db.table("asset_alias_map").select("alias, canonical_asset_id")
             .in_("alias", part).eq("confirmed", True).execute()
         )
         found |= {r["alias"]: r["canonical_asset_id"] for r in (res.data or [])
@@ -103,7 +103,7 @@ def partition_import_rows(
     Three rejection classes, all of which a real EAM export produces:
 
     * **already_present** — the asset is in the graph. Skipped, never overwritten. Neo4j's
-      `ON CREATE SET` already refuses to clobber, but Supabase writes with `upsert`, which
+      `ON CREATE SET` already refuses to clobber, but the table write is an `upsert`, which
       would happily replace `identity_confirmed_by` with a re-import. Filtering here means the
       two stores cannot disagree about who confirmed an identity.
     * **duplicate_in_payload** — the same `asset_id` twice in one file. The first wins; the
@@ -146,7 +146,7 @@ def partition_import_rows(
 async def bulk_import_assets(
     payload: AssetBulkImport,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     es: ElasticsearchDep,
     current_user: dict = Depends(require_role("admin", "engineer")),
 ) -> dict:
@@ -180,7 +180,7 @@ async def bulk_import_assets(
     # costs N round-trips is what makes people import in small batches and lose atomicity.
     candidate_ids = [r.asset_id for r in payload.assets if r.asset_id]
     existing_ids = set(await graph.existing_asset_ids(candidate_ids)) if candidate_ids else set()
-    existing_ids |= set(await confirmed_alias_targets(supabase, candidate_ids))  # known under its canonical id
+    existing_ids |= set(await confirmed_alias_targets(db, candidate_ids))  # known under its canonical id
 
     part = partition_import_rows(payload.assets, existing_ids, allowed_site)
 
@@ -205,7 +205,7 @@ async def bulk_import_assets(
                 "parent_asset_id": row.parent_asset_id,
             })
             await asyncio.to_thread(
-                lambda r=row, a=asset_id: supabase.table("assets").upsert({
+                lambda r=row, a=asset_id: db.table("assets").upsert({
                     "asset_id": a,
                     "tag_number": r.tag_number,
                     "name": r.name,
@@ -237,7 +237,7 @@ async def bulk_import_assets(
                 failed.append({"row": idx, "asset_id": asset_id, "error": "write_failed"})
 
     # ES is a search index, not a system of record — a failed index must not fail the import.
-    # The asset is already canonical in Neo4j and Supabase; it is only harder to search for.
+    # The asset is already canonical in Neo4j and DSQL; it is only harder to search for.
     # Driven by (id, row) pairs captured at write time — a row whose asset_id was generated has
     # no id on the row itself, so pairing at creation is the only way to index it correctly.
     # Process the ES index in smaller asyncio chunks so it doesn't hang
@@ -264,7 +264,7 @@ async def bulk_import_assets(
                 log.warning("asset.bulk_es_index_failed", asset_id=chunk[idx][0], error=str(result))
 
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "asset_bulk_imported",
             "entity_type": "asset",
             "entity_id": f"bulk:{len(created)}",
@@ -299,12 +299,12 @@ async def bulk_import_assets(
 async def create_asset(
     payload: AssetCreate,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     es: ElasticsearchDep,
     current_user: dict = Depends(require_role("admin", "engineer")),
 ) -> dict:
     """
-    Creates a deterministic asset node in the MDM backbone (Neo4j + Supabase).
+    Creates a deterministic asset node in the MDM backbone (Neo4j + DSQL).
     AI-inferred identities are never accepted — confirmed_by_user_id is mandatory.
     Uses MERGE in Neo4j so duplicate registrations are idempotent.
     """
@@ -321,14 +321,14 @@ async def create_asset(
     confirmed_by = current_user.get("user_id") or payload.confirmed_by_user_id
 
     graph = GraphService(driver)
-    # Registering is create-only. Neo4j's ON CREATE keeps the old node, but the Supabase write used
+    # Registering is create-only. Neo4j's ON CREATE keeps the old node, but the DSQL write used
     # to `upsert`, so re-posting an id from another site rewrote that site's row while the graph kept
     # the old values, leaving the two stores disagreeing. An existing id on a different site is
-    # refused here; an id already in Supabase is refused by the insert below.
+    # refused here; an id already in DSQL is refused by the insert below.
     existing = await graph.get_asset(asset_id)
     if existing and existing.get("site_id") != payload.site_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Asset '{asset_id}' is already registered.")
-    if not existing and await confirmed_alias_targets(supabase, [asset_id]):
+    if not existing and await confirmed_alias_targets(db, [asset_id]):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"'{asset_id}' is a confirmed alias of an asset that is already registered.",
@@ -346,7 +346,7 @@ async def create_asset(
         "parent_asset_id": payload.parent_asset_id,
     })
 
-    supabase_row = {
+    db_row = {
         "asset_id": asset_id,
         "tag_number": payload.tag_number,
         "name": payload.name,
@@ -361,7 +361,7 @@ async def create_asset(
         "identity_confirmed_at": now,
     }
     try:
-        await asyncio.to_thread(lambda: supabase.table("assets").insert(supabase_row).execute())
+        await asyncio.to_thread(lambda: db.table("assets").insert(db_row).execute())
     except Exception as exc:
         if "23505" in str(exc):  # unique_violation: the id is already registered
             raise HTTPException(
@@ -370,7 +370,7 @@ async def create_asset(
         raise
 
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "asset_created",
             "entity_type": "asset",
             "entity_id": asset_id,
@@ -402,11 +402,11 @@ async def create_asset(
     return {"asset_id": asset_id, "tag_number": payload.tag_number, "status": "created"}
 
 
-async def _issue_counts(supabase, driver, asset_ids: list[str]) -> dict[str, dict[str, int | None]]:
+async def _issue_counts(db, driver, asset_ids: list[str]) -> dict[str, dict[str, int | None]]:
     """Open work orders + open compliance gaps for a page of assets, in two queries total.
 
     The obvious implementation — the detail handler's two `count="exact"` queries, per asset —
-    is an N+1 that costs 100 Supabase round trips for a 50-row page. This fetches only the
+    is an N+1 that costs 100 DSQL round trips for a 50-row page. This fetches only the
     `asset_id` column for the page's assets and tallies in Python, so cost is fixed at two
     queries regardless of page size.
 
@@ -428,7 +428,7 @@ async def _issue_counts(supabase, driver, asset_ids: list[str]) -> dict[str, dic
         return {}
 
     wo_future = asyncio.to_thread(
-        lambda: supabase.table("operational_events")
+        lambda: db.table("operational_events")
         .select("asset_id", count="exact")
         .in_("asset_id", asset_ids)
         .eq("event_type", "work_order_created")
@@ -475,7 +475,7 @@ async def _issue_counts(supabase, driver, asset_ids: list[str]) -> dict[str, dic
 async def list_assets(
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     site_id: str | None = Query(None),
     equipment_class: str | None = Query(None),
     limit: int = Query(50, ge=1, le=500),
@@ -494,7 +494,7 @@ async def list_assets(
         hide_demo=tenant.hides_demo(current_user),
     )
     assets = result["assets"]
-    counts = await _issue_counts(supabase, driver, [a["asset_id"] for a in assets if a.get("asset_id")])
+    counts = await _issue_counts(db, driver, [a["asset_id"] for a in assets if a.get("asset_id")])
     items = [
         {**a, **counts.get(a.get("asset_id"), {"open_work_orders_count": 0, "compliance_gap_count": 0})}
         for a in assets
@@ -510,7 +510,7 @@ async def list_assets(
 async def asset_coverage(
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
 ) -> dict:
     """
@@ -519,7 +519,7 @@ async def asset_coverage(
 
     Read-only and model-free — no OCR/NER/embedding call, so it spends no provider quota.
     """
-    svc = CoverageService(driver, settings.NEO4J_DATABASE, supabase)
+    svc = CoverageService(driver, settings.NEO4J_DATABASE, db)
     hide_demo = tenant.hides_demo(current_user)
     items = await svc.asset_coverage(hide_demo)
     site = site_scope(current_user, None)
@@ -544,7 +544,7 @@ _CROSS_SITE_WORK_ORDER_CAP = 1000
 
 @router.get("/cross-site-patterns", summary="Failure patterns that repeat across sites")
 async def cross_site_patterns(
-    supabase: SupabaseDep,
+    db: DbDep,
     current_user: dict = Depends(require_role("engineer", "reliability", "admin")),
 ) -> dict:
     """
@@ -558,10 +558,10 @@ async def cross_site_patterns(
     """
     site = site_scope(current_user, None)
     cutoff = (datetime.now(UTC) - timedelta(days=WINDOW_DAYS)).isoformat()
-    assets_q = tenant.pin_site(supabase.table("assets").select("asset_id, equipment_class, site_id"), current_user, site)
+    assets_q = tenant.pin_site(db.table("assets").select("asset_id, equipment_class, site_id"), current_user, site)
     assets_q = tenant.scope_site(assets_q, current_user)
     events_q = (
-        supabase.table("operational_events")
+        db.table("operational_events")
         .select("asset_id, occurred_at, payload")
         .eq("event_type", "work_order_created")
         .gte("occurred_at", cutoff)
@@ -586,13 +586,13 @@ async def cross_site_patterns(
 
 
 @router.get("/provisional", summary="Assets awaiting human identity confirmation (Layer 1)")
-async def list_provisional_assets(current_user: CurrentUserDep, supabase: SupabaseDep) -> dict:
+async def list_provisional_assets(current_user: CurrentUserDep, db: DbDep) -> dict:
     """Registered records whose identity no qualified user has confirmed yet.
 
     Feeds the identity-confirmation queue, which used to render a hardcoded list instead of this.
     """
     query = (
-        supabase.table("assets")
+        db.table("assets")
         .select("asset_id, tag_number, name, equipment_class, criticality, site_id, facility_id, eam_source")
         .eq("identity_confirmed", False)
     )
@@ -604,12 +604,12 @@ async def list_provisional_assets(current_user: CurrentUserDep, supabase: Supaba
 
 
 @router.get("/aliases/pending", summary="Unconfirmed tag-alias candidates proposed by extraction (Layer 1)")
-async def list_pending_aliases(current_user: CurrentUserDep, supabase: SupabaseDep) -> dict:
+async def list_pending_aliases(current_user: CurrentUserDep, db: DbDep) -> dict:
     """Alias candidates the NER pipeline proposed and no human has confirmed or rejected."""
     site = site_scope(current_user, None)
     result = await asyncio.to_thread(
         lambda: tenant.scope(
-            supabase.table("asset_alias_map")
+            db.table("asset_alias_map")
             .select("alias, canonical_asset_id, confidence, alias_source, created_at")
             .eq("confirmed", False),
             current_user, "canonical_asset_id",
@@ -620,7 +620,7 @@ async def list_pending_aliases(current_user: CurrentUserDep, supabase: SupabaseD
         # The alias map has no site column: keep candidates whose canonical asset is on the caller's site.
         ids = list({i["canonical_asset_id"] for i in items})
         on_site = await asyncio.to_thread(
-            lambda: tenant.pin_site(supabase.table("assets").select("asset_id").in_("asset_id", ids), current_user, site).execute()
+            lambda: tenant.pin_site(db.table("assets").select("asset_id").in_("asset_id", ids), current_user, site).execute()
         )
         allowed = {r["asset_id"] for r in (on_site.data or [])}
         items = [i for i in items if i["canonical_asset_id"] in allowed]
@@ -632,7 +632,7 @@ async def reject_asset_alias(
     asset_id: str,
     alias: str,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     current_user: dict = Depends(require_role("admin", "engineer")),
 ) -> dict:
     """Human authority rejects an alias candidate.
@@ -644,7 +644,7 @@ async def reject_asset_alias(
     tenant.guard_asset(current_user, asset_id)
     await scoped_asset(GraphService(driver), asset_id, current_user)
     existing = await asyncio.to_thread(
-        lambda: supabase.table("asset_alias_map")
+        lambda: db.table("asset_alias_map")
         .select("alias")
         .eq("alias", alias)
         .eq("canonical_asset_id", asset_id)
@@ -659,7 +659,7 @@ async def reject_asset_alias(
         )
     rejected_by = current_user.get("user_id", "unknown")
     removed = await asyncio.to_thread(
-        lambda: supabase.table("asset_alias_map")
+        lambda: db.table("asset_alias_map")
         .delete()
         .eq("alias", alias)
         .eq("canonical_asset_id", asset_id)
@@ -669,7 +669,7 @@ async def reject_asset_alias(
     if not removed.data:  # confirmed (or rejected) by someone else since the read: audit nothing
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Alias '{alias}' was decided by someone else first.")
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "asset_alias_rejected",
             "entity_type": "asset",
             "entity_id": asset_id,
@@ -686,16 +686,16 @@ async def get_asset(
     asset_id: str,
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """Returns the canonical asset node with live operational enrichment. A confirmed alias
     (P-101 for EQ-101) resolves to its canonical asset; the response's asset_id says which."""
     graph = GraphService(driver)
-    asset_id = await resolve_canonical_asset_id(asset_id, graph, supabase) or asset_id
+    asset_id = await resolve_canonical_asset_id(asset_id, graph, db) or asset_id
     asset = await scoped_asset(graph, asset_id, current_user)
 
     wo_future = asyncio.to_thread(
-        lambda: supabase.table("operational_events")
+        lambda: db.table("operational_events")
         .select("event_id", count="exact")
         .eq("asset_id", asset_id)
         .eq("event_type", "work_order_created")
@@ -704,13 +704,13 @@ async def get_asset(
     )
     gap_future = compliance_gap_counts(driver, [asset_id])
     inspection_future = graph.get_last_inspection_date(asset_id)
-    # Identity attribution lives in Supabase, not on the graph node: the write path sets
+    # Identity attribution lives in DSQL, not on the graph node: the write path sets
     # `identity_confirmed` on the Neo4j node but records *who* confirmed it and *when* in
     # `assets` + `audit_log`. Reading only the node meant no surface could show who vouched for
     # an asset's identity — on the layer whose entire claim is deterministic, human-confirmed
     # identity, the provenance existed but was unreachable.
     identity_future = asyncio.to_thread(
-        lambda: supabase.table("assets")
+        lambda: db.table("assets")
         .select("identity_confirmed, identity_confirmed_by, identity_confirmed_at")
         .eq("asset_id", asset_id)
         .limit(1)
@@ -739,7 +739,7 @@ async def get_asset(
         "open_work_orders_count": None if isinstance(wo_result, BaseException) else (wo_result.count or 0),
         "compliance_gap_count": None if isinstance(gap_result, BaseException) else gap_result.get(asset_id, 0),
         "last_inspection_date": None if isinstance(last_inspection, BaseException) else last_inspection,
-        # Graph node wins on the boolean (it is the canonical MDM record); Supabase supplies the
+        # Graph node wins on the boolean (it is the canonical MDM record); DSQL supplies the
         # attribution the node does not carry.
         "identity_confirmed": asset.get("identity_confirmed", identity.get("identity_confirmed")),
         "identity_confirmed_by": identity.get("identity_confirmed_by"),
@@ -752,7 +752,7 @@ async def get_asset_aliases(
     asset_id: str,
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> list:
     """
     The confirmed naming variants for a canonical asset ID, for the asset detail page.
@@ -760,7 +760,7 @@ async def get_asset_aliases(
     """
     await scoped_asset(GraphService(driver), asset_id, current_user)
     result = await asyncio.to_thread(
-        lambda: supabase.table("asset_alias_map")
+        lambda: db.table("asset_alias_map")
         .select("*")
         .eq("canonical_asset_id", asset_id)
         # Confirmed only: unconfirmed candidates (FSL-2240A on EQ-101) were listed as the asset's
@@ -776,7 +776,7 @@ async def confirm_asset_alias(
     asset_id: str,
     alias: str,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     current_user: dict = Depends(require_role("admin", "engineer")),
 ) -> dict:
     """
@@ -793,7 +793,7 @@ async def confirm_asset_alias(
     tenant.guard_asset(current_user, asset_id)
     await scoped_asset(GraphService(driver), asset_id, current_user)
     existing = await asyncio.to_thread(
-        lambda: supabase.table("asset_alias_map")
+        lambda: db.table("asset_alias_map")
         .select("alias, canonical_asset_id, confirmed")
         .eq("alias", alias)
         .eq("canonical_asset_id", asset_id)
@@ -810,7 +810,7 @@ async def confirm_asset_alias(
 
     confirmed_by = current_user.get("user_id", "unknown")
     updated = await asyncio.to_thread(
-        lambda: supabase.table("asset_alias_map")
+        lambda: db.table("asset_alias_map")
         .update({"confirmed": True, "confirmed_by": confirmed_by})
         .eq("alias", alias)
         .eq("canonical_asset_id", asset_id)
@@ -820,7 +820,7 @@ async def confirm_asset_alias(
     if not updated.data:  # rejected, or confirmed by someone else, since the read
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Alias '{alias}' was decided by someone else first.")
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "asset_alias_confirmed",
             "entity_type": "asset",
             "entity_id": asset_id,
@@ -856,7 +856,7 @@ async def get_asset_ot_coverage(
     asset_id: str,
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """
     Which components on this asset are actually monitored by historian tags (Layer 5).
@@ -866,7 +866,7 @@ async def get_asset_ot_coverage(
     to decide whether a repair can be judged by telemetry or needs human closeout attestation.
     """
     await scoped_asset(GraphService(driver), asset_id, current_user)
-    return await OtCoverageService(supabase).asset_coverage(asset_id)
+    return await OtCoverageService(db).asset_coverage(asset_id)
 
 
 def _edge_view(edge_id: str, source: str, target: str, label: str, edge: dict | None = None) -> dict:
@@ -896,7 +896,7 @@ async def get_asset_graph(
     asset_id: str,
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     as_of: str | None = Query(None, description="ISO8601 timestamp: the documents valid at that moment"),
 ) -> dict:
     """Nodes and edges around an asset: its place in the hierarchy, the documents about it, the people and
@@ -904,7 +904,7 @@ async def get_asset_graph(
     kind (see `GraphService.get_asset_neighbourhood`). Accepts a tag alias like `/knowledge` does; documents
     that are test artifacts are left out and counted."""
     graph = GraphService(driver)
-    canonical = await resolve_canonical_asset_id(asset_id, graph, supabase)
+    canonical = await resolve_canonical_asset_id(asset_id, graph, db)
     if not canonical:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' not found")
     await scoped_asset(graph, canonical, current_user)
@@ -921,7 +921,7 @@ async def get_asset_graph(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' not found")
 
     doc_ids = [d["document_id"] for d, _ in hood["documents"]]
-    rows = await document_rows(supabase, doc_ids) if doc_ids else []
+    rows = await document_rows(db, doc_ids) if doc_ids else []
     names = {r["document_id"]: r["file_name"] for r in rows if r.get("file_name")}
     artifacts = partition_test_artifacts(rows)
     documents = [(d, r) for d, r in hood["documents"] if d["document_id"] not in artifacts]
@@ -983,7 +983,7 @@ async def get_asset_knowledge(
     asset_id: str,
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     as_of: str | None = Query(None, description="ISO8601 timestamp for time-travel query"),
     include_test_data: bool = Query(
         False,
@@ -997,11 +997,11 @@ async def get_asset_knowledge(
 
     Facts sourced from test artifacts are excluded by default and **counted** in
     `excluded_test_documents`. The filter cannot live in Cypher: the classifier is the vault
-    `file_name`, which is a Supabase column, while the Neo4j node carries only `document_id`.
+    `file_name`, which is a DSQL column, while the Neo4j node carries only `document_id`.
     See `api/services/corpus.py` for why an unresolvable id is kept rather than dropped.
     """
     graph = GraphService(driver)
-    canonical = await resolve_canonical_asset_id(asset_id, graph, supabase)
+    canonical = await resolve_canonical_asset_id(asset_id, graph, db)
     if not canonical:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' not found")
     await scoped_asset(graph, canonical, current_user)
@@ -1017,7 +1017,7 @@ async def get_asset_knowledge(
 
     excluded = 0
     doc_ids = [(f.get("edge") or {}).get("document_id") for f in facts if (f.get("edge") or {}).get("document_id")]
-    rows = await document_rows(supabase, doc_ids) if doc_ids else []
+    rows = await document_rows(db, doc_ids) if doc_ids else []
     # Document nodes carry no title, so the UI fell back to the raw id ("DOC-KUXNJRUQYXYQ"). The same
     # lookup that classifies test artifacts supplies the vault file name.
     file_names = {r["document_id"]: r["file_name"] for r in rows if r.get("file_name")}

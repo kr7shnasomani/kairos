@@ -28,8 +28,8 @@ from datetime import UTC, datetime
 sys.path.insert(0, "/app")
 
 import structlog
-from supabase import create_client
 
+from api.cloud import connect
 from api.config import Settings
 from api.services import tenant
 from scripts.showcase import files
@@ -156,7 +156,7 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     settings = Settings()
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
     counts = plan(sb)
     showcase_docs = showcase_document_ids(sb)
     counts["stray_edges_on_real_assets"] = stray_edges(settings, showcase_docs, delete=False)

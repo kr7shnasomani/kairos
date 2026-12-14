@@ -21,9 +21,7 @@ import argparse
 import sys
 from datetime import UTC, datetime, timedelta
 
-from supabase import create_client
-
-from api.config import Settings
+from api.cloud import connect
 from api.services.supply_chain import submission_pattern_outliers
 
 
@@ -33,8 +31,7 @@ def main() -> int:
                     help="only consider documents ingested in the last N days (0 = all time)")
     args = ap.parse_args()
 
-    settings = Settings()
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
 
     q = sb.table("documents").select("document_id, ingested_by, ingested_at, source_system")
     if args.days:

@@ -79,7 +79,7 @@ async def test_search_with_another_sites_asset_id_is_404_before_any_read(monkeyp
     with pytest.raises(HTTPException) as exc:
         await search_router.search(
             settings=settings, current_user={"user_id": "e-1", "role": "engineer", "site_id": "SITE_A"},
-            driver=None, qdrant=None, es=None, supabase=None, q="seal failures", asset_id="EQ-B-7",
+            driver=None, qdrant=None, es=None, db=None, q="seal failures", asset_id="EQ-B-7",
             authority_min=5, include_quarantine=False, as_of=None, limit=10,
         )
     assert exc.value.status_code == 404

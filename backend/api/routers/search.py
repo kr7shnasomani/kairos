@@ -13,11 +13,11 @@ from fastapi.responses import StreamingResponse
 
 from api.dependencies import (
     CurrentUserDep,
+    DbDep,
     ElasticsearchDep,
     Neo4jDep,
     QdrantDep,
     SettingsDep,
-    SupabaseDep,
     demo_llm_budget,
     site_scope,
 )
@@ -67,7 +67,7 @@ def parse_as_of(value: str | None) -> datetime | None:
         raise HTTPException(status_code=422, detail="as_of must be an ISO8601 date or timestamp") from exc
 
 
-async def pending_moc_warnings(supabase, sources: list[dict]) -> list[dict]:
+async def pending_moc_warnings(db, sources: list[dict]) -> list[dict]:
     """
     Open engineering-track conflicts awaiting MoC resolution for any asset cited in an answer.
 
@@ -84,7 +84,7 @@ async def pending_moc_warnings(supabase, sources: list[dict]) -> list[dict]:
         return []
     try:
         conflicts = await asyncio.to_thread(
-            lambda: supabase.table("knowledge_conflicts")
+            lambda: db.table("knowledge_conflicts")
             .select("conflict_id, asset_id, parameter, severity, sla_deadline")
             .eq("status", "pending_moc")
             .in_("asset_id", asset_ids)
@@ -96,7 +96,7 @@ async def pending_moc_warnings(supabase, sources: list[dict]) -> list[dict]:
 
         # Identify the MoC "by number" — moc_items.conflict_id is the link.
         mocs = await asyncio.to_thread(
-            lambda: supabase.table("moc_items")
+            lambda: db.table("moc_items")
             .select("moc_id, conflict_id, status")
             .in_("conflict_id", [r["conflict_id"] for r in rows])
             .execute()
@@ -126,7 +126,7 @@ async def search(
     driver: Neo4jDep,
     qdrant: QdrantDep,
     es: ElasticsearchDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     q: str = Query(..., max_length=2000, description="Natural language or structured query"),
     asset_id: str | None = Query(None, description="Scope search to a specific asset"),
     authority_min: int = Query(5, ge=1, le=5, description="Minimum authority level to include (1=Regulatory only, 5=all)"),
@@ -155,7 +155,7 @@ async def search(
         vector=VectorStoreService(qdrant, settings, include_demo=tenant.sees_showcase(current_user)),
         engine=SearchEngineService(es, settings, include_demo=tenant.sees_showcase(current_user)),
         llm=LLMService(settings),
-        supabase=supabase,
+        db=db,
     )
     results = await svc.hybrid_search(
         query=q,
@@ -168,7 +168,7 @@ async def search(
     )
 
     # The same lookup gives the site pin and the "view source" links.
-    results, vault_map = await _site_visible(results, supabase, current_user)
+    results, vault_map = await _site_visible(results, db, current_user)
     for r in results:
         r.vault_url = vault_map.get(r.document_id)
 
@@ -178,7 +178,7 @@ async def search(
         results=results,
         total=len(results),
         retrieval_methods=methods,
-        pending_moc=await pending_moc_warnings(supabase, [{"asset_id": r.asset_id} for r in results]),
+        pending_moc=await pending_moc_warnings(db, [{"asset_id": r.asset_id} for r in results]),
     )
 
 
@@ -190,7 +190,7 @@ async def search_asset(
     qdrant: QdrantDep,
     es: ElasticsearchDep,
     settings: SettingsDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     q: str = Query(..., max_length=2000),
     limit: int = Query(10, ge=1, le=50),
 ) -> SearchResponse:
@@ -203,7 +203,7 @@ async def search_asset(
         vector=VectorStoreService(qdrant, settings, include_demo=tenant.sees_showcase(current_user)),
         engine=SearchEngineService(es, settings, include_demo=tenant.sees_showcase(current_user)),
         llm=LLMService(settings),
-        supabase=supabase,
+        db=db,
     )
     results = await svc.hybrid_search(
         query=q,
@@ -214,14 +214,14 @@ async def search_asset(
         as_of=None,
         limit=limit,
     )
-    results, _ = await _site_visible(results, supabase, current_user)
+    results, _ = await _site_visible(results, db, current_user)
     methods = sorted({r.retrieval_method for r in results})
     return SearchResponse(
         query=q,
         results=results,
         total=len(results),
         retrieval_methods=methods,
-        pending_moc=await pending_moc_warnings(supabase, [{"asset_id": asset_id}]),
+        pending_moc=await pending_moc_warnings(db, [{"asset_id": asset_id}]),
     )
 
 
@@ -229,7 +229,7 @@ _TOPOLOGY_EVIDENCE_CATEGORIES = {"isolation_interlock_sequence"}
 
 
 async def _verified_topology_evidence(
-    query: str, graph: GraphService, aliases: list[dict[str, str]] | None = None, supabase=None,
+    query: str, graph: GraphService, aliases: list[dict[str, str]] | None = None, db=None,
     user: dict | None = None,
 ) -> list[dict]:
     """Engineer-verified P&ID elements for the assets the query names, as gate-eligible evidence.
@@ -267,7 +267,7 @@ async def _verified_topology_evidence(
         if user and tenant.is_demo_id(tag) and tenant.hides_demo(user):
             continue
         # If we cannot tell which drawings may be trusted, none goes in (fail closed).
-        rows = await trusted_topology(supabase, tag, found) if supabase is not None else None
+        rows = await trusted_topology(db, tag, found) if db is not None else None
         if rows is None:
             log.warning("synthesis.topology_evidence_skipped", asset=tag, reason="drawing lookup unavailable")
             continue
@@ -332,7 +332,7 @@ _PHASE_1_MESSAGE = (
 )
 
 
-async def _site_visible(results: list, supabase, user: dict | None) -> tuple[list, dict]:
+async def _site_visible(results: list, db, user: dict | None) -> tuple[list, dict]:
     """The results the caller's site may read, and each document's `vault_url`.
 
     Search had no site pin while every other read did: a site-pinned account searched, and the Copilot
@@ -341,7 +341,7 @@ async def _site_visible(results: list, supabase, user: dict | None) -> tuple[lis
     document (a graph fact on an asset the caller already passed `scoped_asset` for) is kept.
     """
     doc_ids = [r.document_id for r in results if r.document_id]
-    rows = await document_rows(supabase, doc_ids, "document_id, vault_url, access_tags") if doc_ids else []
+    rows = await document_rows(db, doc_ids, "document_id, vault_url, access_tags") if doc_ids else []
     vault = {row["document_id"]: row.get("vault_url") for row in rows}
     pinned = site_scope(user, None) if user else None
     if pinned is None:
@@ -357,7 +357,7 @@ async def _site_visible(results: list, supabase, user: dict | None) -> tuple[lis
 async def _server_evidence(
     payload: SynthesizeRequest,
     settings,
-    supabase,
+    db,
     driver,
     qdrant,
     es,
@@ -378,7 +378,7 @@ async def _server_evidence(
         vector=VectorStoreService(qdrant, settings, include_demo=include_demo),
         engine=SearchEngineService(es, settings, include_demo=include_demo),
         llm=LLMService(settings),
-        supabase=supabase,
+        db=db,
     )
     results = await svc.hybrid_search(
         query=payload.query,
@@ -389,7 +389,7 @@ async def _server_evidence(
         as_of=as_of,
         limit=_SYNTH_EVIDENCE_LIMIT,
     )
-    results, vault_map = await _site_visible(results, supabase, user)
+    results, vault_map = await _site_visible(results, db, user)
     evidence = [
         {
             "text": r.snippet,
@@ -417,7 +417,7 @@ async def _server_evidence(
     # Admit engineer-verified drawing topology alongside the retrieved documents.
     if category in _TOPOLOGY_EVIDENCE_CATEGORIES:
         evidence += await _verified_topology_evidence(
-            payload.query, GraphService(driver, settings.NEO4J_DATABASE), aliases, supabase, user
+            payload.query, GraphService(driver, settings.NEO4J_DATABASE), aliases, db, user
         )
     return evidence, category, aliases
 
@@ -452,7 +452,7 @@ def _synthesis_payload(result: dict, category: str | None) -> dict:
 
 
 async def _record_synthesis(
-    supabase, current_user: dict, query: str, category: str | None, body: dict, aliases: list[dict] | None = None
+    db, current_user: dict, query: str, category: str | None, body: dict, aliases: list[dict] | None = None
 ) -> list[dict]:
     """The step every answer owes, however it was delivered: MoC disclosure and an audit row.
 
@@ -461,10 +461,10 @@ async def _record_synthesis(
     (security review M3). Returns the pending-MoC warnings for the response.
     """
     sources = body.get("sources", []) or []
-    pending_moc = await pending_moc_warnings(supabase, disclosed_sources(query, body, aliases))
+    pending_moc = await pending_moc_warnings(db, disclosed_sources(query, body, aliases))
     try:
         await asyncio.to_thread(
-            lambda: supabase.table("audit_log").insert({
+            lambda: db.table("audit_log").insert({
                 "action": "synthesis",
                 "entity_type": "query",
                 "performed_by": current_user.get("user_id", "unknown"),
@@ -489,7 +489,7 @@ async def synthesize(
     payload: SynthesizeRequest,
     current_user: CurrentUserDep,
     settings: SettingsDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     driver: Neo4jDep,
     qdrant: QdrantDep,
     es: ElasticsearchDep,
@@ -505,7 +505,7 @@ async def synthesize(
     gets its sources.
     """
     evidence, category, aliases = await _server_evidence(
-        payload, settings, supabase, driver, qdrant, es, include_demo=tenant.sees_showcase(current_user), user=current_user
+        payload, settings, db, driver, qdrant, es, include_demo=tenant.sees_showcase(current_user), user=current_user
     )
 
     if settings.KAIROS_PHASE < 2:
@@ -514,7 +514,7 @@ async def synthesize(
 
     result = await LLMService(settings).synthesize(payload.query, evidence, category, aliases=aliases)
     body = _synthesis_payload(result, category)
-    body["pending_moc"] = await _record_synthesis(supabase, current_user, payload.query, category, body, aliases)
+    body["pending_moc"] = await _record_synthesis(db, current_user, payload.query, category, body, aliases)
     return SynthesizeResponse(**body)
 
 
@@ -523,7 +523,7 @@ async def synthesize_stream(
     payload: SynthesizeRequest,
     current_user: CurrentUserDep,
     settings: SettingsDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     driver: Neo4jDep,
     qdrant: QdrantDep,
     es: ElasticsearchDep,
@@ -556,7 +556,7 @@ async def synthesize_stream(
     # Before the response starts: a 422 or 500 from retrieval must be a real HTTP status. Inside the
     # generator it arrived as HTTP 200 plus an `error` frame, after the headers were already sent.
     evidence, category, aliases = await _server_evidence(
-        payload, settings, supabase, driver, qdrant, es, include_demo=tenant.sees_showcase(current_user), user=current_user
+        payload, settings, db, driver, qdrant, es, include_demo=tenant.sees_showcase(current_user), user=current_user
     )
 
     async def _events():
@@ -571,7 +571,7 @@ async def synthesize_stream(
                 if event == "done":
                     data = _synthesis_payload(data, category)
                     data["pending_moc"] = await _record_synthesis(
-                        supabase, current_user, payload.query, category, data, aliases
+                        db, current_user, payload.query, category, data, aliases
                     )
                 yield _sse(event, data)
         except Exception as exc:  # noqa: BLE001 — a dead stream must still terminate the client
@@ -598,7 +598,7 @@ async def synthesize_stream(
 async def submit_answer_feedback(
     payload: AnswerFeedbackRequest,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """Stores a person's rating of an answer.
 
@@ -607,7 +607,7 @@ async def submit_answer_feedback(
     """
     user_id = current_user.get("user_id", "unknown")
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "synthesis_feedback",
             "entity_type": "query",
             "performed_by": user_id,
@@ -630,14 +630,14 @@ async def generate_rca_pack(
     current_user: CurrentUserDep,
     driver: Neo4jDep,
     qdrant: QdrantDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
 ) -> RCAPackResponse:
     """Builds a failure analysis for one incident: a timeline of the 90 days before it, ranked causes with their
     evidence, and the documents used.
 
     It reads `Event` nodes (Neo4j), document chunks matching the failure (Qdrant) and the stored events
-    (Supabase) in parallel, then asks the model. With no model it returns the timeline and documents.
+    (DSQL) in parallel, then asks the model. With no model it returns the timeline and documents.
     A safety-critical failure code is refused unless confidence >= 0.7 AND a hypothesis cites a verified
     source of authority 3 or better (`llm.rca_refusal`). Every call is written to `audit_log`.
     """
@@ -657,8 +657,8 @@ async def generate_rca_pack(
     neo4j_future = graph.get_event_timeline(payload.asset_id, window_start_iso, incident_end_iso)
     # Newest 50 before the incident (descending, then re-sorted by `merge_timeline`): ascending with
     # a limit kept the oldest rows and cut the ones just before the failure.
-    supabase_future = asyncio.to_thread(
-        lambda: supabase.table("operational_events")
+    db_future = asyncio.to_thread(
+        lambda: db.table("operational_events")
         .select("event_id, event_type, asset_id, occurred_at, payload")
         .eq("asset_id", payload.asset_id)
         .gte("occurred_at", window_start_iso)
@@ -669,14 +669,14 @@ async def generate_rca_pack(
         .execute()
     )
     asset_future = asyncio.to_thread(
-        lambda: supabase.table("assets")
+        lambda: db.table("assets")
         .select("equipment_class, site_id")
         .eq("asset_id", payload.asset_id)
         .execute()
     )
 
-    neo4j_events, supabase_result, asset_result = await asyncio.gather(
-        neo4j_future, supabase_future, asset_future
+    neo4j_events, db_result, asset_result = await asyncio.gather(
+        neo4j_future, db_future, asset_future
     )
 
     # Site boundary (security review M8). Everything above is keyed by asset id alone, so without
@@ -692,8 +692,8 @@ async def generate_rca_pack(
     ):
         raise HTTPException(status_code=404, detail="Asset not found")
 
-    # Normalise Supabase operational events into timeline format
-    supabase_events = [
+    # Normalise DSQL operational events into timeline format
+    db_events = [
         {
             "event_id": row.get("event_id"),
             "event_type": row.get("event_type", ""),
@@ -702,11 +702,11 @@ async def generate_rca_pack(
             "source": "operational_events",
             "document_id": None,
         }
-        for row in (supabase_result.data or [])
+        for row in (db_result.data or [])
     ]
 
-    # One entry per event, ordered on a UTC clock. Supabase first: its copy carries the description.
-    timeline = merge_timeline(supabase_events, neo4j_events)
+    # One entry per event, ordered on a UTC clock. DSQL first: its copy carries the description.
+    timeline = merge_timeline(db_events, neo4j_events)
 
     # -- Qdrant semantic search --
     asset_class = (asset_result.data[0].get("equipment_class") or "") if asset_result.data else ""
@@ -735,21 +735,21 @@ async def generate_rca_pack(
     # The vault file name is the title an engineer recognises; without it the pack listed bare
     # "DOC-9V7Z7YCEEXEC" ids under "Supporting documents". The same rows drop test artifacts
     # before synthesis, so a hypothesis can never rest on a test-suite file.
-    doc_rows = await document_rows(supabase, [e["document_id"] for e in evidence if e.get("document_id")], "document_id, file_name, document_type, authority_level")
+    doc_rows = await document_rows(db, [e["document_id"] for e in evidence if e.get("document_id")], "document_id, file_name, document_type, authority_level")
     file_names = {r["document_id"]: r.get("file_name") for r in doc_rows}
     # The vault's level, not the Qdrant payload's copy: `rca_refusal` trusts it (`corpus.vault_authority`).
     levels = vault_authority(doc_rows)
     for e in evidence:
         e["authority_level"] = levels.get(e["document_id"], UNVERIFIED_AUTHORITY)
     # Fixture P&ID topology is sample data, never evidence (`topology.fixture_document_ids`).
-    artifact_ids = partition_test_artifacts(doc_rows) | fixture_exclusions(await fixture_document_ids(supabase), doc_rows)
+    artifact_ids = partition_test_artifacts(doc_rows) | fixture_exclusions(await fixture_document_ids(db), doc_rows)
     if artifact_ids:
         evidence = [e for e in evidence if e.get("document_id") not in artifact_ids]
         log.info("rca_pack.test_artifacts_excluded", excluded=len(evidence_hits) - len(evidence), remaining=len(evidence))
 
     # -- Investigation: the agent plans further lookups, then synthesises from everything gathered --
     agent = RcaAgent(
-        llm=llm, graph=graph, vector_store=vector_store, supabase=supabase, settings=settings,
+        llm=llm, graph=graph, vector_store=vector_store, db=db, settings=settings,
         user=current_user, asset_id=payload.asset_id, asset_class=asset_class, site_pin=caller_site,
         include_quarantine=payload.include_quarantine,
     )
@@ -798,7 +798,7 @@ async def generate_rca_pack(
     # -- Audit log --
     try:
         await asyncio.to_thread(
-            lambda: supabase.table("audit_log").insert({
+            lambda: db.table("audit_log").insert({
                 "action": "rca_pack_generated",
                 "entity_type": "asset",
                 "entity_id": payload.asset_id,
@@ -842,5 +842,5 @@ async def generate_rca_pack(
         confidence=confidence,
         refused=refused,
         synthesis_available=synthesis_available,
-        pending_moc=await pending_moc_warnings(supabase, [{"asset_id": payload.asset_id}]),
+        pending_moc=await pending_moc_warnings(db, [{"asset_id": payload.asset_id}]),
     )

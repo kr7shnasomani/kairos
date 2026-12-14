@@ -11,9 +11,9 @@ name: kairos
 #                == docker compose -f docker-compose.yml --profile prod up -d <services>
 #                (base only — no bind-mounts, no debug ports, non-root images,
 #                 network isolation, resource limits. Backend only: the frontend is
-#                 hosted on Vercel. `--profile prod` adds kairos-caddy, HTTPS on 80/443.)
+#                 hosted on Amplify. `--profile prod` adds kairos-caddy, HTTPS on 80/443.)
 #
-# Cloud services (NOT containers): Supabase Postgres + Storage + Auth + Vault.
+# Cloud services (NOT containers): Aurora DSQL (tables), Amazon S3 (files), Amazon Cognito (sign-in).
 # Only two edge ports are published: frontend 3000, and API 8000 on 127.0.0.1 (loopback only,
 # so a server never exposes it directly). Every datastore stays internal. Dev exposes the rest
 # via the override file.
@@ -67,7 +67,7 @@ services:
       target: runner
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
-        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+        NEXT_PUBLIC_STORAGE_URL: ${NEXT_PUBLIC_STORAGE_URL:-}
         NEXT_PUBLIC_AUTH_STRICT: ${NEXT_PUBLIC_AUTH_STRICT:-false}
         NEXT_PUBLIC_DEMO_EMAIL: ${NEXT_PUBLIC_DEMO_EMAIL:-}
         NEXT_PUBLIC_DEMO_PASSWORD: ${NEXT_PUBLIC_DEMO_PASSWORD:-}
@@ -78,8 +78,8 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       # The dev container (docker-compose.override.yml, target dev) reads these at runtime; the
-      # production image bakes the same values from build.args above. Keep both so local matches Vercel.
-      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+      # production image bakes the same values from build.args above. Keep both so local matches the live site.
+      NEXT_PUBLIC_STORAGE_URL: ${NEXT_PUBLIC_STORAGE_URL:-}
       NEXT_PUBLIC_AUTH_STRICT: ${NEXT_PUBLIC_AUTH_STRICT:-false}
       NEXT_PUBLIC_DEMO_EMAIL: ${NEXT_PUBLIC_DEMO_EMAIL:-}
       NEXT_PUBLIC_DEMO_PASSWORD: ${NEXT_PUBLIC_DEMO_PASSWORD:-}
@@ -451,7 +451,7 @@ services:
 
   # ===========================================================================
   # HTTPS for the API — deployment only (auto-TLS via Let's Encrypt). See docs/DEPLOY.md.
-  # The frontend is hosted on Vercel, so this proxies the backend API and nothing else.
+  # The frontend is hosted on Amplify, so this proxies the backend API and nothing else.
   #   docker compose -f docker-compose.yml --profile prod up -d <services>
   # Skipped by local dev (no profile). Needs KAIROS_DOMAIN in .env and DNS → the box.
   # Open only 22 (your IP), 80 and 443 in the AWS security group; 8000 stays unreachable.

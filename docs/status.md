@@ -22,8 +22,10 @@ on AWS Lambda, the rest of the backend on one EC2 server.
 
 | What | Why it waits |
 |---|---|
-| Approve each next step of the move off Supabase and Vercel: files to S3 with CloudFront's free plan, then login to Cognito, then the website to Amplify, then closing the old accounts | The tables moved to [Aurora DSQL](./DATABASE.md#aurora-dsql) on 13 December 2026. The old tables stay on Supabase, untouched, until the owner is happy. Redis Cloud, Elasticsearch, Celery and Temporal stay where they are (owner's decisions), so the server stays too: about $24 a month once the AWS credit ends, about 11 April 2027 |
-| Apply `db/migrations/020_document_hash_per_plant.sql` | Cloud schema change. Until then, a file a demo visitor uploads first cannot be uploaded to the real plant (409) |
+| Close the old Supabase and Vercel accounts | No code uses them since 14 December 2026. Supabase's GitHub app still adds a check until the owner removes it in GitHub's settings. The old tables, files and users are still in Supabase, untouched, and closing deletes them for good |
+| Find the money for the server | Redis Cloud, Elasticsearch, Celery and Temporal stay where they are (owner's decisions), so the server stays too: about $24 a month once the AWS credit ends, about 11 April 2027 |
+| Lock the [files on S3](./DATABASE.md#files-on-s3) so nobody can delete one, not even the account's owner | It can never be undone. Lock each vault file as it is stored, not the whole bucket: the holding folder has to empty itself |
+| Apply `db/migrations/020_document_hash_per_plant.sql` | Schema change on the live tables, to adapt for DSQL first. Until then, a file a demo visitor uploads first cannot be uploaded to the real plant (409) |
 | Rotate the Qdrant key | Owner does it later |
 | Move the demo dates before a presentation: `make redate-demo`, then with `APPLY=1` | Writes to the cloud stores |
 | Rewrite stored briefs that still have old body text | Writes to the cloud stores |
@@ -54,10 +56,10 @@ Do not reopen these without new facts.
 |---|---|
 | A scan is held for review when any span is under 0.7 or the mean is under 0.5 (`services/ocr.ocr_review_reason`) | One misread value is the danger, and a mean hides it |
 | The showcase plant shares the real stores, kept apart by markers (`services/tenant.py`) | No second deployment to pay for or keep in step |
-| No Supabase project for CI; the integration job stays skipped | The unit tests are the gate |
+| No integration tests in CI | They write to real stores. The unit tests are the gate |
 | A failed embedding degrades search quietly to exact and graph matches | An answer from two sources beats an error |
 | Files named `e2e_*` or `kairos_*` are hidden as test files (`services/corpus.py`) | The test suites make them |
-| The browser holds no direct Supabase rights (migration 019, applied) | Any policy for signed-in users went round the API's roles and caps |
+| The browser gets no AWS rights, and only Cognito's ID token | Anything more would go round the API's roles and caps |
 | 12 `COMPONENT` labels in the validation set are not scored | The extractor is never asked for that type |
 | No composite graph index on asset and dates | `asset_id` is on nodes and the dates are on edges, so Neo4j cannot index them together |
 | No supervised ML, and time-to-answer stays a modelled figure | Not enough labelled data, and no timed users |
@@ -96,6 +98,7 @@ Reviewed and accepted for a demo of about five users. Look again before a real c
 **Access**
 - Tokens live in the browser's `localStorage`, and the page policy allows inline scripts (Next.js needs them), so a script injection could read one.
 - A signed-out token works for up to 60 seconds more (`AUTH_CACHE_TTL_SECONDS`).
+- Someone who knows a person's email can keep that person from signing in, for up to 15 minutes at a time, with wrong passwords from several addresses (Cognito's own lock). The demo login is protected.
 - The connector and the workers share one admin identity (`INTERNAL_API_KEY`).
 - `/docs` and `/openapi.json` are public. `/health/detailed` and `/health/connectors` are open to every signed-in role.
 - `/annotations` is open to every role. The audit log has no site column, so it is not limited to a site.
@@ -139,8 +142,8 @@ A row earns its place only if it can still happen. Find the symptom, read the fi
 
 | Symptom or trap | What to know |
 |---|---|
-| Anything that writes | There is no local Supabase, so every write reaches the shared cloud data. `make nuke` clears only local volumes |
-| A change made on the local stack does not show on the live site, or the other way round | Their tables are in different databases: [DATABASE.md](./DATABASE.md#aurora-dsql) |
+| Anything that writes | There is no local copy of the tables, so every write reaches the shared cloud data. `make nuke` clears only local volumes |
+| A change made on the local stack shows on the live site | They use the same tables, files and people |
 | The purge script | `purge_test_data.py` runs at the end of every test session unless `KAIROS_SKIP_TEST_CLEANUP=1`. It matches by **prefix**, so every prefix must end in `-`: a bare `DOC-X` once matched real documents. `tests/test_purge_safety.py` guards this |
 | A new fixture that creates records | Add its prefix to `purge_test_data.py` and to `TEST_ASSET_PREFIXES` in `services/corpus.py` in the same change |
 | A test passes alone and fails in a full run | Event deduplication: the same asset within 10 minutes. Use the `fresh_asset_id` fixture |
@@ -194,8 +197,8 @@ A row earns its place only if it can still happen. Find the symptom, read the fi
 |---|---|
 | A change to `.env` has no effect | It is read when the container is created: `--force-recreate`, not `restart` |
 | A new Caddyfile has no effect | `docker restart kairos-caddy`. A reload keeps the old copy |
-| The server runs older code than GitHub | A push deploys only the website. Run `make sync-check` |
-| The website calls `localhost` after a local Vercel build | Vercel does not give its encrypted values to a local build. Use `make deploy-frontend` |
+| The live site runs older code than GitHub | Open the last run of the Deploy workflow on GitHub: a failed check stops the deploy. `make sync-check` shows what differs |
+| `make deploy-frontend` ends in "upload did not complete" | The AWS CLI gives up after about 14 seconds. Keep the package small (the `amplify` stage in `frontend/Dockerfile`), or run it again on a faster line |
 | Search stays empty after a first start | The API makes the Elasticsearch indices at start, and only logs an error when Elasticsearch is not ready. `docker restart kairos-backend-api` |
 | Grafana warns about its free limit | It counts points as well as series, and the local stack reports to the same account. Keep the 60-second export; blank `OTEL_EXPORTER_OTLP_HEADERS` locally |
 | Ruff finds hundreds of new errors | Its version is pinned in `lint.yml` and the Makefile. Change both together |

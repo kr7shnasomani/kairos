@@ -1,5 +1,5 @@
 """
-PTW dual sign-off (Layer 8, architecture Flow B) — pure logic, no network, no Supabase.
+PTW dual sign-off (Layer 8, architecture Flow B) — pure logic, no network, no DSQL.
 
 Guards the bug this endpoint was written to fix: `ack` deliberately withholds
 `acknowledged_at` for PTW briefs, so without a working countersign path a
@@ -16,7 +16,7 @@ RELIABILITY = {"user_id": "rel-1", "role": "reliability", "site_id": "SITE_001"}
 
 
 class _Query:
-    """Chainable stand-in for the supabase-py query builder."""
+    """Chainable stand-in for the query builder."""
 
     def __init__(self, table: str, rows: list[dict], sink: dict, lost_race: bool = False):
         self._table, self._rows, self._sink, self._lost_race = table, rows, sink, lost_race
@@ -52,7 +52,7 @@ class _Query:
         return type("Result", (), {"data": rows})()
 
 
-class FakeSupabase:
+class FakeDb:
     def __init__(self, brief_row: dict | None, lost_race: bool = False):
         self._brief_row, self._lost_race = brief_row, lost_race
         self.sink: dict = {}
@@ -80,7 +80,7 @@ def _brief(**overrides) -> dict:
 
 
 async def test_second_authority_completes_the_signature():
-    sb = FakeSupabase(_brief())
+    sb = FakeDb(_brief())
     result = await countersign_brief("b-1", sb, RELIABILITY)
 
     assert result["status"] == "acknowledged"
@@ -100,7 +100,7 @@ async def test_second_authority_completes_the_signature():
 
 async def test_acknowledger_cannot_countersign_their_own_brief():
     """Two distinct humans is the point of Flow B; one user cannot supply both."""
-    sb = FakeSupabase(_brief(acknowledged_by=RELIABILITY["user_id"]))
+    sb = FakeDb(_brief(acknowledged_by=RELIABILITY["user_id"]))
     with pytest.raises(HTTPException) as exc:
         await countersign_brief("b-1", sb, RELIABILITY)
     assert exc.value.status_code == 403
@@ -108,7 +108,7 @@ async def test_acknowledger_cannot_countersign_their_own_brief():
 
 
 async def test_cannot_countersign_before_acknowledgement():
-    sb = FakeSupabase(_brief(acknowledged_by=None))
+    sb = FakeDb(_brief(acknowledged_by=None))
     with pytest.raises(HTTPException) as exc:
         await countersign_brief("b-1", sb, RELIABILITY)
     assert exc.value.status_code == 409
@@ -116,14 +116,14 @@ async def test_cannot_countersign_before_acknowledgement():
 
 
 async def test_countersigning_twice_is_rejected():
-    sb = FakeSupabase(_brief(countersigned_by="rel-2"))
+    sb = FakeDb(_brief(countersigned_by="rel-2"))
     with pytest.raises(HTTPException) as exc:
         await countersign_brief("b-1", sb, RELIABILITY)
     assert exc.value.status_code == 409
 
 
 async def test_a_concurrent_countersign_that_lost_the_race_is_409_and_unsigned():
-    sb = FakeSupabase(_brief(), lost_race=True)
+    sb = FakeDb(_brief(), lost_race=True)
     with pytest.raises(HTTPException) as exc:
         await countersign_brief("b-1", sb, RELIABILITY)
     assert exc.value.status_code == 409
@@ -133,7 +133,7 @@ async def test_a_concurrent_countersign_that_lost_the_race_is_409_and_unsigned()
 async def test_a_concurrent_ack_that_lost_the_race_is_409_and_unsigned():
     from api.routers.briefs import ack_brief
 
-    sb = FakeSupabase(_brief(acknowledged_by=None), lost_race=True)
+    sb = FakeDb(_brief(acknowledged_by=None), lost_race=True)
     with pytest.raises(HTTPException) as exc:
         await ack_brief("b-1", ENGINEER, sb)
     assert exc.value.status_code == 409
@@ -141,14 +141,14 @@ async def test_a_concurrent_ack_that_lost_the_race_is_409_and_unsigned():
 
 
 async def test_non_ptw_brief_has_nothing_to_countersign():
-    sb = FakeSupabase(_brief(requires_countersignature=False))
+    sb = FakeDb(_brief(requires_countersignature=False))
     with pytest.raises(HTTPException) as exc:
         await countersign_brief("b-1", sb, RELIABILITY)
     assert exc.value.status_code == 400
 
 
 async def test_unknown_brief_is_404():
-    sb = FakeSupabase(None)
+    sb = FakeDb(None)
     with pytest.raises(HTTPException) as exc:
         await countersign_brief("nope", sb, RELIABILITY)
     assert exc.value.status_code == 404
@@ -167,7 +167,7 @@ async def test_countersigner_is_not_the_recipient_and_must_still_succeed():
 
     Authorisation is by role, not by delivery address.
     """
-    sb = FakeSupabase(_brief(acknowledged_by=ENGINEER["user_id"]))
+    sb = FakeDb(_brief(acknowledged_by=ENGINEER["user_id"]))
     # Recipient is a third party entirely — neither signer.
     sb._brief_row["recipient_user_id"] = "Rohit Menon"
 
@@ -183,7 +183,7 @@ async def test_a_permit_on_another_site_cannot_be_countersigned():
     import pytest
     from fastapi import HTTPException
 
-    class OtherSite(FakeSupabase):
+    class OtherSite(FakeDb):
         def table(self, name: str):
             if name == "assets":
                 return _Query(name, [{"site_id": "SITE_002"}], self.sink)

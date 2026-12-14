@@ -19,13 +19,10 @@ import structlog
 log = structlog.get_logger()
 
 
-async def check_supabase(document_id: str) -> tuple[bool, str]:
-    from supabase import create_client
+async def check_db(document_id: str) -> tuple[bool, str]:
+    from api.cloud import connect
 
-    from api.config import get_settings
-
-    settings = get_settings()
-    client = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    client = connect()
 
     docs = await asyncio.to_thread(
         lambda: client.table("documents").select("*").eq("document_id", document_id).execute()
@@ -114,7 +111,7 @@ async def check_elasticsearch(document_id: str) -> tuple[bool, str]:
 
 
 CHECKS = [
-    ("Supabase (vault + job)", check_supabase),
+    ("DSQL (vault + job)", check_db),
     ("Neo4j (graph)", check_neo4j),
     ("Qdrant (semantic)", check_qdrant),
     ("Elasticsearch (exact)", check_elasticsearch),

@@ -4,8 +4,7 @@ import { useState } from "react";
 import { getArtifactUrl } from "@/lib/api";
 import { routeAllowed, useRole } from "./use-role";
 
-/** `vault_url` is Supabase's `/object/authenticated/` endpoint: a plain <a> click cannot send
- *  the Authorization header it requires, so the browser gets a 400 error page. Fetch a
+/** `vault_url` says where the private file is kept, which a plain <a> click cannot open. Fetch a
  *  short-lived signed URL instead (the token rides in the query string) and open that.
  *  The one control for every "open the stored file" action: the Copilot sources, brief evidence,
  *  `EvidenceLineage`, the document registry's Download and the document page's Open artifact.

@@ -12,8 +12,8 @@ import structlog
 from elasticsearch import AsyncElasticsearch
 from neo4j import AsyncDriver
 from qdrant_client import AsyncQdrantClient
-from supabase import Client
 
+from api.cloud import Cloud
 from api.config import Settings
 from api.models.brief import Brief, SourceCitation
 from api.models.event import PTWEvent, ShiftHandoverEvent, WorkOrderEvent
@@ -31,11 +31,11 @@ log = structlog.get_logger(__name__)
 
 
 
-def raised_deviation_open(supabase: Client, asset_id: str) -> bool:
+def raised_deviation_open(db: Cloud, asset_id: str) -> bool:
     """Whether a person's deviation flag on `asset_id` is still waiting for an engineer. While one is,
     every brief for the asset is held: those already out when it was raised, and any assembled after."""
     rows = (
-        supabase.table("quarantine_items").select("item_id")
+        db.table("quarantine_items").select("item_id")
         .eq("asset_id", asset_id).eq("input_type", "deviation_flag").eq("review_status", "pending")
         .neq("submitted_by", tenant.PIPELINE_SUBMITTER).limit(1).execute()
     )
@@ -48,13 +48,13 @@ class BriefEngine:
         driver: AsyncDriver,
         qdrant: AsyncQdrantClient,
         es: AsyncElasticsearch,
-        supabase: Client,
+        db: Cloud,
         settings: Settings,
     ):
         self.graph = GraphService(driver)
         self.vector = VectorStoreService(qdrant, settings)
         self.es = es
-        self.supabase = supabase
+        self.db = db
         self.settings = settings
         self.llm = LLMService(settings)
 
@@ -78,7 +78,7 @@ class BriefEngine:
         )
 
         sources = await _resolve_source_documents(
-            self.supabase, _sources_from_graph(graph_edges) + _sources_from_vector(vector_hits)
+            self.db, _sources_from_graph(graph_edges) + _sources_from_vector(vector_hits)
         )
         warnings = [c["parameter"] for c in conflicts if isinstance(c, dict) and "parameter" in c]
         quarantine_flags = [q["item_id"] for q in quarantine_items if isinstance(q, dict)]
@@ -206,7 +206,7 @@ class BriefEngine:
         # Flatten quarantine flags across all assets in boundary
         quarantine_flags = [q["item_id"] for q_list in per_asset_quarantine for q in q_list]
 
-        sources = await _resolve_source_documents(self.supabase, _sources_from_graph(topology))
+        sources = await _resolve_source_documents(self.db, _sources_from_graph(topology))
         warnings = []
         if quarantine_flags:
             warnings.append(f"{_count(len(quarantine_flags), 'quarantine item')} in the isolation boundary. Review before work")
@@ -274,7 +274,7 @@ class BriefEngine:
 
         # Shift leads are auth user ids; a person's name is what a handover reads by.
         leads = (event.outgoing_shift_lead_id, event.incoming_shift_lead_id)
-        names = await display_names(self.supabase, leads)
+        names = await display_names(self.db, leads)
         outgoing, incoming = (names.get(u, u) for u in leads)
         body_lines = [
             f"Shift handover at {_when(event.handover_time)}",
@@ -340,7 +340,7 @@ class BriefEngine:
         )
 
         sources = await _resolve_source_documents(
-            self.supabase, _sources_from_graph(graph_edges) + _sources_from_vector(vector_hits)
+            self.db, _sources_from_graph(graph_edges) + _sources_from_vector(vector_hits)
         )
         quarantine_flags = [q["item_id"] for q in quarantine_items if isinstance(q, dict)]
 
@@ -423,7 +423,7 @@ class BriefEngine:
         (topology, ptw_items, moc_items, compliance_reqs, graph_edges), unchecked = _settle(
             results, ["P&ID isolation topology", "active permits", "open MoC items", "compliance obligations", "knowledge records"]
         )
-        sources = await _resolve_source_documents(self.supabase, _sources_from_graph(graph_edges))
+        sources = await _resolve_source_documents(self.db, _sources_from_graph(graph_edges))
 
         dep_count = len(topology) + len(ptw_items) + len(moc_items)
         dependency_check_failed = bool({"P&ID isolation topology", "active permits", "open MoC items"} & set(unchecked))
@@ -500,7 +500,7 @@ class BriefEngine:
         (timeline, last_inspections, compliance_reqs, graph_edges), unchecked = _settle(
             results, ["failure history", "previous inspections", "compliance obligations", "knowledge records"]
         )
-        sources = await _resolve_source_documents(self.supabase, _sources_from_graph(graph_edges))
+        sources = await _resolve_source_documents(self.db, _sources_from_graph(graph_edges))
 
         headline = (
             f"Inspection {inspection_type} failed on {asset_id}: "
@@ -550,12 +550,12 @@ class BriefEngine:
         )
 
     # -------------------------------------------------------------------------
-    # Delivery — save to Supabase, publish to briefs Redis stream
+    # Delivery — save to DSQL, publish to briefs Redis stream
     # -------------------------------------------------------------------------
 
     async def deliver(self, brief: Brief, redis) -> str:
         """
-        Saves brief to Supabase and publishes to Redis briefs stream.
+        Saves brief to DSQL and publishes to Redis briefs stream.
         Cool-down: if a brief of the same kind (`trigger_event_type`) for the same (recipient,
         asset) was delivered within the last 4 hours, skips delivery and returns the existing
         brief_id. Kind matters: the "failed twice" and failed-inspection briefs are not repeats of
@@ -569,7 +569,7 @@ class BriefEngine:
         if brief.trigger_event_id:
             brief.brief_id = str(uuid.uuid5(_BRIEF_ID_NAMESPACE, f"{brief.trigger_event_id}:{brief.trigger_event_type}"))
             stored = await asyncio.to_thread(
-                lambda: self.supabase.table("briefs").select("brief_id").eq("brief_id", brief.brief_id).limit(1).execute()
+                lambda: self.db.table("briefs").select("brief_id").eq("brief_id", brief.brief_id).limit(1).execute()
             )
             if stored.data:
                 log.info("brief_engine.already_stored", brief_id=brief.brief_id)
@@ -578,7 +578,7 @@ class BriefEngine:
         if brief.asset_id and brief.priority != "critical":
             cooldown_floor = (datetime.now(UTC) - timedelta(hours=4)).isoformat()
             existing = await asyncio.to_thread(
-                lambda: self.supabase.table("briefs")
+                lambda: self.db.table("briefs")
                 .select("brief_id")
                 .eq("recipient_user_id", brief.recipient_user_id)
                 .eq("asset_id", brief.asset_id)
@@ -620,11 +620,11 @@ class BriefEngine:
         }
         # A brief assembled while a deviation flag is open is held like the ones the flag froze, or the
         # operator would get guidance for equipment that no longer matches its drawings.
-        if brief.asset_id and await asyncio.to_thread(raised_deviation_open, self.supabase, brief.asset_id):
+        if brief.asset_id and await asyncio.to_thread(raised_deviation_open, self.db, brief.asset_id):
             row["delivery_frozen"] = True
             log.info("brief_engine.held_by_deviation_flag", asset_id=brief.asset_id, brief_id=brief.brief_id)
         await asyncio.to_thread(
-            lambda: self.supabase.table("briefs").insert(row).execute()
+            lambda: self.db.table("briefs").insert(row).execute()
         )
         return await self._publish(brief, redis)
 
@@ -672,7 +672,7 @@ class BriefEngine:
         """90-day work order history for an asset — used for recurrence interval analysis."""
         cutoff = (datetime.now(UTC) - timedelta(days=90)).isoformat()
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("operational_events")
+            lambda: self.db.table("operational_events")
             .select("occurred_at, payload")
             .eq("asset_id", asset_id)
             .eq("event_type", "work_order_created")
@@ -687,7 +687,7 @@ class BriefEngine:
         """Fetches other events sharing the same compound_event_id."""
         try:
             row = await asyncio.to_thread(
-                lambda: self.supabase.table("operational_events")
+                lambda: self.db.table("operational_events")
                 .select("compound_event_id")
                 .eq("event_id", event_id)
                 .execute()
@@ -696,7 +696,7 @@ class BriefEngine:
             if not compound_id:
                 return []
             corr = await asyncio.to_thread(
-                lambda: self.supabase.table("operational_events")
+                lambda: self.db.table("operational_events")
                 .select("event_type, payload, occurred_at")
                 .eq("compound_event_id", compound_id)
                 .neq("event_id", event_id)
@@ -726,7 +726,7 @@ class BriefEngine:
 
     async def _get_quarantine(self, asset_id: str) -> list[dict[str, Any]]:
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("quarantine_items")
+            lambda: self.db.table("quarantine_items")
             .select("item_id, review_status")
             .eq("asset_id", asset_id)
             .eq("review_status", "pending")
@@ -735,7 +735,7 @@ class BriefEngine:
         return result.data or []
 
     async def _get_open_conflicts(self, asset_id: str | None, plant_site: str | None = None) -> list[dict[str, Any]]:
-        query = self.supabase.table("knowledge_conflicts").select("conflict_id, asset_id, parameter, track, severity").in_("status", ["open", "pending_moc"])
+        query = self.db.table("knowledge_conflicts").select("conflict_id, asset_id, parameter, track, severity").in_("status", ["open", "pending_moc"])
         if asset_id:
             query = query.eq("asset_id", asset_id)
         elif tenant.is_demo_site(plant_site):
@@ -793,7 +793,7 @@ class BriefEngine:
 
     async def _get_open_work_orders(self, site_id: str) -> list[dict[str, Any]]:
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("operational_events")
+            lambda: self.db.table("operational_events")
             .select("event_id, asset_id, payload, occurred_at")
             .eq("event_type", "work_order_created")
             .eq("site_id", site_id)
@@ -815,7 +815,7 @@ class BriefEngine:
         """
         rows = await self.graph.get_verified_topology_for_asset(asset_id)
         # A fixture, another plant's drawing or a replaced one never goes into an isolation brief.
-        rows = await trusted_topology(self.supabase, asset_id, rows)
+        rows = await trusted_topology(self.db, asset_id, rows)
         if rows is None:
             # Unknown which drawings may be trusted: list no isolation devices rather than wrong ones,
             # and say the check did not run rather than "no topology".
@@ -833,9 +833,9 @@ class BriefEngine:
         ]
 
     async def _get_active_ptw_for_asset(self, asset_id: str) -> list[dict[str, Any]]:
-        """Supabase query for active PTW events referencing this asset in their payload."""
+        """DSQL query for active PTW events referencing this asset in their payload."""
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("operational_events")
+            lambda: self.db.table("operational_events")
             .select("event_id, payload, occurred_at")
             .eq("event_type", "ptw_generated")
             .contains("payload", {"asset_ids": [asset_id]})
@@ -846,9 +846,9 @@ class BriefEngine:
         return result.data or []
 
     async def _get_open_moc(self, asset_id: str) -> list[dict[str, Any]]:
-        """Supabase query for open MoC items for this asset."""
+        """DSQL query for open MoC items for this asset."""
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("moc_items")
+            lambda: self.db.table("moc_items")
             .select("moc_id, description, status, created_at")
             .eq("asset_id", asset_id)
             .eq("status", "draft")
@@ -872,9 +872,9 @@ class BriefEngine:
             return [dict(r) async for r in result]
 
     async def _get_last_inspection(self, asset_id: str) -> list[dict[str, Any]]:
-        """Supabase query for the most recent prior inspection event for this asset."""
+        """DSQL query for the most recent prior inspection event for this asset."""
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("operational_events")
+            lambda: self.db.table("operational_events")
             .select("event_id, occurred_at, payload")
             .eq("asset_id", asset_id)
             .eq("event_type", "inspection_complete")
@@ -886,7 +886,7 @@ class BriefEngine:
 
     async def _get_active_alarms(self, site_id: str) -> list[dict[str, Any]]:
         result = await asyncio.to_thread(
-            lambda: self.supabase.table("operational_events")
+            lambda: self.db.table("operational_events")
             .select("event_id, asset_id, payload, occurred_at")
             .eq("event_type", "alarm_acknowledged")
             .eq("site_id", site_id)
@@ -1081,13 +1081,13 @@ def distinct_sources(sources: list) -> list:
     return out
 
 
-async def _resolve_source_documents(supabase, sources: list[SourceCitation]) -> list[SourceCitation]:
+async def _resolve_source_documents(db, sources: list[SourceCitation]) -> list[SourceCitation]:
     """Fill in real document titles and vault links, batched.
 
     A brief's source list showed `title: "DOC-CPLLSP2QYWUN"` with `vault_url: null` — an opaque
     id an operator cannot act on, and no way to open the underlying document from a
     point-of-action surface. The ids are all we have at graph-read time; the human-readable
-    identity lives in Supabase `documents`.
+    identity lives in DSQL `documents`.
 
     Best-effort: on any lookup failure the caller keeps the id-titled sources rather than losing
     the citation entirely, because a brief without provenance is worse than one with a terse id.
@@ -1097,7 +1097,7 @@ async def _resolve_source_documents(supabase, sources: list[SourceCitation]) -> 
     doc_ids = sorted({s.document_id for s in sources if s.document_id})
     if not doc_ids:
         return sources
-    rows = await document_rows(supabase, doc_ids, "document_id, file_name, document_type, vault_url, authority_level")
+    rows = await document_rows(db, doc_ids, "document_id, file_name, document_type, vault_url, authority_level")
     artifacts = partition_test_artifacts(rows)
     if artifacts:
         sources = [s for s in sources if s.document_id not in artifacts]

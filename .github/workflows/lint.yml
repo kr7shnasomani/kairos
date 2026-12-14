@@ -12,16 +12,11 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: lint-${{ github.ref }}
   cancel-in-progress: true
 
 on:
-  push:
-    branches: [ main, develop ]
-    paths:
-      - 'backend/**'
-      - 'infra/lambda/Dockerfile'
-      - '.github/workflows/lint.yml'
+  workflow_call: # a push to main runs this through deploy.yml
   pull_request:
     branches: [ main ]
     paths:
@@ -56,7 +51,7 @@ jobs:
 
   python-lint:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: github.event_name != 'pull_request' || needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,7 +69,7 @@ jobs:
 
   go-lint:
     needs: changes
-    if: needs.changes.outputs.go == 'true'
+    if: github.event_name != 'pull_request' || needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,7 +99,7 @@ jobs:
 
   docker-lint:
     needs: changes
-    if: needs.changes.outputs.dockerfiles == 'true'
+    if: github.event_name != 'pull_request' || needs.changes.outputs.dockerfiles == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

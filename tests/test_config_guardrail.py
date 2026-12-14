@@ -14,8 +14,7 @@ SAFE = dict(
     APP_SECRET_KEY="prod-secret",
     INTERNAL_API_KEY="prod-internal-key",
     NEO4J_PASSWORD="prod-neo4j-pw",
-    SUPABASE_SERVICE_ROLE_KEY="svc",
-    SUPABASE_JWT_SECRET="jwt",
+    DSQL_ENDPOINT="d", S3_VAULT_HOST="b", COGNITO_USER_POOL_ID="p", COGNITO_CLIENT_ID="c",
     MOC_WEBHOOK_SECRET="hook",
 )
 
@@ -28,6 +27,12 @@ def test_prod_refuses_default_internal_api_key():
     bad = {**SAFE, "INTERNAL_API_KEY": "kairos-internal-dev-key"}
     with pytest.raises(ValueError, match="INTERNAL_API_KEY"):
         Settings(APP_ENV="production", **bad)
+
+
+@pytest.mark.parametrize("name", ["DSQL_ENDPOINT", "S3_VAULT_HOST", "COGNITO_USER_POOL_ID", "COGNITO_CLIENT_ID"])
+def test_prod_refuses_to_start_without_a_store(name):
+    with pytest.raises(ValueError, match=name):
+        Settings(APP_ENV="production", **{**SAFE, name: ""})
 
 
 def test_prod_refuses_app_debug_true():

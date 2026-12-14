@@ -12,8 +12,8 @@ from typing import Any
 
 import httpx
 import structlog
-from supabase import create_client
 
+from api.cloud import connect
 from api.services import tenant
 from api.utils.failure_families import FAILURE_FAMILIES as _FAILURE_FAMILIES
 from workers.celery_app import celery_app
@@ -23,8 +23,8 @@ log = structlog.get_logger(__name__)
 _GO_URL = os.getenv("GO_CONNECTOR_URL", "http://kairos-backend-go:8090")
 
 
-def _supabase():
-    return create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
+def _db():
+    return connect()
 
 
 @celery_app.task(queue="attribution", name="workers.attribution.evaluate_outcome")
@@ -63,7 +63,7 @@ def evaluate_outcome(event_id: str, asset_id: str) -> dict[str, Any]:
                     event_id=event_id, asset_id=asset_id)
         # Downgrades are human-gated: write to audit_log for engineering review
         try:
-            _supabase().table("audit_log").insert({
+            _db().table("audit_log").insert({
                 "action": "attribution_flag",
                 "entity_type": "work_order",
                 "entity_id": event_id,
@@ -93,7 +93,7 @@ def _check_telemetry_baseline(asset_id: str, event_id: str) -> dict[str, Any]:
         from api.services.http import run_with_client
         from api.services.ot_coverage import OtCoverageService
 
-        cov = run_with_client(OtCoverageService(_supabase()).asset_coverage(asset_id))
+        cov = run_with_client(OtCoverageService(_db()).asset_coverage(asset_id))
     except Exception as exc:
         log.warning("attribution.coverage_unavailable", error=str(exc))
         return {"evidence_role": "unavailable", "conclusive": False, "failed": False, "reason": "coverage_unavailable"}
@@ -119,7 +119,7 @@ def _check_telemetry_baseline(asset_id: str, event_id: str) -> dict[str, Any]:
 
     # Use event occurred_at as the maintenance date for the query window
     try:
-        sb = _supabase()
+        sb = _db()
         row = sb.table("operational_events").select("occurred_at").eq("event_id", event_id).single().execute()
         maint_date = datetime.fromisoformat(row.data["occurred_at"].replace("Z", "+00:00"))
     except Exception:
@@ -214,7 +214,7 @@ def _check_closeout_attestation(event_id: str) -> dict[str, Any]:
     assets with no direct instrumentation (architecture Layer 10).
     """
     try:
-        sb = _supabase()
+        sb = _db()
         row = sb.table("operational_events").select("payload").eq("event_id", event_id).single().execute()
         payload = row.data.get("payload") or {}
     except Exception as exc:
@@ -265,7 +265,7 @@ def _check_failure_code_match(asset_id: str, event_id: str) -> dict[str, Any]:
     Same family = genuine recurrence pattern.
     """
     try:
-        sb = _supabase()
+        sb = _db()
         cutoff = (datetime.now(UTC) - timedelta(days=30)).isoformat()
         rows = (
             sb.table("operational_events")
@@ -314,7 +314,7 @@ def _check_execution_compliance(event_id: str) -> dict[str, Any]:
     }
 
     try:
-        sb = _supabase()
+        sb = _db()
         row = sb.table("operational_events").select("payload").eq("event_id", event_id).single().execute()
         payload = row.data.get("payload") or {}
     except Exception as exc:

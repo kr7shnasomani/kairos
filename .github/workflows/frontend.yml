@@ -5,17 +5,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: frontend-${{ github.ref }}
   cancel-in-progress: true
 
 on:
-  push:
-    branches: [main, develop]
-    paths:
-      - "frontend/**"
-      - ".github/workflows/frontend.yml"
-      - "benchmark/RESULTS.md"
-      - "docs/**"
+  workflow_call: # a push to main runs this through deploy.yml
   pull_request:
     branches: [main]
     paths:

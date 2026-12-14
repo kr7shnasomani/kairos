@@ -223,7 +223,7 @@ async def _route_events(monkeypatch, fake_stream):
     monkeypatch.setattr(search_router, "_server_evidence", _no_evidence)
     response = await search_router.synthesize_stream(
         SynthesizeRequest(query="what failed on EQ-101?", context=[]),
-        current_user={"user_id": "u-1"}, settings=settings, supabase=None, driver=None, qdrant=None, es=None,
+        current_user={"user_id": "u-1"}, settings=settings, db=None, driver=None, qdrant=None, es=None,
     )
     body = "".join([c if isinstance(c, str) else c.decode() async for c in response.body_iterator])
     return [line.split(":", 1)[1].strip() for line in body.splitlines() if line.startswith("event:")], body
@@ -266,6 +266,6 @@ async def test_a_retrieval_error_is_a_real_http_status_not_a_200_stream(monkeypa
     with pytest.raises(HTTPException) as exc:
         await search_router.synthesize_stream(
             SynthesizeRequest(query="what failed on EQ-101?", context=[]),
-            current_user={"user_id": "u-1"}, settings=settings, supabase=None, driver=None, qdrant=None, es=None,
+            current_user={"user_id": "u-1"}, settings=settings, db=None, driver=None, qdrant=None, es=None,
         )
     assert exc.value.status_code == 422

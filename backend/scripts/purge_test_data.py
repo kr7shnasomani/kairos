@@ -3,7 +3,7 @@ Purge integration-test residue from every store.
 
 Tests create ephemeral entities against the live stack (see tests/conftest.py) with
 well-known id prefixes and never tear them down, so junk accumulates in Neo4j,
-Supabase, and Elasticsearch. This removes exactly those rows — nothing canonical.
+DSQL, and Elasticsearch. This removes exactly those rows — nothing canonical.
 
 Run inside the API container:
   docker exec kairos-backend-api python scripts/purge_test_data.py
@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import httpx
 import structlog
 from neo4j import AsyncGraphDatabase
-from supabase import create_client
 
+from api.cloud import connect
 from api.config import settings
 
 log = structlog.get_logger(__name__)
@@ -57,10 +57,10 @@ EXACT_ID_SETS: list[tuple[list[str], list[str]]] = [
     (WO_PREFIXES, WO_EXACT_IDS),
 ]
 
-# Supabase deletes in FK-safe order — every child of assets/documents/briefs/conflicts
+# DSQL deletes in FK-safe order — every child of assets/documents/briefs/conflicts
 # is removed before its parent. `brief_feedback` (→ briefs) and `moc_items` (→ conflicts)
 # are handled separately below because they need a parent-id subquery.
-SUPABASE_TARGETS: list[tuple[str, str, list[str]]] = [
+TABLE_TARGETS: list[tuple[str, str, list[str]]] = [
     ("document_asset_links", "asset_id", ASSET_PREFIXES),
     ("document_asset_links", "document_id", DOC_PREFIXES),
     ("extraction_jobs", "document_id", DOC_PREFIXES),
@@ -117,11 +117,11 @@ def _ids_for_asset_prefixes(sb, table: str, id_col: str) -> list[str]:
     return [r[id_col] for r in rows]
 
 
-def _purge_supabase() -> int:
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+def _purge_db() -> int:
+    sb = connect()
     deleted = 0
 
-    # FK children that need a parent-id subquery (Supabase client can't express one inline).
+    # FK children that need a parent-id subquery (DSQL client can't express one inline).
     try:
         brief_ids = _ids_for_asset_prefixes(sb, "briefs", "brief_id")
         if brief_ids:
@@ -131,25 +131,25 @@ def _purge_supabase() -> int:
             deleted += len((sb.table("moc_items").delete().in_("conflict_id", conflict_ids).execute()).data or [])
         for prefix in ASSET_PREFIXES:
             deleted += len((sb.table("moc_items").delete().like("asset_id", f"{prefix}%").execute()).data or [])
-    except Exception as exc:  # transient Supabase error — don't abort Neo4j/ES cleanup already done
-        log.warning("purge.supabase.fk_children.skip", error=str(exc))
+    except Exception as exc:  # transient DSQL error — don't abort Neo4j/ES cleanup already done
+        log.warning("purge.tables.fk_children.skip", error=str(exc))
 
-    for table, column, prefixes in SUPABASE_TARGETS:
+    for table, column, prefixes in TABLE_TARGETS:
         for prefix in prefixes:
             try:
                 res = sb.table(table).delete().like(column, f"{prefix}%").execute()
                 deleted += len(res.data or [])
             except Exception as exc:  # column may not exist on a given table — skip, don't fail the run
-                log.warning("purge.supabase.skip", table=table, column=column, error=str(exc))
+                log.warning("purge.tables.skip", table=table, column=column, error=str(exc))
 
-    for table, column, prefixes in SUPABASE_TARGETS:
+    for table, column, prefixes in TABLE_TARGETS:
         for prefix_list, exact_ids in EXACT_ID_SETS:
             if prefixes is not prefix_list or not exact_ids:
                 continue
             try:
                 deleted += len((sb.table(table).delete().in_(column, exact_ids).execute()).data or [])
             except Exception as exc:  # noqa: BLE001 — same tolerance as the prefix pass above
-                log.warning("purge.supabase.exact.skip", table=table, column=column, error=str(exc))
+                log.warning("purge.tables.exact.skip", table=table, column=column, error=str(exc))
     return deleted
 
 
@@ -179,10 +179,10 @@ def _purge_elasticsearch() -> int:
 
 
 async def purge() -> dict[str, int]:
-    """Delete test-prefixed rows from Neo4j, Supabase, and Elasticsearch. Returns per-store counts."""
+    """Delete test-prefixed rows from Neo4j, DSQL, and Elasticsearch. Returns per-store counts."""
     neo, es = await _purge_neo4j(), _purge_elasticsearch()
-    sb = _purge_supabase()
-    result = {"neo4j": neo, "supabase": sb, "elasticsearch": es}
+    sb = _purge_db()
+    result = {"neo4j": neo, "database": sb, "elasticsearch": es}
     log.info("purge.done", **result)
     return result
     # ponytail: Qdrant skipped — test assets rarely reach the vector index; add a

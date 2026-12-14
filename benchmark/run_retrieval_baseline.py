@@ -14,9 +14,9 @@ vector-using arm, and nothing else. It does NOT consume LLM quota, so unlike the
 safe to re-run.
 
 SAME CORPUS AS THE PRODUCT (fixed 2026-10-17). Every arm drops test artifacts
-(`corpus.partition_test_artifacts`), and the hybrid arm gets the Supabase client, so it runs alias
+(`corpus.partition_test_artifacts`), and the hybrid arm gets the DSQL client, so it runs alias
 expansion and the artifact filter exactly as `GET /search` does. Before that the harness built
-`SearchService` without Supabase, so its hybrid figure predated the 2026-08-24 `/search` fix, and
+`SearchService` without DSQL, so its hybrid figure predated the 2026-08-24 `/search` fix, and
 the single-method arms counted test documents. The showcase plant is excluded (every service is
 built with `include_demo=False`), so this measures the golden dataset alone.
 
@@ -71,7 +71,7 @@ async def _arm(name: str, questions: list[dict], settings) -> dict:
     from elasticsearch import AsyncElasticsearch
     from neo4j import AsyncGraphDatabase
     from qdrant_client import AsyncQdrantClient
-    from supabase import create_client
+    from api.cloud import connect
 
     from api.services.corpus import document_rows, partition_test_artifacts
     from api.services.graph import GraphService
@@ -90,12 +90,12 @@ async def _arm(name: str, questions: list[dict], settings) -> dict:
     llm = LLMService(settings)
     engine = SearchEngineService(es, settings)
     vector = VectorStoreService(qdrant, settings)
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
-    svc = SearchService(GraphService(driver, settings.NEO4J_DATABASE), vector, engine, llm, supabase=supabase)
+    db = connect()
+    svc = SearchService(GraphService(driver, settings.NEO4J_DATABASE), vector, engine, llm, db=db)
 
     async def real(rows: list[dict], doc_id) -> list[dict]:
         """The rows whose document is not a test artifact, the filter the hybrid arm applies itself."""
-        artifacts = partition_test_artifacts(await document_rows(supabase, [doc_id(r) for r in rows]))
+        artifacts = partition_test_artifacts(await document_rows(db, [doc_id(r) for r in rows]))
         return [r for r in rows if doc_id(r) not in artifacts]
 
     hits = 0

@@ -6,10 +6,14 @@ Containers, ports, stores and commands. For the live server see [`DEPLOY.md`](./
 
 ```bash
 cp .env.example .env   # then add your keys
+eval "$(aws configure export-credentials --format env)"   # your AWS sign-in, for this terminal
 make dev               # build and start everything
 ```
 
-🛑 **The next commands write to the Supabase, Neo4j and Qdrant named in `.env`.** Run them only on stores of your own.
+The tables, the files and the people are on AWS, with no local version. Fill `DSQL_ENDPOINT`, `DSQL_USER=admin`, `S3_VAULT_HOST`, `COGNITO_USER_POOL_ID` and
+`COGNITO_CLIENT_ID` in `.env` ([DATABASE.md](./DATABASE.md#aurora-dsql)). When the sign-in runs out, pages answer with errors: run the `eval` line and `make dev` again.
+
+🛑 **The next commands write to the AWS, Neo4j and Qdrant stores named in `.env`.** Run them only on stores of your own.
 
 ```bash
 make init-all          # graph schema and vector collections
@@ -42,7 +46,7 @@ The first minutes are slow: the frontend compiles each page on its first visit. 
 | `kairos-neo4j`, `kairos-qdrant` | 7474, 6333 | Only with `--profile local-stores` |
 | `kairos-caddy` | 80, 443 | HTTPS on the server, only with `--profile prod` |
 
-**Hosted, not in a container:** Supabase (files, sign-in, and the tables on a development machine), Aurora DSQL (the live site's tables), Neo4j Aura (graph), Qdrant Cloud (vectors), Grafana Cloud (traces and metrics) and the model
+**Hosted, not in a container:** Aurora DSQL (tables), Amazon S3 (files), Amazon Cognito (sign-in), Neo4j Aura (graph), Qdrant Cloud (vectors), Grafana Cloud (traces and metrics) and the model
 providers. Their keys are in `.env`.
 
 - Every port is open to your own machine only, except 3000.
@@ -66,8 +70,6 @@ NEO4J_DATABASE=neo4j
 QDRANT_URL=http://kairos-qdrant:6333
 QDRANT_API_KEY=
 ```
-
-Supabase has no local version here.
 
 ## Two Compose files
 

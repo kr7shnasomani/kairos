@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from api.config import settings
-from api.dependencies import CurrentUserDep, Neo4jDep, SupabaseDep, site_scope
+from api.dependencies import CurrentUserDep, DbDep, Neo4jDep, site_scope
 from api.services import tenant
 from api.services.compliance import _APPLICABILITY, _EVIDENCE_MATCH
 from api.services.corpus import REAL_ASSET_CYPHER, document_rows, excluded_test_asset_count
@@ -76,7 +76,7 @@ _SEVERITY_BAND = {"critical": (1, 1), "major": (2, 2), "minor": (3, None)}
 # Deliberately unbounded: this is an aggregate: a LIMIT would cap the groups returned,
 # not the work done, and would silently undercount a compliance posture — worse than a
 # slow query. ponytail: O(regulations × applicable assets) with a subquery per pair, fine
-# at demo scale (12 clauses × 10 assets). Materialise counts into Supabase on a scheduled
+# at demo scale (12 clauses × 10 assets). Materialise counts into DSQL on a scheduled
 # scan when the asset count reaches the thousands.
 _DASHBOARD_CYPHER = f"""
 MATCH (reg:Concept {{type: 'Regulation'}})
@@ -303,7 +303,7 @@ def clearance_block_reason(applicable: int, with_evidence: int, verified: int, l
 async def generate_audit_pack(
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     framework: str = Query(..., description="Target regulatory framework, e.g. OISD_117"),
     clauses: list[str] | None = Query(None, description="Specific clause IDs; omit for all clauses in framework"),
 ) -> dict:
@@ -331,7 +331,7 @@ async def generate_audit_pack(
     # An auditor reads evidence by name, so attach the vault file name (a promoted field input has no
     # vault document and is labelled as what it is). The pack used to list bare document ids.
     all_ids = [e.get("document_id") for r in rows for e in (r.get("evidence") or []) if e.get("document_id")]
-    file_names = {d["document_id"]: d.get("file_name") for d in await document_rows(supabase, all_ids)}
+    file_names = {d["document_id"]: d.get("file_name") for d in await document_rows(db, all_ids)}
     for r in rows:
         for e in r.get("evidence") or []:
             doc_id = e.get("document_id") or ""

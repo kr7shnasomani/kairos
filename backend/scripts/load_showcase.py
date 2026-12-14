@@ -1,7 +1,7 @@
 """
 Load the showcase plant (Veridian Petrochemicals, two sites, about 160 assets) into the CURRENT stores.
 
-The showcase is what the public demo login works. It lives in the same Supabase, Neo4j, Qdrant and
+The showcase is what the public demo login works. It lives in the same DSQL, Neo4j, Qdrant and
 Elasticsearch as the real data, kept apart by markers (`api/services/tenant.py`), so loading it must
 never change anything a real account sees. This script is built around that:
 
@@ -18,7 +18,7 @@ never change anything a real account sees. This script is built around that:
 The data is the `showcase_*` files in `dataset/` (`scripts/showcase/files.py`, written by
 `scripts/generate_showcase.py`); nothing is generated here. What goes through the real API, as the demo account (so the same guards a visitor meets apply):
 assets, documents (the real OCR, NER, graph and index pipeline) and the nine live events. What is
-written directly, with the service role, because no route creates it: aliases (before the documents), the ninety days of
+written directly, because no route creates it: aliases (before the documents), the ninety days of
 history, conflicts, MoC, quarantine, briefs, knowledge capture and plant states.
 
     python scripts/load_showcase.py                       # dry run
@@ -37,8 +37,8 @@ sys.path.insert(0, "/app")
 
 import httpx
 import structlog
-from supabase import create_client
 
+from api.cloud import connect
 from api.config import Settings
 from api.services import tenant
 from scripts.showcase import files
@@ -169,14 +169,11 @@ def demo_login(client: httpx.Client, password: str) -> tuple[dict, str]:
 
 def set_demo_site(sb, user_id: str) -> bool:
     """Move the demo account to the showcase site, so the UI's site-bound actions (plant state, event
-    forms, asset registration, site-wide briefs) default to the showcase plant. Merges into the existing
-    `app_metadata` (role and name stay). Returns whether anything changed."""
-    user = sb.auth.admin.get_user_by_id(user_id).user
-    meta = dict(user.app_metadata or {})
-    if meta.get("site_id") == SITE_A:
+    forms, asset registration, site-wide briefs) default to the showcase plant. Role and name stay.
+    Returns whether anything changed."""
+    if sb.auth.get_user_by_id(user_id).user.app_metadata["site_id"] == SITE_A:
         return False
-    meta["site_id"] = SITE_A
-    sb.auth.admin.update_user_by_id(user_id, {"app_metadata": meta})
+    sb.auth.update_user(user_id, {"site_id": SITE_A})
     return True
 
 
@@ -280,7 +277,7 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = Settings()
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
     now = datetime.now(UTC)
     ds = files.read(files.showcase_root())
     assets, docs = ds.assets, ds.docs

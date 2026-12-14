@@ -102,7 +102,7 @@ async def excluded_test_asset_count(session, site_id: str | None = None, hide_de
     record = await (await session.run(_TEST_ASSET_COUNT_CYPHER, site_id=site_id, hide_demo=hide_demo)).single()
     return record["n"] if record else 0
 
-# Supabase/PostgREST puts every `.in_()` value in the URL, so a huge list becomes an over-long
+# The query builder puts every `.in_()` value in the URL, so a huge list becomes an over-long
 # query string. Asset knowledge graphs are bounded (60 edges on the largest corpus asset), but
 # chunking keeps this safe for any caller.
 _LOOKUP_CHUNK = 200
@@ -143,7 +143,7 @@ def vault_authority(rows: Iterable[dict]) -> dict[str, int]:
 
 
 async def document_rows(
-    supabase, document_ids: Collection[str], columns: str = "document_id, file_name"
+    db, document_ids: Collection[str], columns: str = "document_id, file_name"
 ) -> list[dict]:
     """`documents` rows (`document_id`, `file_name`, plus any extra `columns`) for the given ids, chunked.
 
@@ -156,7 +156,7 @@ async def document_rows(
         chunk = ids[start : start + _LOOKUP_CHUNK]
         try:
             res = await asyncio.to_thread(
-                lambda c=chunk: supabase.table("documents")
+                lambda c=chunk: db.table("documents")
                 .select(columns)
                 .in_("document_id", c)
                 .execute()

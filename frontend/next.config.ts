@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 // The browser talks to the API (NEXT_PUBLIC_API_URL, baked in at build) and, when big files upload straight
-// to storage, to Supabase (NEXT_PUBLIC_SUPABASE_URL).
+// to storage, to that storage (NEXT_PUBLIC_STORAGE_URL).
 function origin(url: string | undefined): string | null {
   try {
     return new URL(url ?? "").origin;
@@ -14,17 +14,20 @@ function origin(url: string | undefined): string | null {
  *  bootstrap and RSC-payload scripts on every page, so a hash cannot cover them, and a nonce would
  *  need per-request rendering, which turns the static landing page and every cached shell dynamic.
  *  The rest is tight: no plugins, no foreign frames, no off-site form posts, and only the API,
- *  Supabase (when set), YouTube's cookie-less embed and self-hosted fonts are reachable. */
-export function contentSecurityPolicy(apiUrl: string | undefined, dev = false, supabaseUrl?: string): string {
-  const storage = origin(supabaseUrl);
+ *  file storage (when set), YouTube's cookie-less embed and self-hosted fonts are reachable. Google
+ *  Analytics is let in on the landing page alone (`analytics`), never where a user is signed in. */
+export function contentSecurityPolicy(apiUrl: string | undefined, dev = false, storageUrl?: string, analytics = false): string {
+  const storage = origin(storageUrl);
   return [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
+    `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}${analytics ? " https://www.googletagmanager.com" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    `img-src 'self' data: blob:${analytics ? " https://www.googletagmanager.com https://*.google-analytics.com" : ""}`,
     "font-src 'self' data:",
     "media-src 'self' blob:",
-    `connect-src 'self' ${origin(apiUrl) ?? "http://localhost:8000"}${storage ? ` ${storage}` : ""}`,
+    `connect-src 'self' ${origin(apiUrl) ?? "http://localhost:8000"}${storage ? ` ${storage}` : ""}${
+      analytics ? " https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com" : ""
+    }`,
     "frame-src https://www.youtube-nocookie.com",
     "worker-src 'self'",
     "manifest-src 'self'",
@@ -51,24 +54,28 @@ const nextConfig: NextConfig = {
   },
 
   async headers() {
+    const csp = (analytics: boolean) => ({
+      key: "Content-Security-Policy",
+      value: contentSecurityPolicy(
+        process.env.NEXT_PUBLIC_API_URL,
+        process.env.NODE_ENV !== "production",
+        process.env.NEXT_PUBLIC_STORAGE_URL,
+        analytics,
+      ),
+    });
     return [
       {
         source: "/:path*",
         headers: [
-          {
-            key: "Content-Security-Policy",
-            value: contentSecurityPolicy(
-              process.env.NEXT_PUBLIC_API_URL,
-              process.env.NODE_ENV !== "production",
-              process.env.NEXT_PUBLIC_SUPABASE_URL,
-            ),
-          },
+          csp(false),
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           // Voice notes need the microphone on this origin only; nothing else is used.
           { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=(), payment=(), usb=()" },
         ],
       },
+      // The last rule that matches a page wins.
+      ...(process.env.NEXT_PUBLIC_GA_ID ? [{ source: "/", headers: [csp(true)] }] : []),
     ];
   },
 };

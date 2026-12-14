@@ -1,5 +1,6 @@
 -- 020: one copy of a file per plant, not one across both (red team round 4, batch 4).
--- NOT APPLIED to the live project. Owner's call: docs/status.md, Open work.
+-- NOT APPLIED to the live tables. Owner's call: docs/status.md, Open work.
+-- Plain PostgreSQL: DSQL takes one schema change at a time and no BEGIN/COMMIT around them, so adapt it first.
 --
 -- The showcase plant shares this table. With one unique hash across both, a manual a demo visitor
 -- uploads first can never be filed by the real plant. Until this runs, that upload is refused with a

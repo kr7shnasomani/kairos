@@ -26,7 +26,7 @@ log = structlog.get_logger(__name__)
 # single source cannot dominate the fused ordering on its own.
 _RRF_K = 60
 
-# Confirmed aliases change only when a human confirms one, so a short cache keeps a Supabase round
+# Confirmed aliases change only when a human confirms one, so a short cache keeps a DSQL round
 # trip off every search. ponytail: process-local TTL, stale for at most this long after a confirm.
 _ALIAS_TTL_SECONDS = 60.0
 _alias_cache: tuple[float, list[dict[str, str]]] = (0.0, [])
@@ -59,7 +59,7 @@ class SearchService:
         vector: VectorStoreService,
         engine: SearchEngineService,
         llm: LLMService,
-        supabase: Any = None,
+        db: Any = None,
     ):
         self.graph = graph
         self.vector = vector
@@ -67,7 +67,7 @@ class SearchService:
         self.llm = llm
         # Optional: without it, test-artifact filtering below is skipped (fails open, same as
         # corpus.document_rows itself) rather than breaking callers that predate this param.
-        self.supabase = supabase
+        self.db = db
 
     async def hybrid_search(
         self,
@@ -150,14 +150,14 @@ class SearchService:
         # edges (see services/corpus.py's module docstring) it was filling every result slot
         # with content-free "documented by" stubs before real evidence was ever ranked.
         file_names: dict[str, str] = {}
-        if self.supabase is not None:
+        if self.db is not None:
             all_ids = (
                 [h.get("document_id") for h in es_raw]
                 + [h.get("payload", {}).get("document_id") for h in qdrant_raw]
                 + [h.get("edge", {}).get("document_id") for h in graph_raw]
                 + [h.get("payload", {}).get("document_id") for h in quarantine_raw]
             )
-            rows = await document_rows(self.supabase, all_ids, columns="document_id, file_name, occurred_at, authority_level")
+            rows = await document_rows(self.db, all_ids, columns="document_id, file_name, occurred_at, authority_level")
             file_names = {r["document_id"]: r["file_name"] for r in rows if r.get("file_name")}
             # The level that ranks a hit and clears the safety gate is the vault's, never the index copy's;
             # a hit with no row is unverified. Graph hits keep their edge's own level (Neo4j, not an index).
@@ -217,14 +217,14 @@ class SearchService:
     async def confirmed_aliases(self) -> list[dict[str, str]]:
         """Confirmed alias → canonical rows, cached. Fails open to no expansion, never to an error."""
         global _alias_cache
-        if self.supabase is None:
+        if self.db is None:
             return []
         fetched_at, rows = _alias_cache
         if time.monotonic() - fetched_at < _ALIAS_TTL_SECONDS:
             return rows
         try:
             res = await asyncio.to_thread(
-                lambda: self.supabase.table("asset_alias_map")
+                lambda: self.db.table("asset_alias_map")
                 .select("alias, canonical_asset_id")
                 .eq("confirmed", True)
                 .execute()

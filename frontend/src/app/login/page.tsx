@@ -49,7 +49,7 @@ function LoginForm() {
     setSignedIn(!!getToken());
   }, []);
 
-  // Real login → POST /auth/login (Supabase). Stores tokens, then routes directly in.
+  // Real login → POST /auth/login. Stores tokens, then routes directly in.
   async function doLogin(em: string, pw: string, source: "form" | "demo") {
     if (busy) return;
     setError(null);

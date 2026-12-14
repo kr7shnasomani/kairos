@@ -15,16 +15,17 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from postgrest.exceptions import APIError
 
+from api.cloud import is_range_past_end
 from api.config import settings as app_settings
 from api.dependencies import (
     CurrentUserDep,
+    DbDep,
     ElasticsearchDep,
     Neo4jDep,
     QdrantDep,
     QuarantineItemIdDep,
     RedisDep,
     SettingsDep,
-    SupabaseDep,
     demo_llm_budget,
     require_role,
     site_scope,
@@ -46,7 +47,6 @@ from api.services import tenant
 from api.services.brief_engine import BriefEngine, raised_deviation_open
 from api.services.event_bus import EventBusService
 from api.services.identity import display_name, display_names
-from api.supabase_http import is_range_past_end
 from api.utils.failure_families import failure_family
 from workers.attribution import evaluate_outcome
 from workers.brief_assembly import assemble_brief
@@ -81,7 +81,7 @@ def _count_recurrences(prior_rows: list[dict], family: str, work_order_id: str |
     )
 
 
-async def _store_event(supabase, row: dict) -> None:
+async def _store_event(db, row: dict) -> None:
     """Insert an `operational_events` row; an identical re-post of the same event is a no-op.
 
     `event_id` is client-supplied, so an upsert would let any ingest role overwrite another
@@ -90,14 +90,14 @@ async def _store_event(supabase, row: dict) -> None:
     and carries on; anything else is a 409 and the stored row is left exactly as it was.
     """
     try:
-        await asyncio.to_thread(lambda: supabase.table("operational_events").insert(row).execute())
+        await asyncio.to_thread(lambda: db.table("operational_events").insert(row).execute())
     except APIError as exc:
         if exc.code != "23505":
             raise
     else:
         return
     stored = await asyncio.to_thread(
-        lambda: supabase.table("operational_events")
+        lambda: db.table("operational_events")
         .select("event_type, asset_id, site_id, payload")
         .eq("event_id", row["event_id"])
         .limit(1)
@@ -123,7 +123,7 @@ async def _store_event(supabase, row: dict) -> None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An event with this event_id already exists.")
 
 
-async def _canonical_asset(asset_id: str | None, driver, supabase, current_user: dict | None = None) -> str | None:
+async def _canonical_asset(asset_id: str | None, driver, db, current_user: dict | None = None) -> str | None:
     """The canonical id for an event's asset, accepting confirmed aliases ("P-101" → "EQ-101").
 
     Operational systems report the tag they know. Events used to be inserted with it verbatim, so an
@@ -138,7 +138,7 @@ async def _canonical_asset(asset_id: str | None, driver, supabase, current_user:
     from api.routers.assets import resolve_canonical_asset_id
     from api.services.graph import GraphService
 
-    canonical = await resolve_canonical_asset_id(asset_id, GraphService(driver), supabase)
+    canonical = await resolve_canonical_asset_id(asset_id, GraphService(driver), db)
     if not canonical or tenant.takes_real_tag(current_user, asset_id, canonical):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' is not registered.")
     site = site_scope(current_user, None) if current_user else None
@@ -159,11 +159,11 @@ async def _materialise_event_node(
 ) -> None:
     """Mirror an operational event into the graph as an `Event` node (Layer 4).
 
-    Events were written to Supabase only, so three of the six designed node types existed and
+    Events were written to DSQL only, so three of the six designed node types existed and
     `Event` — which already has two indexes declared for it in `init_schema.cypher` — was never
     written. Any traversal that wanted to reach an event had to leave the graph.
 
-    Supabase remains the system of record. `merge_event_node` swallows its own failures, so a
+    DSQL remains the system of record. `merge_event_node` swallows its own failures, so a
     Neo4j outage degrades the graph view without failing the ingest: losing the event entirely
     because a secondary store was down would be the worse trade.
     """
@@ -182,7 +182,7 @@ async def ingest_work_order(
     payload: WorkOrderEvent,
     current_user: IngestUserDep,
     redis: RedisDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
     qdrant: QdrantDep,
@@ -196,8 +196,8 @@ async def ingest_work_order(
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
     tenant.guard_recipient(current_user, payload.assigned_technician_id)
-    await tenant.guard_work_order(supabase, current_user, payload.work_order_id)
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, supabase, current_user)
+    await tenant.guard_work_order(db, current_user, payload.work_order_id)
+    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
     bus = EventBusService(redis, settings)
 
     # Scoped by work_order_id: two *different* work orders on one asset inside the window are
@@ -219,7 +219,7 @@ async def ingest_work_order(
     try:
         cutoff_90 = (datetime.now(UTC) - timedelta(days=90)).isoformat()
         prior_wos = await asyncio.to_thread(
-            lambda: supabase.table("operational_events")
+            lambda: db.table("operational_events")
             .select("payload")
             .eq("asset_id", payload.asset_id)
             .eq("event_type", "work_order_created")
@@ -233,7 +233,7 @@ async def ingest_work_order(
     except Exception as exc:
         log.warning("events.recurrence_detection_failed", error=str(exc))
 
-    await _store_event(supabase, {
+    await _store_event(db, {
         "event_id": payload.event_id,
         "event_type": payload.event_type,
         "source_system": payload.source_system,
@@ -253,14 +253,14 @@ async def ingest_work_order(
     stream_id = await bus.publish_work_order(event_dict)
 
     await asyncio.to_thread(
-        lambda sid=stream_id: supabase.table("operational_events")
+        lambda sid=stream_id: db.table("operational_events")
         .update({"redis_stream_id": sid})
         .eq("event_id", payload.event_id)
         .execute()
     )
 
     # Correlate with other events for the same asset within DEDUP_WINDOW_MINUTES
-    await bus.correlate_events(payload.asset_id, str(payload.event_id), payload.occurred_at, supabase)
+    await bus.correlate_events(payload.asset_id, str(payload.event_id), payload.occurred_at, db)
 
     # Delay brief assembly to allow correlated events (e.g. PTW) to arrive first; assembly reads
     # them back from operational_events. The slot is per work order: this brief goes to *this*
@@ -304,7 +304,7 @@ async def ingest_work_order(
     try:
         cutoff = (datetime.now(UTC) - timedelta(days=30)).isoformat()
         count_result = await asyncio.to_thread(
-            lambda: supabase.table("operational_events")
+            lambda: db.table("operational_events")
             .select("event_id", count="exact")
             .eq("asset_id", payload.asset_id)
             .eq("event_type", payload.event_type)
@@ -339,7 +339,7 @@ async def ingest_ptw(
     payload: PTWEvent,
     current_user: IngestUserDep,
     redis: RedisDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
     qdrant: QdrantDep,
@@ -355,7 +355,7 @@ async def ingest_ptw(
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
     tenant.guard_recipient(current_user, payload.issuing_engineer_id)
-    payload.asset_ids = [await _canonical_asset(a, driver, supabase, current_user) for a in payload.asset_ids]
+    payload.asset_ids = [await _canonical_asset(a, driver, db, current_user) for a in payload.asset_ids]
     bus = EventBusService(redis, settings)
     event_dict = payload.model_dump(mode="json")
     primary_asset_id = payload.asset_ids[0] if payload.asset_ids else None
@@ -368,7 +368,7 @@ async def ingest_ptw(
         log.info("events.ptw_deduplicated", event_id=payload.event_id, ptw_id=payload.ptw_id)
         return {"status": "deduplicated", "event_id": payload.event_id, "ptw_id": payload.ptw_id}
 
-    await _store_event(supabase, {
+    await _store_event(db, {
         "event_id": payload.event_id,
         "event_type": payload.event_type,
         "source_system": payload.source_system,
@@ -394,13 +394,13 @@ async def ingest_ptw(
     })
 
     await asyncio.to_thread(
-        lambda sid=stream_id: supabase.table("operational_events")
+        lambda sid=stream_id: db.table("operational_events")
         .update({"redis_stream_id": sid})
         .eq("event_id", payload.event_id)
         .execute()
     )
 
-    engine = BriefEngine(driver, qdrant, es, supabase, settings)
+    engine = BriefEngine(driver, qdrant, es, db, settings)
     brief = await engine.assemble_ptw_brief(payload)
     brief_id = await engine.deliver(brief, redis)
 
@@ -417,7 +417,7 @@ async def ingest_shift_handover(
     payload: ShiftHandoverEvent,
     current_user: IngestUserDep,
     redis: RedisDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
     qdrant: QdrantDep,
@@ -443,7 +443,7 @@ async def ingest_shift_handover(
 
     event_dict = payload.model_dump(mode="json")
 
-    await _store_event(supabase, {
+    await _store_event(db, {
         "event_id": payload.event_id,
         "event_type": payload.event_type,
         "source_system": payload.source_system,
@@ -462,7 +462,7 @@ async def ingest_shift_handover(
     stream_id = await bus.publish_shift_handover(event_dict)
 
     await asyncio.to_thread(
-        lambda sid=stream_id: supabase.table("operational_events")
+        lambda sid=stream_id: db.table("operational_events")
         .update({"redis_stream_id": sid})
         .eq("event_id", payload.event_id)
         .execute()
@@ -494,7 +494,7 @@ async def ingest_alarm(
     payload: AlarmEvent,
     current_user: IngestUserDep,
     redis: RedisDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
 ) -> dict:
@@ -502,7 +502,7 @@ async def ingest_alarm(
     site_scope(current_user, payload.site_id, write=True)
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, supabase, current_user)
+    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
     bus = EventBusService(redis, settings)
 
     # Keyed on alarm_id: a chattering instrument raising two *distinct* alarms on one asset is
@@ -514,7 +514,7 @@ async def ingest_alarm(
 
     event_dict = payload.model_dump(mode="json")
 
-    await _store_event(supabase, {
+    await _store_event(db, {
         "event_id": payload.event_id,
         "event_type": payload.event_type,
         "source_system": payload.source_system,
@@ -533,14 +533,14 @@ async def ingest_alarm(
     stream_id = await bus.publish(settings.REDIS_STREAM_ALARMS, event_dict)
 
     await asyncio.to_thread(
-        lambda sid=stream_id: supabase.table("operational_events")
+        lambda sid=stream_id: db.table("operational_events")
         .update({"redis_stream_id": sid})
         .eq("event_id", payload.event_id)
         .execute()
     )
 
     # Correlate alarm with other events for the same asset within DEDUP_WINDOW_MINUTES
-    await bus.correlate_events(payload.asset_id, str(payload.event_id), payload.occurred_at, supabase)
+    await bus.correlate_events(payload.asset_id, str(payload.event_id), payload.occurred_at, db)
 
     await bus.mark_seen(payload.asset_id, payload.event_type, business_id=alarm_key)
 
@@ -557,7 +557,7 @@ async def ingest_alarm(
 async def flag_deviation(
     payload: DeviationFlagEvent,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     redis: RedisDep,
     settings: SettingsDep,
     driver: Neo4jDep,
@@ -568,14 +568,14 @@ async def flag_deviation(
     """
     # A technician types the tag painted on the equipment, which may be an alias. Unresolved, the
     # flag froze no briefs (they are keyed by canonical id) and the insert could fail its FK.
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, supabase, current_user)
+    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
     # The reporter is the authenticated user, never a name the client sends: this flag freezes
     # every unacknowledged brief for the asset and only an engineer can lift it.
     reported_by = current_user.get("user_id", "unknown")
 
     deviation_sla = (datetime.now(UTC) + timedelta(hours=24)).isoformat()
     insert_result = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items").insert({
+        lambda: db.table("quarantine_items").insert({
             "asset_id": payload.asset_id,
             "content": payload.description,
             "input_type": "deviation_flag",
@@ -592,7 +592,7 @@ async def flag_deviation(
 
     # Freeze all unacknowledged briefs for this asset
     frozen_result = await asyncio.to_thread(
-        lambda: supabase.table("briefs")
+        lambda: db.table("briefs")
         .update({"delivery_frozen": True})
         .eq("asset_id", payload.asset_id)
         .is_("acknowledged_at", "null")
@@ -611,7 +611,7 @@ async def flag_deviation(
     })
 
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "deviation_flag_raised",
             "entity_type": "quarantine_item",
             "entity_id": item_id,
@@ -640,7 +640,7 @@ async def flag_deviation(
 async def resolve_deviation_flag(
     item_id: QuarantineItemIdDep,
     payload: DeviationFlagResolveRequest,
-    supabase: SupabaseDep,
+    db: DbDep,
     current_user: dict = Depends(require_role("engineer", "reliability", "admin")),
 ) -> dict:
     """
@@ -658,10 +658,10 @@ async def resolve_deviation_flag(
             detail="Confirming a deviation promotes the quarantine item, which only reliability or admin may do. "
                    "An engineer can dismiss it as not a deviation.",
         )
-    await tenant.guard_row(supabase, current_user, "quarantine_items", item_id)
+    await tenant.guard_row(db, current_user, "quarantine_items", item_id)
 
     result = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items")
+        lambda: db.table("quarantine_items")
         .select("item_id, review_status, asset_id, content")
         .eq("item_id", item_id)
         .eq("input_type", "deviation_flag")
@@ -679,7 +679,7 @@ async def resolve_deviation_flag(
 
     # Conditional: a confirm racing a dismiss each wrote its audit row (and a confirm its MoC).
     claim = await asyncio.to_thread(
-        lambda: supabase.table("quarantine_items").update({
+        lambda: db.table("quarantine_items").update({
             "review_status": payload.resolution,
             "reviewer_id": reviewer_id,
             "reviewed_at": now_iso,
@@ -690,9 +690,9 @@ async def resolve_deviation_flag(
 
     # Release the asset's briefs, unless another person's flag on it is still open: that flag holds them.
     unfrozen_count = 0
-    if asset_id and not await asyncio.to_thread(raised_deviation_open, supabase, asset_id):
+    if asset_id and not await asyncio.to_thread(raised_deviation_open, db, asset_id):
         unfreeze_result = await asyncio.to_thread(
-            lambda: supabase.table("briefs")
+            lambda: db.table("briefs")
             .update({"delivery_frozen": False})
             .eq("asset_id", asset_id)
             .eq("delivery_frozen", True)
@@ -705,7 +705,7 @@ async def resolve_deviation_flag(
     if payload.moc_warranted:
         moc_id = f"MOC-{shortuuid.uuid()[:8].upper()}"
         await asyncio.to_thread(
-            lambda mid=moc_id: supabase.table("moc_items").insert({
+            lambda mid=moc_id: db.table("moc_items").insert({
                 "moc_id": mid,
                 "asset_id": asset_id,
                 "description": f"Physical deviation confirmed: {item.get('content', '')}. {payload.notes or ''}".strip(),
@@ -716,7 +716,7 @@ async def resolve_deviation_flag(
         )
 
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "deviation_flag_resolved",
             "entity_type": "quarantine_item",
             "entity_id": item_id,
@@ -745,7 +745,7 @@ async def resolve_deviation_flag(
 @router.post("/plant-state", summary="Set plant operating state for a site", status_code=status.HTTP_202_ACCEPTED)
 async def set_plant_state(
     payload: PlantStateEvent,
-    supabase: SupabaseDep,
+    db: DbDep,
     # Admin only for real accounts (owner decision 2026-11-30): the state pauses briefs site-wide.
     # `demo` is named so the public demo keeps the showcase-only control its UI shows (the handler
     # fences a demo write to a showcase site). Mirrors ADMIN_VIEW_ROLES in use-role.ts.
@@ -761,7 +761,7 @@ async def set_plant_state(
     set_by = current_user.get("user_id", "unknown")
 
     await asyncio.to_thread(
-        lambda: supabase.table("plant_operating_states").insert({
+        lambda: db.table("plant_operating_states").insert({
             "site_id": payload.site_id,
             "state": payload.state,
             "set_by": set_by,
@@ -770,7 +770,7 @@ async def set_plant_state(
         }).execute()
     )
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "plant_state_changed",
             "entity_type": "site",
             "entity_id": payload.site_id,
@@ -789,7 +789,7 @@ async def set_plant_state(
         "site_id": payload.site_id,
         "site_name": tenant.SITE_NAMES.get(payload.site_id),
         "state": payload.state,
-        "set_by": await display_name(supabase, set_by) or set_by,
+        "set_by": await display_name(db, set_by) or set_by,
         "set_at": now_iso,
         "expires_at": payload.expires_at.isoformat() if payload.expires_at else None,
     }
@@ -800,7 +800,7 @@ async def ingest_tag_out(
     payload: TagOutEvent,
     current_user: IngestUserDep,
     redis: RedisDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
 ) -> dict:
@@ -810,7 +810,7 @@ async def ingest_tag_out(
     site_scope(current_user, payload.site_id, write=True)
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, supabase, current_user)
+    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
     bus = EventBusService(redis, settings)
 
     # Scoped by the event id: a second, different tag-out on the same asset inside the window is a
@@ -823,7 +823,7 @@ async def ingest_tag_out(
 
     event_dict = payload.model_dump(mode="json")
 
-    await _store_event(supabase, {
+    await _store_event(db, {
         "event_id": payload.event_id,
         "event_type": payload.event_type,
         "source_system": payload.source_system,
@@ -843,14 +843,14 @@ async def ingest_tag_out(
     stream_id = await bus.publish(settings.REDIS_STREAM_TAG_OUT, event_dict)
 
     await asyncio.to_thread(
-        lambda sid=stream_id: supabase.table("operational_events")
+        lambda sid=stream_id: db.table("operational_events")
         .update({"redis_stream_id": sid})
         .eq("event_id", payload.event_id)
         .execute()
     )
 
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "equipment_tag_out",
             "entity_type": "asset",
             "entity_id": payload.asset_id,
@@ -885,7 +885,7 @@ async def ingest_inspection_complete(
     payload: InspectionCompleteEvent,
     current_user: IngestUserDep,
     redis: RedisDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
 ) -> dict:
@@ -900,11 +900,11 @@ async def ingest_inspection_complete(
     site_scope(current_user, payload.site_id, write=True)
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, supabase, current_user)
+    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
 
     if payload.document_id:
         doc = await asyncio.to_thread(
-            lambda: supabase.table("documents")
+            lambda: db.table("documents")
             .select("document_id, document_type, access_tags")
             .eq("document_id", payload.document_id)
             .limit(1)
@@ -932,7 +932,7 @@ async def ingest_inspection_complete(
     # Recorded first, as the system of record: if the graph edge or the quarantine row below
     # fails, the event is already stored and a retry (`_store_event` accepts an
     # identical re-post) finishes the job.
-    await _store_event(supabase, {
+    await _store_event(db, {
         "event_id": payload.event_id,
         "event_type": payload.event_type,
         "source_system": payload.source_system,
@@ -983,11 +983,11 @@ async def ingest_inspection_complete(
     if payload.confidence < 0.7:
         # A retry after a later step failed re-ran this insert and left one review item per attempt.
         qi = await asyncio.to_thread(
-            lambda: supabase.table("quarantine_items").select("item_id")
+            lambda: db.table("quarantine_items").select("item_id")
             .eq("asset_id", payload.asset_id).eq("session_context->>event_id", payload.event_id).limit(1).execute()
         )
         if not qi.data:
-            qi = await asyncio.to_thread(lambda: supabase.table("quarantine_items").insert({
+            qi = await asyncio.to_thread(lambda: db.table("quarantine_items").insert({
                 "asset_id": payload.asset_id,
                 "content": f"Inspection {payload.inspection_type}: {payload.findings or payload.result}",
                 "input_type": "field_observation",
@@ -1014,14 +1014,14 @@ async def ingest_inspection_complete(
         stream_id = await bus.publish(settings.REDIS_STREAM_INSPECTIONS, event_dict)
 
     await asyncio.to_thread(
-        lambda sid=stream_id: supabase.table("operational_events")
+        lambda sid=stream_id: db.table("operational_events")
         .update({"redis_stream_id": sid})
         .eq("event_id", payload.event_id)
         .execute()
     )
 
     # Correlate with other events for same asset
-    await bus.correlate_events(payload.asset_id, str(payload.event_id), payload.occurred_at, supabase)
+    await bus.correlate_events(payload.asset_id, str(payload.event_id), payload.occurred_at, db)
 
     await bus.mark_seen(
         payload.asset_id, payload.event_type, business_id=f"{payload.asset_id}:{payload.inspection_type}"
@@ -1043,18 +1043,18 @@ async def ingest_inspection_complete(
 async def get_plant_state_endpoint(
     site_id: str,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     redis: RedisDep,
     settings: SettingsDep,
 ) -> dict:
     """Returns the active plant operating state for the operator dashboard banner."""
     site_id = site_scope(current_user, site_id)  # admin: any site; others: only their own
     bus = EventBusService(redis, settings)
-    state = await bus.get_plant_state(site_id, supabase)
+    state = await bus.get_plant_state(site_id, db)
     # Who set it and when, for the "Set by … · when" line. No row (or an expired one) means the site
     # is on its configured default, which nobody set.
     latest = await asyncio.to_thread(
-        lambda: supabase.table("plant_operating_states")
+        lambda: db.table("plant_operating_states")
         .select("state, set_by, set_at, expires_at")
         .eq("site_id", site_id)
         .order("set_at", desc=True)
@@ -1068,7 +1068,7 @@ async def get_plant_state_endpoint(
         "site_id": site_id,
         "site_name": tenant.SITE_NAMES.get(site_id),
         "state": state,
-        "set_by": await display_name(supabase, row.get("set_by")) or row.get("set_by"),
+        "set_by": await display_name(db, row.get("set_by")) or row.get("set_by"),
         "set_at": row.get("set_at"),
         "expires_at": row.get("expires_at"),
     }
@@ -1105,10 +1105,10 @@ def _matches_text(event: dict, q: str | None) -> bool:
     return q.lower() in hay
 
 
-def _events_query(supabase, current_user: dict, columns: str, event_type: str | None, since: str | None, *, count: bool = False):
+def _events_query(db, current_user: dict, columns: str, event_type: str | None, since: str | None, *, count: bool = False):
     """The feed's one scoped read: the caller's site (and the showcase sites when visible), newest first."""
     query = (
-        supabase.table("operational_events")
+        db.table("operational_events")
         .select(columns, count="exact" if count else None)
         .order("occurred_at", desc=True)
         .order("event_id")  # a tie-break, so a page boundary never repeats or skips a row
@@ -1121,7 +1121,7 @@ def _events_query(supabase, current_user: dict, columns: str, event_type: str | 
     return tenant.scope_site(query, current_user)
 
 
-def _scan_events(supabase, current_user: dict, event_type: str | None = None, since: str | None = None) -> list[dict]:
+def _scan_events(db, current_user: dict, event_type: str | None = None, since: str | None = None) -> list[dict]:
     """Every visible event, for filters a column cannot answer (derived priority, payload text).
 
     shortcut: filters and counts in Python over every visible row (hundreds today); store priority in
@@ -1130,7 +1130,7 @@ def _scan_events(supabase, current_user: dict, event_type: str | None = None, si
     rows: list[dict] = []
     while True:
         batch = (
-            _events_query(supabase, current_user, _FEED_COLUMNS, event_type, since)
+            _events_query(db, current_user, _FEED_COLUMNS, event_type, since)
             .range(len(rows), len(rows) + 999)
             .execute()
             .data or []
@@ -1155,12 +1155,12 @@ def _parse_since(occurred_after: str | None) -> str | None:
         ) from None
 
 
-async def _acknowledged_ids(supabase, user_id: str | None, event_ids: list[str]) -> set[str]:
+async def _acknowledged_ids(db, user_id: str | None, event_ids: list[str]) -> set[str]:
     """The events among `event_ids` the caller has acknowledged (`acknowledge_event` writes one audit row each)."""
     if not user_id or not event_ids:
         return set()
     rows = await asyncio.to_thread(
-        lambda: supabase.table("audit_log")
+        lambda: db.table("audit_log")
         .select("entity_id")
         .eq("action", "brief_acknowledged")
         .eq("entity_type", "event")
@@ -1174,7 +1174,7 @@ async def _acknowledged_ids(supabase, user_id: str | None, event_ids: list[str])
 @router.get("/", summary="List operational events")
 async def list_events(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     event_type: str | None = Query(None),
     priority: str | None = Query(None, pattern="^(critical|high|normal|low)$"),
     q: str | None = Query(None, max_length=100, description="Matches id, asset, type and the event's text"),
@@ -1187,14 +1187,14 @@ async def list_events(
     q = (q or "").strip() or None
     if priority or q:
         # Priority is derived and the text lives in the payload, so these filters need every row.
-        scanned = await asyncio.to_thread(_scan_events, supabase, current_user, event_type, since)
+        scanned = await asyncio.to_thread(_scan_events, db, current_user, event_type, since)
         matched = [e for e in scanned if _matches_text(e, q) and (
             not priority or event_priority(e.get("event_type"), e.get("payload")) == priority)]
         total, page = len(matched), matched[offset:offset + limit]
     else:
         try:
             result = await asyncio.to_thread(
-                lambda: _events_query(supabase, current_user, _FEED_COLUMNS, event_type, since, count=True)
+                lambda: _events_query(db, current_user, _FEED_COLUMNS, event_type, since, count=True)
                 .range(offset, offset + limit - 1)
                 .execute()
             )
@@ -1205,10 +1205,10 @@ async def list_events(
             # A range past the last row is PostgREST's PGRST103 (416): an empty page with the real
             # total, as the audit log does, not a 500.
             head = await asyncio.to_thread(
-                lambda: _events_query(supabase, current_user, "event_id", event_type, since, count=True).range(0, 0).execute()
+                lambda: _events_query(db, current_user, "event_id", event_type, since, count=True).range(0, 0).execute()
             )
             total, page = head.count or 0, []
-    acked = await _acknowledged_ids(supabase, current_user.get("user_id"), [e["event_id"] for e in page if e.get("event_id")])
+    acked = await _acknowledged_ids(db, current_user.get("user_id"), [e["event_id"] for e in page if e.get("event_id")])
     items = [
         {**e, "priority": event_priority(e.get("event_type"), e.get("payload")), "acknowledged": e.get("event_id") in acked}
         for e in page
@@ -1222,7 +1222,7 @@ SUMMARY_DAYS = 14
 @router.get("/summary", summary="Event counts by priority, type and day")
 async def event_summary(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     event_type: str | None = Query(None),
     priority: str | None = Query(None, pattern="^(critical|high|normal|low)$"),
     q: str | None = Query(None, max_length=100),
@@ -1235,7 +1235,7 @@ async def event_summary(
     chart follows all three. Days are the viewer's calendar days (`tz_offset`, UTC without it) and end
     today, so a quiet week shows as quiet and the Overview and Events charts count a day alike."""
     q = (q or "").strip() or None
-    rows = await asyncio.to_thread(_scan_events, supabase, current_user)
+    rows = await asyncio.to_thread(_scan_events, db, current_user)
     for e in rows:
         e["priority"] = event_priority(e.get("event_type"), e.get("payload"))
     texty = [e for e in rows if _matches_text(e, q)]
@@ -1267,12 +1267,12 @@ _PERSON_KEY = re.compile(r"_(id|by)$")
 async def get_event(
     event_id: str,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """Returns an operational event with its correlated events, priority, the caller's acknowledgement,
     the brief it triggered (when the caller may open it) and the people its payload names."""
     result = await asyncio.to_thread(
-        lambda: supabase.table("operational_events")
+        lambda: db.table("operational_events")
         .select("event_id, event_type, event_subtype, asset_id, site_id, occurred_at, payload, compound_event_id, redis_stream_id, received_at")
         .eq("event_id", event_id)
         .execute()
@@ -1289,7 +1289,7 @@ async def get_event(
         if not event.get("compound_event_id"):
             return []
         corr = await asyncio.to_thread(
-            lambda: supabase.table("operational_events")
+            lambda: db.table("operational_events")
             .select("event_id, event_type, occurred_at")
             .eq("compound_event_id", event["compound_event_id"])
             .neq("event_id", event_id)
@@ -1300,7 +1300,7 @@ async def get_event(
 
     async def briefs() -> list[dict]:
         rows = await asyncio.to_thread(
-            lambda: supabase.table("briefs")
+            lambda: db.table("briefs")
             .select("brief_id, recipient_user_id, requires_countersignature, created_at")
             .eq("trigger_event_id", event_id)
             .order("created_at")
@@ -1312,7 +1312,7 @@ async def get_event(
         if not user_id:
             return None
         rows = await asyncio.to_thread(
-            lambda: supabase.table("audit_log")
+            lambda: db.table("audit_log")
             .select("timestamp")
             .eq("action", "brief_acknowledged")
             .eq("entity_type", "event")
@@ -1325,7 +1325,7 @@ async def get_event(
 
     people_ids = [v for k, v in payload.items() if isinstance(v, str) and _PERSON_KEY.search(k)]
     corr, triggered, my_ack, people = await asyncio.gather(
-        correlated(), briefs(), ack(), display_names(supabase, [*people_ids, user_id]),
+        correlated(), briefs(), ack(), display_names(db, [*people_ids, user_id]),
     )
 
     recipients = _brief_recipients(current_user)
@@ -1336,7 +1336,7 @@ async def get_event(
     # Mirrors `acknowledge_event`: staff or a recipient, and the demo account only on the showcase plant.
     can_ack = my_ack is None and (tenant.has_role(current_user, *_INGEST_ROLES) or mine is not None)
     if can_ack and tenant.is_demo_user(current_user):
-        can_ack = await tenant.is_showcase_row(supabase, "operational_events", event_id) is not False
+        can_ack = await tenant.is_showcase_row(db, "operational_events", event_id) is not False
 
     return {
         **event,
@@ -1358,7 +1358,7 @@ async def acknowledge_event(
     event_id: str,
     payload: EventAck,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """
     Records cryptographically signed acknowledgment of a proactive brief.
@@ -1369,14 +1369,14 @@ async def acknowledge_event(
     audit trail the compliance role reads must not show acknowledgements the named person never made.
     """
     user_id = current_user.get("user_id", "unknown")
-    await tenant.guard_row(supabase, current_user, "operational_events", event_id)
+    await tenant.guard_row(db, current_user, "operational_events", event_id)
 
     # Each ack is a server-signed audit row, so it needs an event that exists on the caller's site
     # (same 404 as `get_event`) and a caller with a stake in it: staff, or the recipient of a brief
     # that event triggered. Otherwise any role could mint unlimited signed rows for any id.
     site = site_scope(current_user, None)
     event = await asyncio.to_thread(
-        lambda: supabase.table("operational_events")
+        lambda: db.table("operational_events")
         .select("event_id, site_id")
         .eq("event_id", event_id)
         .limit(1)
@@ -1386,7 +1386,7 @@ async def acknowledge_event(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Event '{event_id}' not found")
     if not tenant.has_role(current_user, *_INGEST_ROLES):
         brief = await asyncio.to_thread(
-            lambda: supabase.table("briefs")
+            lambda: db.table("briefs")
             .select("brief_id")
             .eq("trigger_event_id", event_id)
             .in_("recipient_user_id", _brief_recipients(current_user))
@@ -1400,7 +1400,7 @@ async def acknowledge_event(
     # ponytail: check-then-insert, so two simultaneous first acks can both write; a unique index
     # on audit_log would close that and is a schema change.
     prior = await asyncio.to_thread(
-        lambda: supabase.table("audit_log")
+        lambda: db.table("audit_log")
         .select("id")
         .eq("action", "brief_acknowledged")
         .eq("entity_id", event_id)
@@ -1414,7 +1414,7 @@ async def acknowledge_event(
     now = datetime.now(UTC).isoformat()
     signature = _sign_acknowledgment(app_settings.APP_SECRET_KEY, event_id, user_id, "acknowledged", now)
     await asyncio.to_thread(
-        lambda: supabase.table("audit_log").insert({
+        lambda: db.table("audit_log").insert({
             "action": "brief_acknowledged",
             "entity_type": "event",
             "entity_id": event_id,

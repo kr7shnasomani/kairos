@@ -16,11 +16,11 @@ None of these needs a running stack or a secret, and none writes to a store. Doc
 | Backend unit | The files in `tests/unit.txt` | Yes |
 | Frontend | Every `*.test.ts` and `*.test.tsx` | Yes |
 | Go connector | `backend/connectors` | Yes |
-| Backend integration | 15 files | Skipped: it needs its own Supabase project |
+| Backend integration | 15 files | No: it writes to real stores |
 
 ## The integration tests write to your stores
 
-🛑 `make test` and `make test-api` create and delete rows in the Supabase, Neo4j and Qdrant named in `.env`. That is the real data, and it has no backup.
+🛑 `make test` and `make test-api` create and delete rows in the AWS, Neo4j and Qdrant stores named in `.env`. That is the real data, and it has no backup.
 Run them only with an `.env` that points at throwaway stores.
 
 They need the stack running, and the test accounts from `make seed` (passwords: `KAIROS_SEED_PASSWORD_*` in `.env`). When a session ends, `tests/conftest.py` deletes what the
@@ -36,7 +36,7 @@ The first line of each test file says what it covers. Where to look first:
 
 | You changed | Run |
 |---|---|
-| Sign-in, roles, permissions | `test_sec_auth`, `test_sec_authz`, `test_authz_boundary`, `test_auth_cache` |
+| Sign-in, roles, permissions | `test_sec_auth`, `test_sec_authz`, `test_authz_boundary`, `test_auth_cache`, `test_cognito` |
 | Who sees the showcase plant | `test_tenant_isolation`, `test_showcase_dataset` |
 | Upload, OCR, extraction | `test_ingestion_formats`, `test_extraction_path`, `test_ocr_review_release`, `test_ner_parse`, `test_sec_documents` |
 | P&ID drawings | `test_pid`, `test_topology_verify`, `test_ot_coverage` |
@@ -74,3 +74,4 @@ The first line of each test file says what it covers. Where to look first:
 
 `tests.yml` runs `make test-unit` and the benchmark grader's self-check. `lint.yml` runs the Python and Go linters and the Go tests. `frontend.yml` runs the frontend's
 linter, type check, tests and build. `deps-audit.yml` checks packages for known faults. All are in `.github/workflows/`.
+The first three run on a pull request, and on a push to `main` as the first part of `deploy.yml`, which deploys only when they pass ([`DEPLOY.md`](DEPLOY.md#16-deploy-on-push)).

@@ -44,7 +44,7 @@ flowchart TB
     CORE["Application core<br/>FastAPI · OPA · Auth"]
     ORCH["Async orchestration<br/>Temporal · Celery · Go connector"]
     SVC["Intelligence services<br/>Perception · Synthesis · Governance"]
-    DATA[("Knowledge and data stores<br/>Neo4j · Qdrant · Elasticsearch · Aurora DSQL · Supabase")]
+    DATA[("Knowledge and data stores<br/>Neo4j · Qdrant · Elasticsearch · Aurora DSQL · S3 · Cognito")]
     EXT["Model plane<br/>Nebius · NVIDIA NIM · Groq · Jina"]
     HUM(["Human authority<br/>review · promote · sign off"])
     OBS["Observability<br/>OTEL to Grafana Cloud"]
@@ -282,7 +282,7 @@ flowchart LR
     NEO[("Neo4j Aura<br/>temporal graph")]
     QD[("Qdrant Cloud<br/>vectors")]
     ES[("Elasticsearch<br/>exact match")]
-    SUPA[("Aurora DSQL: tables<br/>Supabase: Auth · Storage")]
+    SUPA[("Aurora DSQL: tables<br/>S3: files · Cognito: login")]
 
     N1["6 node types · every KNOWLEDGE_EDGE carries all six:<br/>valid_from · valid_to · authority_level<br/>document_id · confidence · verification_status"]
     Q1["payload indexes are mandatory<br/>a filter without one returns 400, silently"]

@@ -92,7 +92,7 @@ class _DocQuery:
         return r
 
 
-class _DocSupabase:
+class _DocDb:
     def __init__(self, rows):
         self._rows = rows
 
@@ -103,7 +103,7 @@ class _DocSupabase:
 async def test_source_gets_a_real_title_and_vault_link():
     """An operator saw `title: "DOC-CPLLSP2QYWUN"` and `vault_url: null` — an opaque id with no
     way to open the document from a point-of-action surface."""
-    sb = _DocSupabase([{
+    sb = _DocDb([{
         "document_id": "DOC-1", "file_name": "ptw_v247.pdf",
         "document_type": "ptw", "vault_url": "https://vault/ptw_v247.pdf",
     }])
@@ -118,7 +118,7 @@ async def test_lookup_failure_keeps_the_citation():
     """A brief with a terse id still beats a brief with no provenance."""
     class _Broken:
         def table(self, _n):
-            raise RuntimeError("supabase down")
+            raise RuntimeError("database down")
 
     s = (await _resolve_source_documents(_Broken(), _sources_from_graph([_edge()])))[0]
     assert s.document_id == "DOC-1"
@@ -149,10 +149,10 @@ async def _value(v):
     return v
 
 
-def _engine(supabase=None, **methods):
+def _engine(db=None, **methods):
     """A BriefEngine with no clients; each named query is replaced by a coroutine returning its value."""
     engine = object.__new__(brief_engine.BriefEngine)
-    engine.supabase = supabase
+    engine.db = db
     for name, value in methods.items():
         setattr(engine, name, lambda *_a, _v=value, **_k: _value(_v))
     return engine
@@ -185,7 +185,7 @@ async def test_inspection_brief_cites_the_assets_documents_but_never_a_test_file
         {"document_id": "DOC-1", "file_name": "oem_manual.pdf", "document_type": "oem_manual", "vault_url": None},
         {"document_id": "DOC-T", "file_name": "test_qa_submission_20260914.txt", "document_type": "procedure", "vault_url": None},
     ]
-    engine = _engine(_DocSupabase(rows), _get_failure_timeline=[], _get_last_inspection=[], _get_asset_compliance_obligations=[])
+    engine = _engine(_DocDb(rows), _get_failure_timeline=[], _get_last_inspection=[], _get_asset_compliance_obligations=[])
 
     class _Graph:
         async def get_asset_knowledge_at(self, _asset_id):
@@ -240,7 +240,7 @@ async def test_handover_conflicts_are_scoped_to_the_plant():
             return type("R", (), {"data": []})()
 
     engine = object.__new__(brief_engine.BriefEngine)
-    engine.supabase = type("SB", (), {"table": lambda self, _n: _Q()})()
+    engine.db = type("SB", (), {"table": lambda self, _n: _Q()})()
     await engine._get_open_conflicts(None, plant_site="SITE_DEMO")
     await engine._get_open_conflicts(None, plant_site="SITE_001")
     assert calls[0] == ("like", "asset_id", "DEMO-*")

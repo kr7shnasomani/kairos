@@ -4,10 +4,10 @@ from api.services.timeline import merge_timeline
 
 
 def test_the_same_event_from_both_stores_appears_once_with_its_description():
-    supabase = [{"event_id": "E1", "occurred_at": "2026-09-13T14:30:25+00:00", "description": "Seal weep", "source": "operational_events"}]
+    db = [{"event_id": "E1", "occurred_at": "2026-09-13T14:30:25+00:00", "description": "Seal weep", "source": "operational_events"}]
     neo4j = [{"event_id": "E1", "occurred_at": "2026-09-13T14:30:25", "description": "", "source": "neo4j"}]
 
-    timeline = merge_timeline(supabase, neo4j)
+    timeline = merge_timeline(db, neo4j)
 
     assert len(timeline) == 1
     assert timeline[0]["description"] == "Seal weep"
@@ -92,7 +92,7 @@ class _LLM:
 
 
 def _agent(llm, **kw):
-    agent = RcaAgent(llm=llm, graph=None, vector_store=None, supabase=None, settings=None, user={"role": "engineer"},
+    agent = RcaAgent(llm=llm, graph=None, vector_store=None, db=None, settings=None, user={"role": "engineer"},
                      asset_id="EQ-101", asset_class="centrifugal_pump", site_pin=None, include_quarantine=False)
     for name, fn in kw.items():
         setattr(agent, name, fn)
@@ -177,7 +177,7 @@ class _SB:
 async def test_sister_equipment_comes_from_the_same_plant_as_the_asset():
     for asset, expected in (("EQ-101", [("not_",), ("like", "asset_id", "DEMO-*")]), ("DEMO-P-1101A", [("like", "asset_id", "DEMO-*")])):
         sb = _SB()
-        agent = RcaAgent(llm=None, graph=None, vector_store=None, supabase=sb, settings=None, user={"role": "demo"},
+        agent = RcaAgent(llm=None, graph=None, vector_store=None, db=sb, settings=None, user={"role": "demo"},
                          asset_id=asset, asset_class="centrifugal_pump", site_pin=None, include_quarantine=False)
         inv = rca_agent.Investigation(timeline=[], evidence=[])
         await agent._tool_sister_assets(inv, "SEAL-FAIL", _dt(2026, 7, 15, tzinfo=_UTC))
@@ -201,7 +201,7 @@ def test_the_window_ends_with_the_incident_day():
 
 async def test_failure_history_stops_at_the_incident_day_and_orders_on_one_clock():
     sb = _SB()
-    agent = RcaAgent(llm=None, graph=None, vector_store=None, supabase=sb, settings=None, user={"role": "engineer"},
+    agent = RcaAgent(llm=None, graph=None, vector_store=None, db=sb, settings=None, user={"role": "engineer"},
                      asset_id="EQ-101", asset_class="pump", site_pin=None, include_quarantine=False)
     inv = rca_agent.Investigation(timeline=[
         {"event_id": "B", "occurred_at": "2026-07-15T01:00:00+00:00"},

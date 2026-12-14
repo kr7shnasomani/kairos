@@ -26,13 +26,10 @@ def escalate_overdue() -> dict:
 
 
 async def _escalate() -> dict:
-    from supabase import create_client
-
-    from api.config import Settings
+    from api.cloud import connect
     from api.services.sla_service import SLAService
 
-    settings = Settings()
-    supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
-    result = await SLAService.check_and_escalate(supabase)
+    db = connect()
+    result = await SLAService.check_and_escalate(db)
     log.info("sla_escalation.ran", **result)
     return result

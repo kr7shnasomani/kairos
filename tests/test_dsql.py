@@ -1,4 +1,4 @@
-"""Service-free: the DSQL layer turns the Supabase client's requests into the right SQL and replies like PostgREST.
+"""Service-free: the DSQL layer turns the query builder's requests into the right SQL and replies like PostgREST.
 
 A fake database records each statement and answers with canned rows, so these tests pin the SQL, the bound
 values, the refusals and the error codes. `asyncpg` never opens a connection here.
@@ -15,12 +15,11 @@ from types import SimpleNamespace
 import asyncpg
 import httpx
 import pytest
-from postgrest._sync.client import SyncPostgrestClient
 from postgrest.exceptions import APIError
 
 from api import dsql
 from api.services import corpus, tenant
-from api.supabase_http import is_range_past_end
+from api.cloud import connect, is_range_past_end
 
 T = {
     "briefs": dsql.Table({"brief_id": "uuid", "asset_id": "text", "payload": "jsonb", "created_at": "timestamp with time zone"}, ["brief_id"]),
@@ -55,9 +54,7 @@ def db(monkeypatch):
 
 @pytest.fixture
 def table(db):
-    client = SyncPostgrestClient("https://x.supabase.co/rest/v1", http_client=httpx.Client(
-        base_url="https://x.supabase.co/rest/v1", transport=dsql.DsqlTransport()))
-    return client.from_
+    return connect().table
 
 
 def _where(db) -> str:
@@ -76,7 +73,7 @@ def test_a_read_binds_every_value_and_caps_the_page(table, db):
 
 
 @pytest.mark.parametrize(("asked", "got"), [(5, 5), (5000, 1000)])
-def test_a_page_is_never_longer_than_supabase_allows(table, db, asked, got):
+def test_a_page_is_never_longer_than_1000_rows(table, db, asked, got):
     table("briefs").select("*").limit(asked).execute()
     assert f"LIMIT {got} OFFSET 0" in db.calls[-1][0]
 
@@ -328,28 +325,7 @@ def test_a_connection_that_died_while_idle_costs_nothing(pool, monkeypatch):
     assert len(second.sent) == 1
 
 
-# --- the switch, and the tables ------------------------------------------------------------
-
-
-@pytest.mark.parametrize("endpoint", ["", "abc.dsql.ap-south-1.on.aws"])
-def test_one_setting_picks_the_database(monkeypatch, endpoint):
-    from api import config
-
-    monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace(DSQL_ENDPOINT=endpoint))
-    session = SyncPostgrestClient("https://x.supabase.co/rest/v1", headers={"apikey": "k"}).session
-    assert isinstance(session._transport, dsql.DsqlTransport) is bool(endpoint)
-
-
-@pytest.mark.parametrize("module", [
-    *(f"workers.{m}" for m in ("attribution", "brief_assembly", "extraction", "model_validation", "offboarding",
-                               "sla_escalation", "voice_transcription")),
-    "workflows.document_pipeline", "workflows.elicitation_workflow",
-])
-def test_every_worker_goes_through_the_switch(module):
-    """In a process of its own: a worker whose client missed the switch would write to the old database."""
-    check = f"import {module}; from postgrest._sync.client import SyncPostgrestClient as C; assert C.__init__._http1"
-    done = subprocess.run([sys.executable, "-c", check], capture_output=True, text=True, timeout=60, check=False)
-    assert done.returncode == 0, done.stderr[-500:]
+# --- the login, and the tables ------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("user", "action"), [("", "DbConnect"), ("admin", "DbConnectAdmin")])

@@ -35,9 +35,9 @@ def test_cache_expiry_bounds_revocation_staleness(monkeypatch):
     assert deps._auth_cache_get("tok-exp") is None        # re-verify (revocation catches up)
 
 
-def test_concurrent_checks_of_one_token_share_one_supabase_call(monkeypatch):
+def test_concurrent_checks_of_one_token_share_one_cognito_call(monkeypatch):
     # A page load sends ~20 requests with one token. On a cache miss each used to make its own
-    # Supabase round-trip, which queued the overview's reads past the client's 4 s timeout.
+    # Cognito round-trip, which queued the overview's reads past the client's 4 s timeout.
     import asyncio
     import threading
     from types import SimpleNamespace
@@ -54,7 +54,7 @@ def test_concurrent_checks_of_one_token_share_one_supabase_call(monkeypatch):
         user = SimpleNamespace(id="u-1", email="u@kairos.local", app_metadata={"role": "engineer"})
         return SimpleNamespace(user=user)
 
-    monkeypatch.setattr(deps, "create_client", lambda *a, **k: SimpleNamespace(auth=SimpleNamespace(get_user=get_user)))
+    monkeypatch.setattr(deps, "connect", lambda *a, **k: SimpleNamespace(auth=SimpleNamespace(get_user=get_user)))
     settings = Settings(_env_file=None, AUTH_CACHE_TTL_SECONDS=0)  # no cache: only the sharing can dedupe
 
     async def burst():
@@ -66,7 +66,7 @@ def test_concurrent_checks_of_one_token_share_one_supabase_call(monkeypatch):
     assert deps._verifying == {}  # nothing left behind once the check is done
 
 
-def test_a_supabase_outage_answers_503_for_the_whole_burst_not_401(monkeypatch):
+def test_a_cognito_outage_answers_503_for_the_whole_burst_not_401(monkeypatch):
     # A transport error used to read as "token rejected": every request of the page got a 401 and
     # the frontend signed the user out. Unavailable is not invalid, and nothing is cached as rejected.
     import asyncio
@@ -80,9 +80,9 @@ def test_a_supabase_outage_answers_503_for_the_whole_burst_not_401(monkeypatch):
     deps._rejected_tokens.clear()
 
     def get_user(_token):
-        raise ConnectionError("supabase unreachable")
+        raise ConnectionError("database unreachable")
 
-    monkeypatch.setattr(deps, "create_client", lambda *a, **k: SimpleNamespace(auth=SimpleNamespace(get_user=get_user)))
+    monkeypatch.setattr(deps, "connect", lambda *a, **k: SimpleNamespace(auth=SimpleNamespace(get_user=get_user)))
     settings = Settings(_env_file=None, AUTH_CACHE_TTL_SECONDS=0)
 
     async def burst():

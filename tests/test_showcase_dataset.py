@@ -443,7 +443,7 @@ def test_redate_is_off_by_default_and_only_runs_from_the_flag(monkeypatch):
 # --- the reset: the only delete, and it cannot reach a real row --------------------------------------
 
 class _Mem:
-    """A tiny in-memory Supabase: select and delete with like/in_/eq filters. A delete with NO filter raises,
+    """A tiny in-memory DSQL: select and delete with like/in_/eq filters. A delete with NO filter raises,
     which is exactly the mistake the reset must never make."""
 
     def __init__(self, tables):
@@ -567,18 +567,10 @@ def test_the_demo_account_is_moved_to_the_showcase_site_keeping_its_role():
     updates = []
     user = SimpleNamespace(app_metadata={"role": "demo", "site_id": "SITE_001", "name": "Demo Visitor"})
 
-    class Admin:
-        @staticmethod
-        def get_user_by_id(uid):
-            return SimpleNamespace(user=user)
-
-        @staticmethod
-        def update_user_by_id(uid, attrs):
-            updates.append((uid, attrs))
-
-    sb = SimpleNamespace(auth=SimpleNamespace(admin=Admin))
+    sb = SimpleNamespace(auth=SimpleNamespace(
+        get_user_by_id=lambda _uid: SimpleNamespace(user=user), update_user=lambda uid, change: updates.append((uid, change))))
     assert load_showcase.set_demo_site(sb, "u-1") is True
-    assert updates == [("u-1", {"app_metadata": {"role": "demo", "site_id": SITE_A, "name": "Demo Visitor"}})]
+    assert updates == [("u-1", {"site_id": SITE_A})]  # the one field; role and name are not touched
 
     user.app_metadata = {"role": "demo", "site_id": SITE_A}
     updates.clear()
@@ -589,7 +581,7 @@ def test_the_seeded_demo_user_lives_on_the_showcase_site():
     from scripts.seed_users import TEST_USERS as USERS
 
     demo = next(u for u in USERS if u["email"] == "demo@kairos.local")
-    assert demo["app_metadata"]["site_id"] == SITE_A and demo["app_metadata"]["role"] == "demo"
+    assert demo["metadata"]["site_id"] == SITE_A and demo["metadata"]["role"] == "demo"
 
 
 SNAPSHOT_USER = "00000000-0000-0000-0000-00000000de40"
@@ -727,13 +719,13 @@ async def test_the_graph_endpoint_builds_a_network_and_hides_test_documents(monk
                 "events": [{"event_id": "E1", "event_type": "work_order_created"}],
             }
 
-    async def canonical(asset_id, graph, supabase):
+    async def canonical(asset_id, graph, db):
         return asset_id
 
     async def allowed(graph, asset_id, user):
         return {}
 
-    async def rows(supabase, ids):
+    async def rows(db, ids):
         return [{"document_id": "DOC-1", "file_name": "SOP-pump.pdf"}, {"document_id": "DOC-2", "file_name": "datasheet.pdf"},
                 {"document_id": "DOC-3", "file_name": "ann_test_scratch.pdf"}]
 

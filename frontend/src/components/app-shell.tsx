@@ -225,7 +225,7 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
 
       <GovernorPill userId={user?.user_id} />
 
-      {/* Account lives at the foot of the rail, as in Linear / Vercel / Notion.
+      {/* Account lives at the foot of the rail, as in Linear / Notion.
           Settings, System Health (admins) and sign-out are inside the menu it opens. */}
       <div className="mx-3 mb-3 mt-2 flex items-center gap-2 border-t border-line pt-3">
       {actions ? (
@@ -382,7 +382,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       } else if (token) {
         const profile = await getMe();
         if (!alive) return;
-        // A token exists but is stale/expired (e.g. Supabase JWT past its 1h TTL). Don't silently
+        // A token exists but is stale/expired (past its one hour). Don't silently
         // fall back to the engineer dev-default: that reads as a surprise account switch
         // (field_worker to engineer) and hides field nav. The no-token demo bypass is untouched.
         if (!profile) return noProfile();

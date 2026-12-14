@@ -8,6 +8,9 @@ vi.mock("./landing-fonts", () => ({
   dmSans: { variable: "--font-dm" },
 }));
 
+// Marks what next/link renders: such a link keeps the document, and Google's script in it, on the next page.
+vi.mock("next/link", () => ({ default: (props: object) => <a data-keeps-document {...props} /> }));
+
 import Home from "./page";
 
 describe("Home", () => {
@@ -43,6 +46,12 @@ describe("Home", () => {
 
     // …and the path into the page itself is still there, unchanged.
     expect(screen.getByRole("link", { name: /see how it works/i })).toHaveAttribute("href", "#how");
+  });
+
+  it("leaves for the sign-in page and the docs with a full page load, so Google's script stays behind", () => {
+    const { container } = render(<Home />);
+    expect(container.querySelector('a[href="/login"]')).not.toBeNull();
+    expect(container.querySelectorAll("[data-keeps-document]")).toHaveLength(0);
   });
 
   // Readers who did not already know the domain could not tell what Kairos was.

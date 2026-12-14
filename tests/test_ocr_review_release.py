@@ -5,15 +5,14 @@ import pytest
 from api.config import settings
 from api.routers.documents import release_workflow_params, vault_storage_path
 
-BUCKET = settings.SUPABASE_STORAGE_BUCKET
-URL = f"https://x.supabase.co/storage/v1/object/authenticated/{BUCKET}/oem_manual/DOC-1/bulletin scan.png"
+URL = "https://files.example/object/authenticated/kairos-vault/oem_manual/DOC-1/bulletin scan.png"
 
 
 def test_the_vault_path_is_recovered_from_the_stored_url():
     assert vault_storage_path(URL) == "oem_manual/DOC-1/bulletin scan.png"
 
 
-@pytest.mark.parametrize("url", [None, "", "https://x.supabase.co/storage/v1/object/public/other/file.png"])
+@pytest.mark.parametrize("url", [None, "", "https://files.example/object/public/other/file.png"])
 def test_an_unrecognised_url_yields_no_path(url):
     assert vault_storage_path(url) is None
 
@@ -95,7 +94,7 @@ from workflows import document_pipeline as pipeline  # noqa: E402
 
 
 class _DB:
-    """Supabase stand-in: `rows[table]` for a read; an update returns the row it would change, filtered
+    """DSQL stand-in: `rows[table]` for a read; an update returns the row it would change, filtered
     on `pipeline_stage` the way PostgREST does, and is recorded."""
 
     def __init__(self, **rows):
@@ -197,7 +196,7 @@ async def test_a_document_replaced_while_being_read_ends_up_closed(monkeypatch, 
             done.append(("es", id))
 
     db = _DB(documents=[{"status": status, "access_tags": {}}], extraction_jobs=[{"job_id": "job-1", "pipeline_stage": "indexing"}])
-    monkeypatch.setattr(pipeline, "_get_supabase", lambda: db)
+    monkeypatch.setattr(pipeline, "_get_db", lambda: db)
     for getter in ("_get_neo4j_driver", "_get_qdrant_client"):
         monkeypatch.setattr(pipeline, getter, lambda: None)
     monkeypatch.setattr(pipeline, "_get_es_client", Es)
@@ -235,8 +234,8 @@ def test_a_release_accepts_text_never_a_missing_page(monkeypatch):
             return {"text": "page 1", "page_unread": 2, "page_count": 3, "overall_confidence": 0.95}
 
     db = _DB(extraction_jobs=[{"job_id": "j", "pipeline_stage": "ocr_running"}])
-    db.storage = SimpleNamespace(from_=lambda _b: SimpleNamespace(download=lambda _p: b"x"))
-    monkeypatch.setattr(pipeline, "_get_supabase", lambda: db)
+    db.vault = SimpleNamespace(download=lambda _p: b"x")
+    monkeypatch.setattr(pipeline, "_get_db", lambda: db)
     monkeypatch.setattr(pipeline, "_get_redis", lambda: SimpleNamespace(xadd=lambda *_a: None))
     monkeypatch.setattr("api.services.ocr.OCRService", Ocr)
     out = asyncio.run(pipeline.run_ocr("DOC-1", "p", "image/png", "j", "oem_manual", "reliability-7"))

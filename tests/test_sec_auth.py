@@ -21,7 +21,6 @@ from api.config import Settings, get_settings
 from api.dependencies import resolve_token
 from api.routers import auth as auth_router
 from api.routers import health as health_router
-from scripts import migrate_roles_to_app_metadata as migrate
 from scripts import seed_users
 
 PROD_SAFE = dict(
@@ -30,8 +29,7 @@ PROD_SAFE = dict(
     APP_SECRET_KEY="prod-secret",
     INTERNAL_API_KEY="prod-internal-key",
     NEO4J_PASSWORD="prod-neo4j-pw",
-    SUPABASE_SERVICE_ROLE_KEY="svc",
-    SUPABASE_JWT_SECRET="jwt",
+    DSQL_ENDPOINT="d", S3_VAULT_HOST="b", COGNITO_USER_POOL_ID="p", COGNITO_CLIENT_ID="c",
     MOC_WEBHOOK_SECRET="hook",
 )
 
@@ -45,7 +43,7 @@ def _settings(**over) -> Settings:
 # =============================================================================
 
 
-def _fake_supabase(user):
+def _fake_db(user):
     auth = SimpleNamespace(get_user=lambda token: SimpleNamespace(user=user))
     return lambda *a, **k: SimpleNamespace(auth=auth)
 
@@ -55,22 +53,21 @@ def _user(app=None, meta=None):
 
 
 def test_role_and_site_come_from_app_metadata(monkeypatch):
-    monkeypatch.setattr(deps, "create_client", _fake_supabase(_user({"role": "engineer", "site_id": "SITE_9"})))
+    monkeypatch.setattr(deps, "connect", _fake_db(_user({"role": "engineer", "site_id": "SITE_9"})))
     out = asyncio.run(resolve_token("tok", _settings()))
     assert (out["role"], out["site_id"]) == ("engineer", "SITE_9")
 
 
 def test_self_edited_user_metadata_cannot_grant_a_role(monkeypatch):
-    # The exploit: PUT /auth/v1/user {"data": {"role": "admin", "site_id": "X"}} as yourself.
     monkeypatch.setattr(
-        deps, "create_client", _fake_supabase(_user(app={}, meta={"role": "admin", "site_id": "SITE_X"}))
+        deps, "connect", _fake_db(_user(app={}, meta={"role": "admin", "site_id": "SITE_X"}))
     )
     # No app_metadata role means no access at all (it used to fall back to field_worker).
     assert asyncio.run(resolve_token("tok", _settings())) is None
 
 
-def test_a_token_supabase_calls_invalid_is_not_reverified_for_a_while(monkeypatch):
-    from supabase_auth.errors import AuthInvalidJwtError
+def test_a_token_cognito_calls_invalid_is_not_reverified_for_a_while(monkeypatch):
+    from api.cognito import AuthInvalidJwtError
 
     deps._auth_cache.clear()
     deps._rejected_tokens.clear()
@@ -82,7 +79,7 @@ def test_a_token_supabase_calls_invalid_is_not_reverified_for_a_while(monkeypatc
             raise AuthInvalidJwtError("invalid JWT")
         return SimpleNamespace(auth=SimpleNamespace(get_user=get_user))
 
-    monkeypatch.setattr(deps, "create_client", _invalid)
+    monkeypatch.setattr(deps, "connect", _invalid)
     assert asyncio.run(resolve_token("bad-tok", _settings())) is None
     assert asyncio.run(resolve_token("bad-tok", _settings())) is None
     assert calls == ["bad-tok"]
@@ -94,9 +91,9 @@ def test_a_network_failure_is_not_cached_as_a_rejection(monkeypatch):
     deps._rejected_tokens.clear()
 
     def _down(*a, **k):
-        raise ConnectionError("supabase unreachable")
+        raise ConnectionError("database unreachable")
 
-    monkeypatch.setattr(deps, "create_client", _down)
+    monkeypatch.setattr(deps, "connect", _down)
     # Unavailable, not invalid: a 503 the client retries, never a 401 that signs the user out.
     with pytest.raises(deps.AuthUnavailable):
         asyncio.run(resolve_token("good-tok", _settings()))
@@ -106,8 +103,8 @@ def test_a_network_failure_is_not_cached_as_a_rejection(monkeypatch):
 def test_user_metadata_cannot_override_app_metadata(monkeypatch):
     monkeypatch.setattr(
         deps,
-        "create_client",
-        _fake_supabase(_user(app={"role": "compliance", "site_id": "S1"}, meta={"role": "admin"})),
+        "connect",
+        _fake_db(_user(app={"role": "compliance", "site_id": "S1"}, meta={"role": "admin"})),
     )
     assert asyncio.run(resolve_token("tok", _settings()))["role"] == "compliance"
 
@@ -115,51 +112,8 @@ def test_user_metadata_cannot_override_app_metadata(monkeypatch):
 def test_missing_app_metadata_is_no_access(monkeypatch):
     """Least privilege is none: a token with no role (a re-enabled signup, an anonymous sign-in, an
     OAuth identity) used to become field_worker and could search, read briefs and synthesize."""
-    monkeypatch.setattr(deps, "create_client", _fake_supabase(_user(app=None, meta=None)))
+    monkeypatch.setattr(deps, "connect", _fake_db(_user(app=None, meta=None)))
     assert asyncio.run(resolve_token("tok", _settings())) is None
-
-
-# =============================================================================
-# H1: migration script is additive and dry-run by default
-# =============================================================================
-
-
-def test_plan_copies_missing_keys_without_overwriting():
-    u = _user(app={"provider": "email", "role": "engineer"}, meta={"role": "admin", "site_id": "SITE_001"})
-    assert migrate.plan_for(u) == {"provider": "email", "role": "engineer", "site_id": "SITE_001"}
-
-
-def test_plan_skips_unknown_roles_and_noops():
-    assert migrate.plan_for(_user(app={}, meta={"role": "superuser"})) is None
-    assert migrate.plan_for(_user(app={"role": "admin", "site_id": "S"}, meta={"role": "admin"})) is None
-    assert migrate.plan_for(_user(app=None, meta=None)) is None
-
-
-class _FakeAdmin:
-    def __init__(self, users):
-        self.users, self.updates = users, []
-
-    def list_users(self, page=None, per_page=None):
-        return self.users if page == 1 else []
-
-    def update_user_by_id(self, uid, attrs):
-        self.updates.append((uid, attrs))
-
-
-def _run_migration(monkeypatch, argv):
-    admin = _FakeAdmin([_user(app={}, meta={"role": "reliability", "site_id": "SITE_001", "name": "R"})])
-    monkeypatch.setattr(migrate, "create_client", lambda *a, **k: SimpleNamespace(auth=SimpleNamespace(admin=admin)))
-    assert migrate.main(argv) == 0
-    return admin
-
-
-def test_migration_dry_run_writes_nothing(monkeypatch):
-    assert _run_migration(monkeypatch, []).updates == []
-
-
-def test_migration_apply_writes_app_metadata_only(monkeypatch):
-    updates = _run_migration(monkeypatch, ["--apply"]).updates
-    assert updates == [("u-1", {"app_metadata": {"role": "reliability", "site_id": "SITE_001", "name": "R"}})]
 
 
 # =============================================================================
@@ -176,11 +130,11 @@ def test_internal_key_uses_compare_digest(monkeypatch):
 
 
 def test_internal_key_mismatch_and_non_ascii_do_not_authenticate(monkeypatch):
-    def _no_supabase(*a, **k):
-        from supabase_auth.errors import AuthInvalidJwtError
+    def _no_db(*a, **k):
+        from api.cognito import AuthInvalidJwtError
         raise AuthInvalidJwtError("rejected")
 
-    monkeypatch.setattr(deps, "create_client", _no_supabase)
+    monkeypatch.setattr(deps, "connect", _no_db)
     deps._auth_cache.clear()
     for token in ("internal-test-kex", "internal-test-ke", "ключ-ключ", ""):
         assert asyncio.run(resolve_token(token, _settings())) is None
@@ -252,11 +206,11 @@ def _raising_client(message):
 
 
 def _rejecting_client():
-    """Supabase's answer to a wrong password: AuthApiError, status 400."""
-    from supabase_auth.errors import AuthApiError
+    """Cognito's answer to a wrong password: AuthApiError, status 400."""
+    from api.cognito import AuthApiError
 
     def _reject(*a, **k):
-        raise AuthApiError("Invalid login credentials", 400, "invalid_credentials")
+        raise AuthApiError("Invalid login credentials", 400)
 
     auth = SimpleNamespace(sign_in_with_password=_reject)
     return lambda *a, **k: SimpleNamespace(auth=auth)
@@ -300,7 +254,7 @@ def _login_request(ip="203.0.113.9"):
 
 
 def test_login_does_not_echo_upstream_error(monkeypatch):
-    monkeypatch.setattr(auth_router, "create_client", _rejecting_client())
+    monkeypatch.setattr(auth_router, "connect", _rejecting_client())
     with pytest.raises(HTTPException) as exc:
         asyncio.run(auth_router.login(auth_router.LoginRequest(email="a@b.c", password="x"), _login_request(), _settings(), _MemRedis()))
     assert exc.value.status_code == 401
@@ -308,7 +262,7 @@ def test_login_does_not_echo_upstream_error(monkeypatch):
 
 
 def test_an_outage_says_sign_in_is_unavailable_without_echoing_upstream(monkeypatch):
-    monkeypatch.setattr(auth_router, "create_client", _raising_client("Invalid login credentials: no such user"))
+    monkeypatch.setattr(auth_router, "connect", _raising_client("Invalid login credentials: no such user"))
     with pytest.raises(HTTPException) as exc:
         asyncio.run(auth_router.login(auth_router.LoginRequest(email="a@b.c", password="x"), _login_request(), _settings(), _MemRedis()))
     assert exc.value.status_code == 503
@@ -327,8 +281,8 @@ def _login_codes(redis, attempts, ip="203.0.113.9"):
 def test_login_is_throttled_after_repeated_failures_for_one_account(monkeypatch):
     from api.services import login_throttle
 
-    monkeypatch.setattr(auth_router, "create_client", _rejecting_client())
-    # Five wrong passwords answer 401; the sixth is refused before Supabase is asked.
+    monkeypatch.setattr(auth_router, "connect", _rejecting_client())
+    # Five wrong passwords answer 401; the sixth is refused before Cognito is asked.
     assert _login_codes(_MemRedis(), login_throttle.MAX_FAILURES_PER_ACCOUNT + 1) == (
         [401] * login_throttle.MAX_FAILURES_PER_ACCOUNT + [429]
     )
@@ -339,16 +293,39 @@ def test_one_ip_failing_cannot_lock_the_account_for_everyone(monkeypatch):
     one-click demo for every visitor with five wrong passwords."""
     from api.services import login_throttle
 
-    monkeypatch.setattr(auth_router, "create_client", _rejecting_client())
+    monkeypatch.setattr(auth_router, "connect", _rejecting_client())
     redis = _MemRedis()
     _login_codes(redis, login_throttle.MAX_FAILURES_PER_ACCOUNT + 1, ip="198.51.100.66")
-    assert _login_codes(redis, 1, ip="203.0.113.9") == [401]  # asked Supabase, not refused
+    assert _login_codes(redis, 1, ip="203.0.113.9") == [401]  # asked Cognito, not refused
+
+
+@pytest.mark.parametrize(("email", "password", "asked"), [
+    ("demo@kairos.local", "public-pw", True),
+    ("demo@kairos.local", "guess", False),
+    (" Demo@Kairos.LOCAL ", "guess", False),
+    ("0b7c1c52-1111-4222-8333-444455556666", "guess", False),  # a user id signs in too, and a demo token carries it
+    ("engineer@kairos.local", "guess", True),
+])
+def test_a_wrong_demo_password_never_reaches_cognito(monkeypatch, email, password, asked):
+    """Cognito counts wrong passwords per account, from anywhere: a few would shut the demo for every visitor."""
+    seen = []
+
+    def sign_in(credentials):
+        seen.append(credentials)
+        return SimpleNamespace(session=None)
+
+    monkeypatch.setattr(auth_router, "connect", lambda *a, **k: SimpleNamespace(auth=SimpleNamespace(sign_in_with_password=sign_in)))
+    settings = _settings(NEXT_PUBLIC_DEMO_EMAIL="Demo@kairos.local", NEXT_PUBLIC_DEMO_PASSWORD="public-pw")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(auth_router.login(auth_router.LoginRequest(email=email, password=password), _login_request(), settings, _MemRedis()))
+    assert exc.value.status_code == 401
+    assert seen == ([{"email": email, "password": password}] if asked else [])
 
 
 def test_an_upstream_failure_is_not_counted_as_a_wrong_password(monkeypatch):
     from api.services import login_throttle
 
-    monkeypatch.setattr(auth_router, "create_client", _raising_client("connection reset by peer"))
+    monkeypatch.setattr(auth_router, "connect", _raising_client("connection reset by peer"))
     assert _login_codes(_MemRedis(), login_throttle.MAX_FAILURES_PER_ACCOUNT + 2) == (
         [503] * (login_throttle.MAX_FAILURES_PER_ACCOUNT + 2)
     )
@@ -365,7 +342,7 @@ def test_login_throttle_fails_open_when_redis_is_down():
 
 
 def test_a_parallel_burst_cannot_pass_the_check_together():
-    """The check used to read the counters before Supabase answered, so N concurrent attempts all
+    """The check used to read the counters before Cognito answered, so N concurrent attempts all
     saw zero failures. Reserving first means the sixth concurrent attempt is already over."""
     from api.services import login_throttle
 
@@ -412,9 +389,9 @@ def _refresh_raising(exc):
 
 
 def test_refresh_does_not_echo_upstream_error(monkeypatch):
-    from supabase_auth.errors import AuthApiError
+    from api.cognito import AuthApiError
 
-    monkeypatch.setattr(auth_router, "create_client", _refresh_raising(AuthApiError("refresh_token_not_found", 400, "refresh_token_not_found")))
+    monkeypatch.setattr(auth_router, "connect", _refresh_raising(AuthApiError("refresh_token_not_found", 400)))
     with pytest.raises(HTTPException) as exc:
         asyncio.run(auth_router.refresh(auth_router.RefreshRequest(refresh_token="r"), _settings()))
     assert exc.value.status_code == 401
@@ -422,36 +399,36 @@ def test_refresh_does_not_echo_upstream_error(monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["outage", "rate_limit"])
-def test_a_refresh_supabase_could_not_answer_is_unavailable_not_a_sign_out(monkeypatch, failure):
-    """Any refresh failure was a 401, and the frontend signs out on that: a Supabase blip ended
+def test_a_refresh_cognito_could_not_answer_is_unavailable_not_a_sign_out(monkeypatch, failure):
+    """Any refresh failure was a 401, and the frontend signs out on that: a Cognito blip ended
     every session that refreshed during it."""
-    from supabase_auth.errors import AuthApiError
+    from api.cognito import AuthApiError
 
-    exc = ConnectionError("connection reset") if failure == "outage" else AuthApiError("Too many requests", 429, "over_request_rate_limit")
-    monkeypatch.setattr(auth_router, "create_client", _refresh_raising(exc))
+    exc = ConnectionError("connection reset") if failure == "outage" else AuthApiError("Too many requests", 429)
+    monkeypatch.setattr(auth_router, "connect", _refresh_raising(exc))
     with pytest.raises(HTTPException) as caught:
         asyncio.run(auth_router.refresh(auth_router.RefreshRequest(refresh_token="r"), _settings()))
     assert caught.value.status_code == 503
 
 
 def test_a_rate_limited_token_check_is_unavailable_not_invalid(monkeypatch):
-    from supabase_auth.errors import AuthApiError
+    from api.cognito import AuthApiError
 
     deps._auth_cache.clear()
     deps._rejected_tokens.clear()
 
     def _limited(*a, **k):
         def get_user(_token):
-            raise AuthApiError("Too many requests", 429, "over_request_rate_limit")
+            raise AuthApiError("Too many requests", 429)
         return SimpleNamespace(auth=SimpleNamespace(get_user=get_user))
 
-    monkeypatch.setattr(deps, "create_client", _limited)
+    monkeypatch.setattr(deps, "connect", _limited)
     with pytest.raises(deps.AuthUnavailable):
         asyncio.run(resolve_token("good-tok", _settings()))
     assert not deps._rejected_recently("good-tok")
 
 
-def test_supabase_fk_violation_does_not_echo_row_details():
+def test_cognito_fk_violation_does_not_echo_row_details():
     from postgrest.exceptions import APIError
 
     import api.main as main
@@ -472,10 +449,10 @@ def test_supabase_fk_violation_does_not_echo_row_details():
 class _Sb:
     def __init__(self, fail=False):
         self.calls, self.fail = [], fail
-        self.auth = SimpleNamespace(admin=SimpleNamespace(sign_out=self._sign_out))
+        self.auth = SimpleNamespace(session_id=self._session_id)
 
-    def _sign_out(self, token, scope):
-        self.calls.append((token, scope))
+    def _session_id(self, token):
+        self.calls.append(token)
         if self.fail:
             raise RuntimeError("session already gone")
 
@@ -489,39 +466,12 @@ def test_logout_revokes_session_and_drops_cache():
     deps._auth_cache_put("tok-1", {"user_id": "u"}, ttl=60)
     out = asyncio.run(auth_router.logout(sb, _settings(), credentials=_creds()))
     assert out == {"status": "ok"}
-    assert sb.calls == [("tok-1", "local")]
+    assert sb.calls == ["tok-1"]  # tests/test_cognito.py checks what ending it does
     assert deps._auth_cache_get("tok-1") is None
 
 
 def test_logout_is_ok_even_when_revoke_fails():
     assert asyncio.run(auth_router.logout(_Sb(fail=True), _settings(), credentials=_creds())) == {"status": "ok"}
-
-
-def test_logout_with_an_expired_access_token_revokes_through_the_refresh_token(monkeypatch):
-    """Signing out after an idle hour sent an expired token, the revoke failed and the session (and
-    any copy of its refresh token) stayed open."""
-    from supabase_auth.errors import AuthApiError
-
-    revoked, spent = [], []
-
-    def sign_out(jwt, scope):
-        if jwt != "fresh-access":
-            raise AuthApiError("token is expired", 403, None)
-        revoked.append((jwt, scope))
-
-    def refresh_session(token):
-        spent.append(token)
-        return SimpleNamespace(session=SimpleNamespace(access_token="fresh-access"))
-
-    monkeypatch.setattr(auth_router, "create_client",
-                        lambda *_: SimpleNamespace(auth=SimpleNamespace(refresh_session=refresh_session)))
-    sb = SimpleNamespace(auth=SimpleNamespace(admin=SimpleNamespace(sign_out=sign_out)))
-    body = auth_router.LogoutRequest(refresh_token="ref")
-
-    out = asyncio.run(auth_router.logout(sb, _settings(), body, _creds()))
-
-    assert out == {"status": "ok"}
-    assert (spent, revoked) == (["ref"], [("fresh-access", "local")])
 
 
 def test_logout_requires_a_token():
@@ -544,7 +494,7 @@ def _health_client(debug_bypass: bool) -> TestClient:
         deps.get_es_client,
         deps.get_redis,
         deps.get_temporal_client,
-        deps.get_supabase,
+        deps.get_db,
     ):
         app.dependency_overrides[dep] = lambda: None  # checks then fail per-store, still a JSON body
     settings = _settings(APP_DEBUG=debug_bypass)
@@ -585,7 +535,7 @@ def test_docs_and_openapi_stay_reachable_without_a_token():
 def test_seed_refuses_to_run_without_passwords(monkeypatch):
     for u in seed_users.TEST_USERS:
         monkeypatch.delenv(u["password_env"], raising=False)
-    monkeypatch.setattr(seed_users, "create_client", lambda *a, **k: pytest.fail("must refuse before connecting"))
+    monkeypatch.setattr(seed_users, "connect", lambda *a, **k: pytest.fail("must refuse before connecting"))
     with pytest.raises(SystemExit, match="KAIROS_SEED_PASSWORD_ADMIN"):
         asyncio.run(seed_users.seed())
 
@@ -600,22 +550,17 @@ def test_seed_names_every_missing_variable(monkeypatch):
     assert "KAIROS_SEED_PASSWORD_COMPLIANCE" in str(exc.value)
 
 
-def test_seed_creates_users_with_app_metadata_and_env_passwords(monkeypatch):
+def test_seed_creates_users_with_a_role_and_env_passwords(monkeypatch):
     created = []
-    admin = SimpleNamespace(
-        list_users=lambda: [],
-        create_user=lambda payload: created.append(payload)
-        or SimpleNamespace(user=SimpleNamespace(email=payload["email"], id="i")),
-    )
-    monkeypatch.setattr(seed_users, "create_client", lambda *a, **k: SimpleNamespace(auth=SimpleNamespace(admin=admin)))
+    pool = SimpleNamespace(list_users=list, create_user=lambda *person: created.append(person) or "i")
+    monkeypatch.setattr(seed_users, "connect", lambda: SimpleNamespace(auth=pool))
     for u in seed_users.TEST_USERS:
         monkeypatch.setenv(u["password_env"], f"pw-for-{u['email']}")
     asyncio.run(seed_users.seed())
     assert len(created) == len(seed_users.TEST_USERS)
-    for p in created:
-        assert p["password"] == f"pw-for-{p['email']}"
-        assert p["app_metadata"]["role"] == p["email"].split("@")[0]
-        assert "role" not in p["user_metadata"] and "site_id" not in p["user_metadata"]
+    for email, password, metadata in created:
+        assert password == f"pw-for-{email}"
+        assert metadata["role"] == email.split("@")[0] and metadata["site_id"]
 
 
 _OLD_PASSWORD = re.compile(r"Kairos(Admin|Engineer|Field|Reliability|Compliance)123")
@@ -652,23 +597,22 @@ def test_no_seeded_password_is_committed_in_owned_files():
 # =============================================================================
 
 
-def _identity_supabase(user):
-    admin = SimpleNamespace(get_user_by_id=lambda uid: SimpleNamespace(user=user))
-    return SimpleNamespace(auth=SimpleNamespace(admin=admin))
+def _identity_db(user):
+    return SimpleNamespace(auth=SimpleNamespace(get_user_by_id=lambda uid: SimpleNamespace(user=user)))
 
 
 def test_display_name_ignores_a_self_edited_user_metadata_name():
     from api.services.identity import display_name
 
     user = _user(app={"name": "Real Name"}, meta={"name": "Someone Else"})
-    assert asyncio.run(display_name(_identity_supabase(user), "u-1")) == "Real Name"
+    assert asyncio.run(display_name(_identity_db(user), "u-1")) == "Real Name"
 
 
 def test_display_name_falls_back_to_the_email_local_part_not_user_metadata():
     from api.services.identity import display_name
 
     user = _user(app={}, meta={"name": "Someone Else"})
-    assert asyncio.run(display_name(_identity_supabase(user), "u-1")) == "u"
+    assert asyncio.run(display_name(_identity_db(user), "u-1")) == "u"
 
 
 @pytest.mark.parametrize("header", ["Bearer tok", "bearer tok", "BEARER tok", "Bearer  tok"])
@@ -698,12 +642,12 @@ def test_no_fence_parses_the_header_by_hand():
         assert 'startswith("Bearer ")' not in src
 
 
-def test_an_oversized_token_is_refused_without_asking_supabase(monkeypatch):
-    """Supabase's edge answered a 70 KB token with 520, read as an outage (503) and never remembered."""
+def test_an_oversized_token_is_refused_without_asking_cognito(monkeypatch):
+    """A 70 KB token came back as an outage (503), which is never remembered, so each one cost a round trip."""
     def _never(*a, **k):
-        raise AssertionError("Supabase was asked")
+        raise AssertionError("Cognito was asked")
 
-    monkeypatch.setattr(deps, "create_client", _never)
+    monkeypatch.setattr(deps, "connect", _never)
     assert asyncio.run(resolve_token("x" * 70_000, _settings())) is None
 
 

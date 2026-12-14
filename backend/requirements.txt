@@ -671,9 +671,7 @@ cryptography==51.0.1 \
 deprecation==2.1.0 \
     --hash=sha256:72b3bde64e5d778694b0cf68178aed03d15e15477116add3fb773e581f9518ff \
     --hash=sha256:a10811591210e1fb0e768a8c25517cabeabcba6f0bf96564f8ff45189f90b14a
-    # via
-    #   postgrest
-    #   storage3
+    # via postgrest
 elastic-transport==8.19.1 \
     --hash=sha256:47bf0ffd2071a2791dae2e1e764af6477aa33ff686e087c96a88512414b7b83b \
     --hash=sha256:fcd5cf86242317e2dd43cd697694cba606eee8728df878c276c8f511febdf24b
@@ -1101,11 +1099,6 @@ httpx==0.27.2 \
     #   -r requirements.in
     #   postgrest
     #   qdrant-client
-    #   realtime
-    #   storage3
-    #   supabase
-    #   supabase-auth
-    #   supabase-functions
 hyperframe==6.1.0 \
     --hash=sha256:b03380493a519fce58ea5af42e4a42317bf9bd425596f7a0835ffce80f1a42e5 \
     --hash=sha256:f630908a00854a7adeabd6382b43923a4c4cd4b821fcb527e6ab9e15382a3b08
@@ -1525,7 +1518,7 @@ portalocker==3.2.0 \
 postgrest==2.34.1 \
     --hash=sha256:7abb123b050011408f61410e334b4288c5c69768acea4eef8c4c1e518853c09a \
     --hash=sha256:fb3f7b225601b9bd6dfbf439a341f67302b3b7fbb43868a347fc438440d77601
-    # via supabase
+    # via -r requirements.in
 prompt-toolkit==3.0.53 \
     --hash=sha256:01c0891d7f9237d5e339f7d3e42cdae80b7534abb1c7c0e3352efba6231492f2 \
     --hash=sha256:9ec8a0ad96d5c56148b3f914aa79c1564c3fde5d2e6b876e7bc327e353cf8fa6
@@ -1700,9 +1693,6 @@ pydantic==2.14.4 \
     #   postgrest
     #   pydantic-settings
     #   qdrant-client
-    #   realtime
-    #   storage3
-    #   supabase-auth
 pydantic-core==2.50.5 \
     --hash=sha256:004c784d4642bd1112a9fa9a022543aa17793fd32004f7e903ee97df2086bad4 \
     --hash=sha256:00598ae680c6e4a17cda01910e49c0da8ce15610505e6c57cec3f15d83daef88 \
@@ -1856,7 +1846,7 @@ pygments==2.21.0 \
 pyjwt==2.15.1 \
     --hash=sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193 \
     --hash=sha256:4f259e80cdfb6b3fc18a7de51fd1ef9ec79652f25019bae68975ca2468a34df8
-    # via supabase-auth
+    # via -r requirements.in
 pymupdf==1.28.2 \
     --hash=sha256:2e1b574c0fd2cb238021033fd3c0f9c4388816638df064e4bfb56d9d81736dc8 \
     --hash=sha256:3050a233dde1211efe89ada74e2add6238436434159f46097a1423aad2842545 \
@@ -1988,10 +1978,6 @@ qdrant-client==1.16.2 \
     --hash=sha256:442c7ef32ae0f005e88b5d3c0783c63d4912b97ae756eb5e052523be682f17d3 \
     --hash=sha256:ca4ef5f9be7b5eadeec89a085d96d5c723585a391eb8b2be8192919ab63185f0
     # via -r requirements.in
-realtime==2.34.1 \
-    --hash=sha256:74f1c1839a4b74c40fdb83afc105e7eb5c359a1a31d2082751e58b87d5f936ce \
-    --hash=sha256:88c10d9f4acfc524d613e4f52d5e34596b5519079b3260dfefd7feab2dab92e2
-    # via supabase
 redis==6.4.0 \
     --hash=sha256:b01bc7282b8444e28ec36b261df5375183bb47a07eb9c603f284e89cbc5ef010 \
     --hash=sha256:f0544fa9604264e9464cdf4814e7d4830f74b165d52f2a330a760a88dd248b7f
@@ -2022,26 +2008,10 @@ starlette==1.10.0 \
     # via
     #   -r requirements.in
     #   fastapi
-storage3==2.34.1 \
-    --hash=sha256:0f2615d75bd9415b804274a430bb89ee0bead1bec0c0a26717aecbdb0ee05b30 \
-    --hash=sha256:e5462b05f095ba6ea59d95f70c5841dfc67922401aa7f9570e151e9df96c05bd
-    # via supabase
 structlog==24.2.0 \
     --hash=sha256:0e3fe74924a6d8857d3f612739efb94c72a7417d7c7c008d12276bca3b5bf13b \
     --hash=sha256:983bd49f70725c5e1e3867096c0c09665918936b3db27341b41d294283d7a48a
     # via -r requirements.in
-supabase==2.34.1 \
-    --hash=sha256:122cb31eb917e7a61817e4b51a754c7a858eecc882d44af4f1c3b26f1ebd0a5c \
-    --hash=sha256:bf06e59d0b37fbbdbc4d4d1f6b60844c517b744aa9bc34432deae06f59a6cc1d
-    # via -r requirements.in
-supabase-auth==2.34.1 \
-    --hash=sha256:45aa3334335926a8940beb89a9438386a9af0561d7315797e46c47b50d0c9620 \
-    --hash=sha256:d4d7d89ef16f55d1562b6408a361c1982d5f9764c43a64d18222655ee58c3207
-    # via supabase
-supabase-functions==2.34.1 \
-    --hash=sha256:6829e5138de7af07197fb2e3dc9f067a50a6bd5615476494b92fa49d4f429c6a \
-    --hash=sha256:873947ae6015be3bca68bf6da6eab58ae0b24b19ff9136ba31b07ad38a730d98
-    # via supabase
 temporalio==1.37.0 \
     --hash=sha256:2ff5034c7de42a7546ac1488fc14b91d9717520d32644f34bbda97d07d136ea3 \
     --hash=sha256:7976819e01eaad59e37411da2745e79f1689be82948a9d5d3e5c9b479f925a8e \
@@ -2076,7 +2046,6 @@ typing-extensions==4.16.0 \
     #   pydantic-core
     #   pydantic-settings
     #   pytest-asyncio
-    #   realtime
     #   starlette
     #   temporalio
     #   typing-inspection
@@ -2303,9 +2272,7 @@ websockets==15.0.1 \
     --hash=sha256:f29d80eb9a9263b8d109135351caf568cc3f80b9928bccde535c235de55c22d9 \
     --hash=sha256:f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f \
     --hash=sha256:fcd5cf9e305d7b8338754470cf69cf81f420459dbae8a3b40cee57417f4614a7
-    # via
-    #   realtime
-    #   uvicorn
+    # via uvicorn
 wrapt==2.5.2 \
     --hash=sha256:01ace38a377198e0b981b027a46cbdb5502d0123bd39c1a0f60a83a5eab7698e \
     --hash=sha256:035cd71e2aadfc0ad366ab4785b49e62093370885ea4b527b61b308b7a92ff14 \
@@ -2554,9 +2521,6 @@ yarl==1.25.1 \
     # via
     #   aiohttp
     #   postgrest
-    #   storage3
-    #   supabase
-    #   supabase-functions
 
 # The following packages are considered to be unsafe in a requirements file:
 setuptools==84.2.1 \

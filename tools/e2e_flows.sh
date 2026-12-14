@@ -12,7 +12,7 @@
 #
 # Default mode changes no workflow state; Copilot and RCA calls do append audit-log rows, as every use
 # does. --mutate leaves signed briefs, a resolved deviation and a superseded document behind. There is
-# no local Supabase, so --mutate always writes to the shared cloud stores: it refuses to run unless
+# no local copy of the tables, so --mutate always writes to the shared cloud stores: it refuses to run unless
 # KAIROS_E2E_ALLOW_CLOUD_WRITES=1 is set, and it only ever supersedes a document it uploaded itself.
 # (On 2026-09-14 it superseded the golden sop_he_gen_11.pdf, which broke benchmark Q27.)
 #

@@ -40,7 +40,7 @@ The list at the end shows the role rules. A few routes also check the person, fo
 - **Lists** take `limit` and, where it makes sense, `offset`. An `offset` past the end gives an empty list with the true `total`.
 - **Past dates.** Search, the Copilot and an asset's facts take `as_of` and answer with what was known on that date.
 - **Files** may be up to 25 MB (`MAX_UPLOAD_MB`). The same file is stored once: a repeat returns the first one.
-- **Large files.** AWS Lambda takes about 4.5 MB in one request. For more, ask `POST /documents/upload-link` (or `POST /elicitation/upload-link`) for a link, `PUT` the bytes to it with no token,
+- **Large files.** AWS Lambda takes about 4.5 MB in one request. For more, ask `POST /documents/upload-link` (or `POST /elicitation/upload-link`) for a link, sending the file's `size`, then `PUT` the bytes to `url` with the `headers` it returns and no token,
   then call the normal upload route with `upload_id`, `file_name` and `content_type` in place of `file`. The link works once, for two hours.
 
 ### Errors
@@ -192,14 +192,14 @@ Returns 200 if the API process is alive.
 
 #### `POST /health/warm`
 
-Keeps a Lambda copy and its Neo4j and DSQL connections ready (docs/DEPLOY.md § AWS Lambda).
+Keeps a Lambda copy, its Neo4j and DSQL connections and Cognito's keys ready (docs/DEPLOY.md § AWS Lambda).
 
 - **Who:** Open
 - **Returns:** `neo4j`, and `dsql` when it is in use
 
 #### `GET /health/detailed`
 
-Checks Neo4j, Qdrant, Elasticsearch, Redis, Temporal, Supabase and OPA. Answers 503 with the same body when one of them fails.
+Checks Neo4j, Qdrant, Elasticsearch, Redis, Temporal, the database and OPA. Answers 503 with the same body when one of them fails.
 
 - **Who:** Anyone signed in
 - **Returns:** `status`, `checks`, `phase`, `phase_enforced`
@@ -264,7 +264,7 @@ Registers many assets at once from the plant's equipment list. A bad row never s
 
 #### `POST /assets/`
 
-Creates a deterministic asset node in the MDM backbone (Neo4j + Supabase). AI-inferred identities are never accepted, confirmed_by_user_id is mandatory. Uses MERGE in Neo4j so duplicate registrations are idempotent.
+Creates a deterministic asset node in the MDM backbone (Neo4j + DSQL). AI-inferred identities are never accepted, confirmed_by_user_id is mandatory. Uses MERGE in Neo4j so duplicate registrations are idempotent.
 
 - **Who:** Engineer, demo
 - **Takes:** `asset_id` (Canonical ID from EAM, auto-generated if not provided), `tag_number` (required), `name` (required), `equipment_class` (required), `criticality` (required), `site_id` (required), `facility_id` (required), `parent_asset_id`, `eam_source` (default manual), `confirmed_by_user_id` (required; Human authority confirming this identity, required, no AI-inferred identities)
@@ -368,14 +368,15 @@ Returns all temporal graph edges (facts) for this asset. Accepts a canonical id 
 
 #### `POST /documents/upload-link`
 
-PUT the file to `url`, then call `/documents/ingest` with `upload_id` in place of `file`.
+PUT the file to `url` with `headers`, then call `/documents/ingest` with `upload_id` in place of `file`.
 
 - **Who:** Engineer, reliability, demo
-- **Returns:** `upload_id`, `url`
+- **Takes:** `size` (required; The file's size in bytes. The link takes a file of this size and no other)
+- **Returns:** `upload_id`, `url`, `headers`
 
 #### `POST /documents/ingest`
 
-Ingests a document into the immutable vault (Supabase Storage).
+Ingests a document into the immutable vault (private file storage).
 
 - **Who:** Engineer, reliability, demo
 - **Takes:** `asset_id` (Canonical asset ID to link this document to), `document_type` (required; oem_manual, procedure, inspection_report, ptw, shift_log, regulation), `source_system` (default manual_upload), `authority_level` (1=Regulatory 2=Engineering 3=OEM 4=Procedure 5=Field; default 4; at most 5), `occurred_at` (Source document timestamp ISO8601 (e.g. 2024-01-15T08:30:00Z)), `file`, `upload_id` (From the upload-link route, in place of `file`), `file_name` (With `upload_id`: the file's name), `content_type` (With `upload_id`: the file's type)
@@ -900,10 +901,11 @@ The asset a voice note on `work_order_id` would be filed against, by the same re
 
 #### `POST /elicitation/upload-link`
 
-PUT the audio to `url`, then call `/elicitation/{work_order_id}/voice` with `upload_id` in place of `file`.
+PUT the audio to `url` with `headers`, then call `/elicitation/{work_order_id}/voice` with `upload_id` in place of `file`.
 
 - **Who:** Field worker, engineer, reliability, demo
-- **Returns:** `upload_id`, `url`
+- **Takes:** `size` (required; The file's size in bytes. The link takes a file of this size and no other)
+- **Returns:** `upload_id`, `url`, `headers`
 
 #### `POST /elicitation/{work_order_id}/voice`
 

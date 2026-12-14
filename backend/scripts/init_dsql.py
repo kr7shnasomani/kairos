@@ -22,7 +22,7 @@ log = structlog.get_logger(__name__)
 
 SCHEMA_FILE = Path(__file__).parent.parent / "db" / "schema.sql"
 
-# What DSQL spells differently from Supabase's Postgres. It has no extensions, arrays in tables, sequences
+# What DSQL spells differently from Postgres. It has no extensions, arrays in tables, sequences
 # behind BIGSERIAL, or DESC indexes (it reads an index backwards), and it builds indexes in the background.
 _REWRITES = (
     (r"uuid_generate_v4\(\)", "gen_random_uuid()"),
@@ -33,10 +33,7 @@ _REWRITES = (
 
 
 def dsql_statements(schema: str) -> list[str]:
-    """The tables and indexes of db/schema.sql as DSQL accepts them, one statement each.
-
-    Row-level security and storage are left out: they guard Supabase's public REST address, and DSQL has none.
-    """
+    """The tables and indexes of db/schema.sql as DSQL accepts them, one statement each."""
     schema = re.sub(r"--[^\n]*", "", schema)
     statements = []
     for statement in (s.strip() for s in schema.split(";")):

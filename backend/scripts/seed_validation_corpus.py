@@ -98,9 +98,10 @@ GOLDEN: dict[str, list[tuple[str, str]]] = {
 
 async def _run() -> None:
     from elasticsearch import AsyncElasticsearch
-    from supabase import create_client
 
-    sb = create_client(settings.SUPABASE_URL, settings.SUPABASE_SERVICE_ROLE_KEY)
+    from api.cloud import connect
+
+    sb = connect()
     es_kwargs: dict = {"hosts": [settings.ELASTICSEARCH_URL]}
     if settings.ELASTICSEARCH_USERNAME:
         es_kwargs["basic_auth"] = (settings.ELASTICSEARCH_USERNAME, settings.ELASTICSEARCH_PASSWORD)

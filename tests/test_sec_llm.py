@@ -1,6 +1,6 @@
 """Security review fixes for the LLM / RAG / safety-gate group (H4, M3, M4, M5, M8, M11, L8).
 
-Service-free: stubbed retrieval, stubbed provider, stubbed Supabase. No stack, secrets or network.
+Service-free: stubbed retrieval, stubbed provider, stubbed DSQL. No stack, secrets or network.
 """
 
 import json
@@ -37,7 +37,7 @@ def _hit(doc_id, asset_id, authority, score=0.03, text="x"):
     )
 
 
-class _RecordingSupabase:
+class _RecordingDb:
     """`table(name).insert(row).execute()` is recorded; every other chain returns no rows."""
 
     def __init__(self, rows_by_table=None):
@@ -104,10 +104,10 @@ async def test_forged_client_evidence_and_category_cannot_clear_the_gate(monkeyp
         LLMService, "_synthesize_cascade",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("provider called on a refused query")),
     )
-    sb = _RecordingSupabase()
+    sb = _RecordingDb()
     out = await search_router.synthesize(
         SynthesizeRequest(query="What is the MAWP of HE-302?", query_category="none", context=[FORGED]),
-        current_user={"user_id": "u1", "role": "admin"}, settings=settings, supabase=sb, driver=None, qdrant=None, es=None,
+        current_user={"user_id": "u1", "role": "admin"}, settings=settings, db=sb, driver=None, qdrant=None, es=None,
     )
     assert out.refused is True and out.safety_critical is True
     assert [s["document_id"] for s in out.sources] == ["QN-1"], "sources come from the server, not the request"
@@ -156,10 +156,10 @@ async def test_stream_writes_the_audit_row_and_pending_moc(monkeypatch):
         yield "done", {"answer": "ANSWER: seal FSL-2240B\nCONFIDENCE: 0.9\nSOURCES_USED: 1", "sources": context}
 
     monkeypatch.setattr(LLMService, "synthesize_stream", _stream)
-    sb = _RecordingSupabase()
+    sb = _RecordingDb()
     response = await search_router.synthesize_stream(
         SynthesizeRequest(query="which seal does EQ-101 use?"),
-        current_user={"user_id": "u1", "role": "admin"}, settings=settings, supabase=sb, driver=None, qdrant=None, es=None,
+        current_user={"user_id": "u1", "role": "admin"}, settings=settings, db=sb, driver=None, qdrant=None, es=None,
     )
     body = "".join([c if isinstance(c, str) else c.decode() async for c in response.body_iterator])
     done = json.loads([ln for ln in body.splitlines() if ln.startswith("data:")][-1][5:])
@@ -434,13 +434,13 @@ def _rca_fakes(monkeypatch, asset_rows):
     monkeypatch.setattr(search_router, "VectorStoreService", _Vec)
     monkeypatch.setattr(search_router, "document_rows", lambda sb, ids, *_cols: _async([]))
     monkeypatch.setattr(search_router, "pending_moc_warnings", lambda sb, s: _async([]))
-    return _RecordingSupabase({"assets": asset_rows})
+    return _RecordingDb({"assets": asset_rows})
 
 
 async def _rca(user, sb):
     return await search_router.generate_rca_pack(
         RCAPackRequest(asset_id="EQ-101", incident_date="2026-09-01T00:00:00", failure_code="SEAL"),
-        current_user=user, driver=None, qdrant=None, supabase=sb, settings=settings,
+        current_user=user, driver=None, qdrant=None, db=sb, settings=settings,
     )
 
 
@@ -576,7 +576,7 @@ async def test_search_evidence_keeps_a_site_pinned_caller_on_its_own_site(monkey
 
     monkeypatch.setattr(tenant, "VISIBLE_TO_ALL", True)
     _fake_search(monkeypatch, [_hit("OWN", "V-1", 4), _hit("OTHER", "V-2", 4), _hit("SHOW", "DEMO-V-3", 4), _hit("NOROW", "V-4", 4)])
-    sb = _RecordingSupabase({"documents": [
+    sb = _RecordingDb({"documents": [
         {"document_id": "OWN", "access_tags": {"site_id": "SITE_001"}},
         {"document_id": "OTHER", "access_tags": {"site_id": "SITE_002"}},
         {"document_id": "SHOW", "access_tags": {"site_id": "SITE_DEMO"}},

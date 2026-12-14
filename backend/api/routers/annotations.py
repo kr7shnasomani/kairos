@@ -13,7 +13,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from api.dependencies import CurrentUserDep, SupabaseDep
+from api.dependencies import CurrentUserDep, DbDep
 from api.services import tenant
 
 log = structlog.get_logger(__name__)
@@ -46,7 +46,7 @@ class AnnotationRequest(BaseModel):
 async def create_annotation(
     payload: AnnotationRequest,
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """
     Records an operator correction on a low-confidence NER extraction.
@@ -54,13 +54,13 @@ async def create_annotation(
     Every correction feeds the facility-specific NER training corpus.
     """
     annotated_by = current_user.get("user_id", "unknown")
-    await tenant.guard_row(supabase, current_user, "documents", payload.document_id)
+    await tenant.guard_row(db, current_user, "documents", payload.document_id)
 
     # Rate limit and de-duplicate against this user's own earlier annotations. The table already
     # holds everything needed (annotated_by, document_id, entity_text), so no new store is added.
     hour_ago = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
     recent = await asyncio.to_thread(
-        lambda: supabase.table("ner_annotations")
+        lambda: db.table("ner_annotations")
         .select("id", count="exact")
         .eq("annotated_by", annotated_by)
         .gte("created_at", hour_ago)
@@ -74,7 +74,7 @@ async def create_annotation(
     prior_overrides: list[dict] = []
     if not payload.is_correct:
         prior = await asyncio.to_thread(
-            lambda: supabase.table("ner_annotations")
+            lambda: db.table("ner_annotations")
             .select("entity_text")
             .eq("annotated_by", annotated_by)
             .eq("document_id", payload.document_id)
@@ -86,7 +86,7 @@ async def create_annotation(
 
     # Insert annotation row
     result = await asyncio.to_thread(
-        lambda: supabase.table("ner_annotations").insert({
+        lambda: db.table("ner_annotations").insert({
             "document_id": payload.document_id,
             "entity_text": payload.entity_text,
             "entity_type": payload.entity_type,
@@ -104,7 +104,7 @@ async def create_annotation(
     if payload.is_correct and current_user.get("role") in _CORPUS_ROLES and tenant.feeds_statistics(current_user):
         try:
             await asyncio.to_thread(
-                lambda: supabase.table("validation_corpus").insert({
+                lambda: db.table("validation_corpus").insert({
                     "document_id": payload.document_id,
                     "entity_text": payload.entity_text,
                     "entity_type": payload.entity_type,
@@ -127,7 +127,7 @@ async def create_annotation(
         q_rows: list[dict] = []
         if first_for_entity:
             q_result = await asyncio.to_thread(
-                lambda: supabase.table("quarantine_items")
+                lambda: db.table("quarantine_items")
                 .select("item_id, session_context, asset_id")
                 .filter("session_context", "cs", json.dumps({"document_id": payload.document_id}))
                 .eq("input_type", "deviation_flag")
@@ -144,7 +144,7 @@ async def create_annotation(
                 entity["confidence"] = new_conf
                 ctx["entity"] = entity
                 await asyncio.to_thread(
-                    lambda iid=row["item_id"], c=ctx: supabase.table("quarantine_items")
+                    lambda iid=row["item_id"], c=ctx: db.table("quarantine_items")
                     .update({"session_context": c})
                     .eq("item_id", iid)
                     .execute()
@@ -157,11 +157,11 @@ async def create_annotation(
         # A showcase correction must not move a real asset class's SPC baseline.
         if first_for_document and tenant.feeds_statistics(current_user, matched_asset_id):
             from api.services.circuit_breaker import CircuitBreakerService
-            cb = CircuitBreakerService(supabase)
+            cb = CircuitBreakerService(db)
             ann_asset_class = "unknown"
             if matched_asset_id:
                 asset_row = await asyncio.to_thread(
-                    lambda: supabase.table("assets").select("equipment_class").eq("asset_id", matched_asset_id).execute()
+                    lambda: db.table("assets").select("equipment_class").eq("asset_id", matched_asset_id).execute()
                 )
                 if asset_row.data:
                     ann_asset_class = asset_row.data[0].get("equipment_class") or "unknown"
@@ -169,7 +169,7 @@ async def create_annotation(
 
         # Audit trail
         await asyncio.to_thread(
-            lambda: supabase.table("audit_log").insert({
+            lambda: db.table("audit_log").insert({
                 "action": "ner_annotation_correction",
                 "entity_type": "annotation",
                 "entity_id": annotation_id,
@@ -206,14 +206,14 @@ async def create_annotation(
 @router.get("/", summary="List annotations for a document")
 async def list_annotations(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
     document_id: str = Query(..., description="Document ID to fetch annotations for"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> dict:
     """Returns all NER annotations for a document, ordered by creation time."""
     result = await asyncio.to_thread(
-        lambda: supabase.table("ner_annotations")
+        lambda: db.table("ner_annotations")
         .select("*", count="exact")
         .eq("document_id", document_id)
         .order("created_at", desc=True)
@@ -236,7 +236,7 @@ async def list_annotations(
 @router.get("/stats", summary="Annotation corpus health statistics")
 async def annotation_stats(
     current_user: CurrentUserDep,
-    supabase: SupabaseDep,
+    db: DbDep,
 ) -> dict:
     """
     Returns aggregate annotation counts for the model health dashboard.
@@ -246,15 +246,15 @@ async def annotation_stats(
 
     # The demo identity's corrections are not the operators' (`tenant.scope_actor`).
     total_q = await tenant.scope_actor(
-        supabase.table("ner_annotations").select("id", count="exact"), current_user, supabase, "annotated_by"
+        db.table("ner_annotations").select("id", count="exact"), current_user, db, "annotated_by"
     )
     week_q = await tenant.scope_actor(
-        supabase.table("ner_annotations").select("id", count="exact").eq("is_correct", False).gte("created_at", week_ago),
-        current_user, supabase, "annotated_by",
+        db.table("ner_annotations").select("id", count="exact").eq("is_correct", False).gte("created_at", week_ago),
+        current_user, db, "annotated_by",
     )
     incorrect_q = await tenant.scope_actor(
-        supabase.table("ner_annotations").select("corrected_type").eq("is_correct", False).not_.is_("corrected_type", "null"),
-        current_user, supabase, "annotated_by",
+        db.table("ner_annotations").select("corrected_type").eq("is_correct", False).not_.is_("corrected_type", "null"),
+        current_user, db, "annotated_by",
     )
     total_result, week_result, incorrect_result = await asyncio.gather(
         asyncio.to_thread(total_q.execute),

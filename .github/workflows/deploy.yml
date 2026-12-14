@@ -1,0 +1,102 @@
+name: Deploy
+
+# A push to main runs every check, then deploys what changed to AWS: the backend (Lambda and the EC2 server),
+# the website (Amplify), or both. It runs the same scripts as `make deploy-backend` and `make deploy-frontend`.
+# GitHub holds no AWS key: each run gets a one-hour pass that only main can ask for (tools/github_access.sh).
+# docs/DEPLOY.md § 16.
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch: {} # deploy again without a new commit
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+  lint:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/lint.yml
+  frontend:
+    uses: ./.github/workflows/frontend.yml
+
+  deploy:
+    name: Deploy to AWS
+    needs: [ tests, lint, frontend ]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm # the Lambda packages are ARM, and are started here before they ship
+    timeout-minutes: 50
+    concurrency: # one at a time, and never stopped half way
+      group: deploy-aws
+      cancel-in-progress: false
+    environment:
+      name: Production
+      url: https://kairos.deterium.xyz
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ap-south-1
+      KAIROS_SERVER: kairos-ssm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE }}
+          aws-region: ap-south-1
+          mask-aws-account-id: true
+
+      - name: Compare with what is live
+        id: plan
+        run: |
+          source tools/_deploy_common.sh
+          # This log is public, and the deploy prints the connector's address.
+          echo "::add-mask::$(aws lambda get-function-url-config --function-name kairos-connector --query FunctionUrl --output text)"
+          for part in backend website; do
+            if [ "$part" = backend ]; then now=$(backend_hash); else now=$(frontend_hash); fi
+            if [ "$(deployed "$part")" = "$now" ]; then state=unchanged; else state=changed; fi
+            echo "$part=$state" >> "$GITHUB_OUTPUT"
+            echo "- $part: $state" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      # AWS carries the connection, so the server has no open port. The key is made here, and the server accepts it
+      # for one minute at a time.
+      - name: Open the way to the server
+        env:
+          SERVER_ID: ${{ secrets.AWS_SERVER_ID }}
+          PLUGIN: https://s3.amazonaws.com/session-manager-downloads/plugin/1.2.896.0/ubuntu_arm64/session-manager-plugin.deb
+          PLUGIN_SHA256: 914eeca87b18b55356c58be197080f73742b3ca60d3823f0a45670dc9056aa9c
+        run: |
+          curl -fsS --retry 3 -o "$RUNNER_TEMP/plugin.deb" "$PLUGIN"
+          echo "$PLUGIN_SHA256  $RUNNER_TEMP/plugin.deb" | sha256sum --check --quiet
+          sudo dpkg -i "$RUNNER_TEMP/plugin.deb" > /dev/null
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/kairos-ci
+          cat >> ~/.ssh/config <<CONFIG
+          Host kairos-ssm
+            HostName $SERVER_ID
+            User ubuntu
+            StrictHostKeyChecking accept-new
+            ProxyCommand sh -c 'aws ec2-instance-connect send-ssh-public-key --instance-id %h --instance-os-user ubuntu --ssh-public-key file://$HOME/.ssh/kairos-ci.pub > /dev/null && exec aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p'
+          CONFIG
+          echo "KAIROS_SSH_KEY=$HOME/.ssh/kairos-ci" >> "$GITHUB_ENV"
+
+      - name: Deploy the backend
+        if: steps.plan.outputs.backend == 'changed'
+        run: tools/deploy_backend.sh --yes
+
+      - name: Copy the other files to the server
+        if: steps.plan.outputs.backend == 'unchanged'
+        run: tools/deploy_backend.sh --files
+
+      - name: Deploy the website
+        if: steps.plan.outputs.website == 'changed'
+        run: tools/deploy_frontend.sh --yes

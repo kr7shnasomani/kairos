@@ -1,7 +1,7 @@
 """
 Undo a supersede that should never have happened, using the record the supersede itself wrote.
 
-`POST /documents/{id}/supersede` marks the old document superseded in Supabase, closes its graph
+`POST /documents/{id}/supersede` marks the old document superseded in DSQL, closes its graph
 edges (`valid_to` set to the moment of supersession, `verification_status` 'superseded'), flags its
 Elasticsearch document and Qdrant chunks `superseded`, points the replacement's `version_chain` at
 it, and writes a `document_superseded` audit row. This reverses exactly those writes and nothing
@@ -12,7 +12,7 @@ Written for 2026-09-14, when the QA sweep's `tools/e2e_flows.sh --mutate` supers
 `sop_he_gen_11.pdf` with its own test upload. A legitimate
 supersede is undone by a newer document, never by this.
 
-Elasticsearch is per host: run it once locally and once on the server. Supabase, Neo4j and Qdrant
+Elasticsearch is per host: run it once locally and once on the server. DSQL, Neo4j and Qdrant
 are shared, so the second run finds nothing left to change there and only flags its own index.
 
     python scripts/restore_superseded.py DOC-AMJ6I6W8ZTCJ                 # dry run: prints the plan
@@ -30,8 +30,8 @@ from elasticsearch import Elasticsearch
 from neo4j import AsyncGraphDatabase
 from qdrant_client import QdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchValue
-from supabase import create_client
 
+from api.cloud import connect
 from api.config import Settings
 
 OPEN = "9999-12-31T23:59:59+00:00"
@@ -67,7 +67,7 @@ def main() -> None:
     doc = args.document_id
 
     s = Settings()
-    sb = create_client(s.SUPABASE_URL, s.SUPABASE_SERVICE_ROLE_KEY)
+    sb = connect()
     rows = sb.table("documents").select("document_id, file_name, status").eq("document_id", doc).execute().data
     if not rows:
         raise SystemExit(f"{doc}: no such document")
@@ -87,7 +87,7 @@ def main() -> None:
     chunks, _ = q.scroll(s.QDRANT_COLLECTION_DOCUMENTS, scroll_filter=chunk_filter, limit=500, with_payload=["status"])
     edges = asyncio.run(closed_edges(s, doc, edge_closed_at, reopen=False)) if edge_closed_at else 0
 
-    print(f"Document {doc} ({rows[0]['file_name']}): Supabase {rows[0]['status']}, this host's ES {es_status}, "
+    print(f"Document {doc} ({rows[0]['file_name']}): DSQL {rows[0]['status']}, this host's ES {es_status}, "
           f"Qdrant {sorted({c.payload.get('status') for c in chunks})} over {len(chunks)} chunk(s)")
     print(f"Superseded at {closed_at} by {replacement}; {edges} edge(s) closed at {edge_closed_at} would reopen as unverified")
     if not args.apply:
@@ -109,7 +109,7 @@ def main() -> None:
             "performed_by": "scripts/restore_superseded.py",
             "details": {"undid_supersede_at": closed_at, "replacement": replacement, "edges_reopened": reopened},
         }).execute()
-    print(f"Restored: Supabase active, {reopened} edge(s) reopened, Qdrant and this host's ES flagged active.")
+    print(f"Restored: DSQL active, {reopened} edge(s) reopened, Qdrant and this host's ES flagged active.")
 
 
 async def _edge_close_time(settings: Settings, document_id: str) -> str | None:

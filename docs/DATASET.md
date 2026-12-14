@@ -57,7 +57,7 @@ relative to load time. Shift the data, not a clock:
 
 ```bash
 make redate-demo           # dry run: prints the anchor, the shift and every before/after
-make redate-demo APPLY=1   # writes: cloud Supabase + Neo4j
+make redate-demo APPLY=1   # writes: the live tables + Neo4j
 ```
 
 One whole-day shift moves the newest **golden** event to "yesterday" and every other golden event by the
