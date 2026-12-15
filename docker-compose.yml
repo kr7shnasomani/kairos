@@ -255,7 +255,7 @@ services:
   kairos-neo4j:
     <<: *svc
     profiles: ["local-stores"]
-    image: neo4j:5.20-community
+    image: neo4j:5.25-community
     container_name: kairos-neo4j
     environment:
       # Admin user is hardcoded to `neo4j` on purpose: Neo4j rejects any other name for
@@ -294,7 +294,7 @@ services:
     <<: *svc
     profiles: ["local-stores"]
     # Matches Qdrant Cloud (1.16.3). The client calls `query_points`, which a server below 1.10 lacks.
-    image: qdrant/qdrant:v1.16.3
+    image: qdrant/qdrant:v1.20.3
     container_name: kairos-qdrant
     volumes:
       - kairos-qdrant_data:/qdrant/storage
@@ -314,7 +314,7 @@ services:
   # ===========================================================================
   kairos-elasticsearch:
     <<: *svc
-    image: elasticsearch:8.13.4
+    image: elasticsearch:8.19.26
     container_name: kairos-elasticsearch
     environment:
       discovery.type: single-node
@@ -341,7 +341,7 @@ services:
   # ===========================================================================
   kairos-redis:
     <<: *svc
-    image: redis:7.2-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: kairos-redis
     # volatile-lru: only keys with an expiry may be evicted. The Celery queues have none, so a full
     # Redis refuses a write instead of silently dropping queued work, which allkeys-lru did.
@@ -385,7 +385,7 @@ services:
 
   kairos-temporal:
     <<: *svc
-    image: temporalio/auto-setup:1.24.2
+    image: temporalio/auto-setup:1.29.3
     container_name: kairos-temporal
     environment:
       DB: postgres12
@@ -413,7 +413,7 @@ services:
 
   kairos-temporal-ui:
     <<: *svc
-    image: temporalio/ui:2.26.2
+    image: temporalio/ui:2.59.0
     container_name: kairos-temporal_ui
     environment:
       TEMPORAL_ADDRESS: kairos-temporal:7233
@@ -431,7 +431,7 @@ services:
   # ===========================================================================
   kairos-opa:
     <<: *svc
-    image: openpolicyagent/opa:0.65.0
+    image: openpolicyagent/opa:0.70.0
     container_name: kairos-opa
     command:
       - "run"
