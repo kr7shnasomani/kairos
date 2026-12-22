@@ -62,19 +62,21 @@ function GovernorBanner({ response }: { response: BriefsResponse }) {
           decides whether to act. Closed by default so a long queue never pushes the real briefs off screen. */}
       {held.length > 0 && (
         <details className="group border-t border-line">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-caption font-medium text-muted transition-colors hover:text-ink">
+          <summary className="row-hover flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-caption font-medium text-muted">
             <Icon name="caret-right" size={12} className="transition-transform group-open:rotate-90" />
             Show the queued briefs
           </summary>
-          <ul className="space-y-1.5 px-4 pb-3">
+          <ul className="pb-3">
             {held.map((b) => (
-              <li key={b.brief_id} className="flex items-baseline justify-between gap-3 text-caption">
+              <li key={b.brief_id}>
                 {/* A link: queued briefs could be seen but not opened. */}
-                <Link href={`/briefs/${encodeURIComponent(b.brief_id)}`} className="min-w-0 flex-1 truncate text-muted hover:underline">
-                  <span className="font-medium text-ink">{b.headline}</span>
-                  {b.asset_id ? <>, {b.asset_id}</> : null}
+                <Link href={`/briefs/${encodeURIComponent(b.brief_id)}`} className="row-hover flex items-baseline justify-between gap-3 px-4 py-1 text-caption text-muted">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-medium text-ink">{b.headline}</span>
+                    {b.asset_id ? <>, {b.asset_id}</> : null}
+                  </span>
+                  <span className="tabular shrink-0">{relativeTime(b.delivered_at)}</span>
                 </Link>
-                <span className="tabular shrink-0 text-muted">{relativeTime(b.delivered_at)}</span>
               </li>
             ))}
           </ul>
@@ -130,8 +132,7 @@ const COLUMNS: TableColumn<BriefRow>[] = [
         {/* Unread in bold, like a mail inbox: what still needs acknowledging stands out. */}
         <Link
           href={`/briefs/${encodeURIComponent(b.brief_id)}`}
-          onClick={(e) => e.stopPropagation()}
-          className={cn("block break-words text-body hover:underline", b.acknowledged_at ? "font-normal text-ink" : "font-semibold text-ink", frozen(b) && "text-muted")}
+          className={cn("block break-words text-body", b.acknowledged_at ? "font-normal text-ink" : "font-semibold text-ink", frozen(b) && "text-muted")}
         >
           <KeepTags text={b.headline} />
         </Link>
@@ -200,7 +201,7 @@ function PrioritySection({ priority, briefs }: { priority: BriefPriority; briefs
       type="button"
       aria-expanded={open}
       onClick={() => setOpen((o) => !o)}
-      className="-mx-3 -my-2 flex min-h-[3.25rem] flex-1 items-center gap-2.5 px-3 text-left transition-colors hover:bg-surface-2"
+      className="row-hover -mx-3 -my-2 flex min-h-[3.25rem] flex-1 items-center gap-2.5 px-3 text-left"
     >
       {name}
       {/* At the far end, so every priority's badge starts on the same line, Critical's included. */}

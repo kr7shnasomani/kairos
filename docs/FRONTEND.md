@@ -27,7 +27,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | Address | What it is for |
 |---|---|
 | `/` | The landing page |
-| `/login` | Sign in, and the demo button when `NEXT_PUBLIC_DEMO_EMAIL` and `NEXT_PUBLIC_DEMO_PASSWORD` were set at build time |
+| `/login` | Sign in, and the demo button when `NEXT_PUBLIC_DEMO_EMAIL` and `NEXT_PUBLIC_DEMO_PASSWORD` were set at build time. Someone already signed in goes straight to Overview, or to the page they asked for |
 | `/docs`, `/docs/[...slug]` | This documentation. Login names, addresses and cloud ids are removed before it is shown. A link to a file the site does not publish goes to GitHub |
 
 ### Daily work
@@ -114,6 +114,10 @@ const briefs = useFetch(() => getBriefs(), []);
 - `NEXT_PUBLIC_*` values are fixed when the site is built. Change one, then build again.
 - Put every id in a path through `encodeURIComponent`.
 - The root layout loads on every page, so nothing it imports may import React Flow. The canvas colours are in `lib/canvas-tokens.tsx` for that reason, and the parts that need React Flow in `lib/graph-theme.tsx`.
+- The three drawings (knowledge graph, blast radius, P&ID) share one background, `CanvasGrid`. The first two share one canvas, `components/graph-canvas-frame.tsx` (zoom buttons, Fit, Rearrange, Full screen, and one box size), and one box, `components/graph-card.tsx`: the record the drawing is about is filled, and colour on a line, never on a box, says how far to trust a fact. A P&ID box keeps its outline colour, which is its verification state. Selecting a box on the knowledge graph draws its lines thick, and fades everything it does not touch. It never moves or zooms the view: that is the reader's to do. Every drawing sits on a white card.
+- `ViewFileLink` is the one way to open a stored file. It shows a PDF, image or text file in a window over the page, with "Open in new tab" and "Download"; a spreadsheet can only be downloaded.
+- `CloseButton` is the "x" of every panel and dialog.
+- `BackLink` is the way back to the parent page, on every sub page. An arrow after a link's words is `LinkArrow`, never a typed character: a chevron for a page in the app, the diagonal one for a file in its own tab.
 
 ### Things the API says that a page must show
 
@@ -178,8 +182,19 @@ few the demo cannot use.
 - **Colours come from the tokens** in `globals.css`, for example `var(--ink)` or the class `text-ink`. Never write a colour code in a page. Every token has a light and a dark value, and high contrast works on both.
 - **The demo video on the landing page** is set by `DEMO_YOUTUBE_URL` in `app/page.tsx`. While it is empty, the button opens `DEMO_FALLBACK_URL`.
 - **The landing page has its own tokens**, `--lp-*`. They work only inside `.landing`, and it is light only.
-- **Buttons** are `Button` or `ButtonLink`. Never build one by hand.
-- **Page titles** are short names in Title Case. Under the title, two sentences say what the page is for.
+- **Hover** has one effect per kind of control, set in `globals.css`. `components/hover-source.test.ts` fails when a page adds its own:
+  - A clickable row or list line: grey (`row-hover`; `DataTable` adds it when it has `onRowClick`, except where `rowOpens` says a row has nothing to open). A table whose rows have a page of their own opens it from anywhere in the row; a link or button inside keeps its own job.
+  - A clickable tile, card, option or tag box: light orange (`lp-cell`). A `SourceChip` inside a link gets it by itself.
+  - Text inside either never underlines as well. A text link that stands alone does (`hover:underline`).
+  - A button: its fill colour (`Button`, `fill-hover`). A choice among boxes: `choiceClass`, which previews the chosen fill.
+  - An icon control, menu item, tab or column sorter: `hover:bg-surface-2`, `hover:text-ink` or both.
+  - Something that does nothing when clicked: no hover. Nothing scales, slides or changes only its border; `lp-card` is the landing page's.
+- **Buttons** are `Button` or `ButtonLink`. Never build one by hand, and never give one its own height: they are 36 px, and smaller beside a page title (32 px, 28 px on a phone, 24 px on a record page), so the title stays the largest thing in its row. On a touch screen the tap area reaches 44 px past the box; the box itself does not grow. On hover they only change colour; nothing slides.
+- **Page titles** are short names in Title Case. Its sidebar section's icon sits left of it. An "i" at the top right opens two sentences that say what the page is for; a record's own facts and any warning stay on the page.
+- **Everything scales together.** Text, padding, controls and column widths are multiples of one CSS length, `--u`: 1 px on a phone (13 px body text, the smallest that stays readable) up to 1.125 px on a window of 1600 px or more. Page titles and KPI numbers run from 28 to 44 px. The sidebar keeps its size. A table with too little room hides its least important columns or scrolls inside its box; it never cuts a cell.
+- **Nothing but a top-level page title sits on the page grey**, together with its buttons, filters, the back link and the Health and Settings tabs. All other text is on a white surface:
+  a section with a heading is a `Panel` (`components/ui-card.tsx`), a lone note is a `Card`, a table's title or count goes in its `toolbar`, and a record's own page
+  (brief, asset, event, document, conflict, MoC) puts its title, facts and badges in one white card. [`e2e-sweep.md`](./e2e-sweep.md#on-every-page) has the browser check.
 - **Write with commas**, not with `·`.
 - **`StatusBadge` has a dot only for something live**, like a service or an overdue item. A label such as priority has none.
 - **Corners are square.** All radius tokens are 0.
@@ -227,7 +242,7 @@ The only outside frame allowed is YouTube's cookie-less player, and only this si
 | Files | Made by |
 |---|---|
 | `public/diagrams/*.svg` | `tools/render_diagrams.sh`, from [DIAGRAMS.md](./DIAGRAMS.md). Edit the text there, never the picture |
-| `public/shots/*` | `tools/capture_landing_shots.sh`, from the running app. The RCA picture runs a paid model call |
+| `public/shots/*` | `tools/capture_landing_shots.sh`, from the running app, signed in as the demo account. Name the pictures to take only those: `reliability` (RCA) runs a paid model call and writes to the audit log. The hosted page gets them with the next push to `main` |
 
 ## Checking your work
 

@@ -253,6 +253,23 @@ async def test_signed_urls_force_a_download():
     assert out["signed_url"].endswith("&download=a_b.pdf")
 
 
+@pytest.mark.parametrize("mime,shown_as", [
+    ("application/pdf", "application/pdf"),
+    ("text/csv", "text/plain; charset=utf-8"),
+    ("text/html", None),
+    ("application/octet-stream", None),
+    ("application/vnd.ms-excel", None),
+])
+async def test_a_preview_shows_only_types_that_run_nothing(mime, shown_as):
+    url = "https://files.example/object/authenticated/kairos-vault/procedure/DOC-1/a.x"
+    asked = []
+    db = FakeDb(documents=[{"document_id": "DOC-1", "vault_url": url, "file_name": "a.x", "mime_type": mime}])
+    db.vault = SimpleNamespace(create_signed_url=lambda _path, _ttl, options: asked.append(options) or "https://signed")
+    out = await docs.get_artifact_url("DOC-1", current_user=user("engineer"), db=db, inline=True)
+    assert out["shown_as"] == shown_as
+    assert asked == [{"content_type": shown_as} if shown_as else {"download": "a.x"}]
+
+
 async def test_a_storage_failure_returns_no_exception_text():
     class Boom(FakeDb):
         def __init__(self):

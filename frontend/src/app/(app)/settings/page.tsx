@@ -10,7 +10,7 @@ export default function SettingsPage() {
       <SystemTabs />
       <PageHeader
         title="System Settings"
-        lede="Tune how Kairos looks on this device: theme and contrast. These are stored in this browser, so they follow the device and not your account."
+        info="Tune how Kairos looks on this device: theme and contrast. These are stored in this browser, so they follow the device and not your account."
       />
 
       <section data-testid="settings-panel" aria-labelledby="settings-display" className="mt-8 max-w-3xl rounded-xl border border-line bg-surface p-5 shadow-sm sm:p-8">

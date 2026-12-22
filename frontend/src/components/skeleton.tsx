@@ -47,7 +47,7 @@ export function ChartSkeleton({ height = 280 }: { height?: number }) {
 /** Table placeholder: header bar + row bars, sized to the real column count. */
 export function TableSkeleton({ rows = 8, cols = 5 }: { rows?: number; cols?: number }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-line" aria-hidden="true">
+    <div className="overflow-hidden rounded-xl border border-line bg-surface" aria-hidden="true">
       <div className="flex gap-3 border-b border-line bg-surface-2 px-3 py-2.5">
         {Array.from({ length: cols }).map((_, i) => (
           <Skeleton key={i} className="h-3 flex-1" />

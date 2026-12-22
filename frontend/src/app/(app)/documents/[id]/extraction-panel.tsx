@@ -4,9 +4,11 @@
 // low-confidence ones held in quarantine instead.
 import Link from "next/link";
 import { Button, StatusBadge } from "@/components/ui";
+import { Panel } from "@/components/ui-card";
 import { getDocumentExtraction } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { Skeleton } from "@/components/skeleton";
+import { LinkArrow } from "@/components/icon";
 
 const TYPE_LABEL: Record<string, string> = {
   asset_tag: "Asset",
@@ -19,9 +21,8 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
   const state = useFetch(() => getDocumentExtraction(documentId), [documentId]);
 
   return (
-    <section data-testid="document-extraction">
-      <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Extraction</h2>
-      <div className={`mt-2.5 rounded-xl border border-line bg-surface ${state.status === "error" ? "px-4 py-3" : "p-4"}`}>
+    <Panel title="Extraction" data-testid="document-extraction">
+      <div className="p-4 sm:px-5">
         {state.status === "loading" && <div className="space-y-3" aria-hidden="true"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
         {state.status === "error" && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
@@ -74,13 +75,13 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
                   <ul className="mt-1.5 space-y-1 text-muted">
                     {x.review_items.slice(0, 5).map((r) => <li key={r.item_id}>{r.content}</li>)}
                   </ul>
-                  <Link href="/governance/quarantine" className="mt-2 inline-flex min-h-11 items-center font-semibold text-link hover:underline sm:min-h-0">Review in quarantine →</Link>
+                  <Link href="/governance/quarantine" className="mt-2 inline-flex min-h-11 items-center font-semibold text-link hover:underline sm:min-h-0">Review in quarantine<LinkArrow /></Link>
                 </div>
               )}
             </>
           );
         })()}
       </div>
-    </section>
+    </Panel>
   );
 }

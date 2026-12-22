@@ -34,38 +34,37 @@ export function SignalsFeed({
 }) {
   const rows = events.slice(0, SHOWN);
   return (
-    <section data-testid="overview-recent-signals" className="flex h-full min-w-0 flex-col rounded-xl border border-line bg-surface p-5">
-      <div className="flex shrink-0 items-center justify-between gap-2">
+    <section data-testid="overview-recent-signals" className="flex h-full min-w-0 flex-col border border-line bg-surface">
+      <div className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-line px-3">
         <h2 className="whitespace-nowrap text-xs font-bold uppercase tracking-[0.1em] text-muted">Recent signals</h2>
         <span className="flex items-center gap-3">
           {spark && <Sparkline data={spark} className="hidden text-accent opacity-70 xl:block" />}
-          <Link href="/events" className="-my-3 inline-flex min-h-11 items-center text-label font-medium text-accent hover:underline">View all</Link>
+          <Link href="/events" className="inline-flex min-h-6 items-center text-label font-medium text-accent hover:underline">View all</Link>
         </span>
       </div>
       {/* overflow-x-hidden is load-bearing: `overflow-y-auto` sets only the vertical axis, but CSS
           forces the other axis to `auto` whenever one is non-visible. The rows overflow by ~4px,
           which was enough to draw a horizontal scrollbar under this list. */}
-      {/* pr-3 clears the scrollbar: an overlay scrollbar (macOS) draws over content, and at pr-1 it
-          covered the right-aligned times. */}
-      <div className="mt-2 min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-3">
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         {loading ? (
-          <div className="mt-1"><ListSkeleton rows={5} /></div>
+          <div className="p-3"><ListSkeleton rows={5} /></div>
         ) : onRetry ? (
-          <div className="mt-1 flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 p-3">
             <p className="text-body text-ink">Couldn&apos;t load recent events.</p>
             <Button onClick={onRetry}>Retry</Button>
           </div>
         ) : rows.length === 0 ? (
-          <p className="mt-1 text-caption text-muted">No recent events.</p>
+          <p className="px-3 py-4 text-caption text-muted">No recent events.</p>
         ) : (
           <ul className="divide-y divide-line/60">
             {rows.map((e, i) => (
               // Below lg the cards stack and this list cannot scroll inside the page, so it shows the
               // latest PHONE_SHOWN and "View all" carries the rest.
               <li key={e.event_id} className={`animate-[rise-in_250ms_ease-out] ${i >= PHONE_SHOWN ? "max-lg:hidden" : ""}`} style={staggerDelay(i)}>
+                {/* pr-5 clears the scrollbar: an overlay scrollbar (macOS) draws over content and covered the times. */}
                 <Link
                   href={`/events/${encodeURIComponent(e.event_id)}`}
-                  className="group -mx-2 flex min-w-0 flex-col gap-1 px-2 py-2 transition-colors hover:bg-canvas focus-visible:outline-offset-[-2px]"
+                  className="row-hover flex min-w-0 flex-col gap-1 py-2 pl-3 pr-5 focus-visible:outline-offset-[-2px]"
                 >
                   <span className="min-w-0 whitespace-normal break-words text-caption text-ink" title={triggerLabel(e.event_type)}>
                     {triggerLabel(e.event_type)}

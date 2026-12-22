@@ -3,13 +3,13 @@
 // Model-gate dashboard — precision/recall gate on the validation corpus; a failed run is reported,
 // and halts the regressed classes only when MODEL_GATE_ENFORCE is on. KPI strip (latest run) → pass-mix donut +
 // quality trend → paginated run history table. One useFetch drives every zone.
-import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TooltipContentProps } from "recharts";
 import { CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, Tooltip, XAxis, YAxis } from "recharts";
 import { AXIS, ChartContainer, GRID, downsample } from "@/components/charts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
-import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
+import { Card, PanelTitle } from "@/components/ui-card";
 import { getModelGateHistory, runModelGate } from "@/lib/api";
 import { fmtNum, fmtPct, fmtRelTime } from "@/lib/format";
 import { useReducedMotion } from "@/lib/motion";
@@ -19,7 +19,6 @@ import { plainError } from "@/lib/utils";
 import { useRole, ADMIN_VIEW_ROLES } from "@/components/use-role";
 import { DemoGate } from "@/components/demo-gate";
 
-import { Icon } from "@/components/icon";
 // There is no fixed F1 bar. The backend fails a run when any entity type or asset class scores below
 // the last valid run (workers/model_validation.py). A hard-coded 80% here once labelled a passed
 // 72% run as below threshold and coloured it red.
@@ -150,21 +149,18 @@ export default function ModelGatePage() {
 
   return (
     <div data-testid="model-gate-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/governance" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Governance
-      </Link>
+      <BackLink href="/governance">Governance</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Model Gate"
-        lede="Scores the extraction model's precision and recall on the validation corpus. An admin starts each run before a new model is promoted."
+        info="Scores the extraction model's precision and recall on the validation corpus. An admin starts each run before a new model is promoted."
         actions={
           // Running the gate is admin-only on the backend (403 otherwise), so only
           // admins see the trigger. Everyone else views history read-only.
           isAdmin && state.status !== "error" ? (
             <DemoGate>
-              <Button variant="primary" onClick={handleRun} disabled={running || queued} className="min-h-11">
+              <Button variant="primary" onClick={handleRun} disabled={running || queued}>
                 {running ? "Triggering…" : queued ? "Running…" : "Run gate now"}
               </Button>
             </DemoGate>
@@ -173,11 +169,11 @@ export default function ModelGatePage() {
       />
 
       {queued && (
-        <p className="mt-2 text-caption text-accent">
+        <p className="mt-4 border border-line bg-surface px-4 py-3 text-caption text-accent">
           Gate run queued. It scores the extraction model over the validation corpus in about 2 to 3 minutes, and this page refreshes when the run lands.
         </p>
       )}
-      {runError && <p className="mt-2 text-caption text-danger">{runError}</p>}
+      {runError && <p className="mt-4 border border-line bg-surface px-4 py-3 text-caption text-danger">{runError}</p>}
 
       {state.status === "error" ? (
         <section data-testid="model-gate-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
@@ -188,10 +184,10 @@ export default function ModelGatePage() {
       ) : (
         <>
           {gate && (
-            <div className="mt-5 flex flex-wrap items-center gap-2 text-caption text-muted">
+            <Card className="mt-5 flex flex-wrap items-center gap-2 px-4 py-3 text-caption text-muted">
               <StatusBadge tone={gate.enforced ? "caution" : "neutral"}>{gate.enforced ? "Enforced" : "Report only"}</StatusBadge>
               <span>{gate.enforced ? "A failed run halts the asset classes it regressed on." : "A failed run is reported, not enforced."}</span>
-            </div>
+            </Card>
           )}
           {/* KPI strip — latest run quality + pass rate across history */}
           <div data-testid="model-gate-summary" className="mt-4 mesh stagger grid-cols-2 xl:grid-cols-4">
@@ -240,8 +236,7 @@ export default function ModelGatePage() {
 
           {/* Full run history */}
           <section data-testid="model-gate-history" className="mt-5">
-            <h2 className="mb-3 text-label font-bold uppercase tracking-[0.1em] text-muted">Run history</h2>
-            <DataTable<GateRow> columns={COLUMNS} rows={rows} keyFn={(r) => r.run_id} pageSize={25} loading={loading} emptyState={
+            <DataTable<GateRow> toolbar={<div className="py-1"><PanelTitle>Run history</PanelTitle></div>} columns={COLUMNS} rows={rows} keyFn={(r) => r.run_id} pageSize={25} loading={loading} emptyState={
               canRun
                 ? <EmptyState message="No gate run is recorded yet. Run the gate to score the extraction model on the validation corpus." action={{ label: "Run gate now", onClick: handleRun }} />
                 : <EmptyState message="No gate run is recorded yet. An admin runs the gate before a new extraction model is promoted." />

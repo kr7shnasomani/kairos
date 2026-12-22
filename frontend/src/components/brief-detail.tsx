@@ -1,7 +1,6 @@
 // Brief detail — full brief view with provenance, PTW countersignature, ack and feedback flows.
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 import type { Brief } from "@/lib/types";
 import { plainError, priorityMeta, relativeTime, triggerLabel } from "@/lib/utils";
@@ -9,11 +8,12 @@ import { label } from "@/lib/labels";
 import { ackBrief, countersignBrief, getElicitationQuestions, sendBriefFeedback } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { PROMOTE_ROLES, routeAllowed, useMe, visibleTo } from "./use-role";
-import { AuthorityBadge, Button, ButtonLink, EvidenceLineage, PageHeader, SourceChip, StatusBadge } from "./ui";
+import { AuthorityBadge, BackLink, Button, ButtonLink, choiceClass, EvidenceLineage, PageHeader, SourceChip, StatusBadge } from "./ui";
 import { RouteLink } from "./route-link";
 
 import { Icon } from "@/components/icon";
 import { ViewFileLink } from "./view-file-link";
+import { Panel } from "@/components/ui-card";
 type FeedbackRating = "accurate" | "missing_context" | "incorrect";
 type AckStep = "idle" | "step1_done" | "complete";
 const RATING_LABEL: Record<FeedbackRating, string> = { accurate: "Accurate", missing_context: "Missing context", incorrect: "Incorrect" };
@@ -121,36 +121,32 @@ export function BriefDetail({ brief }: { brief: Brief }) {
 
   return (
     <div data-testid="brief-detail-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/briefs" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Briefs
-      </Link>
+      <BackLink href="/briefs">Briefs</BackLink>
 
-      {/* Badge row stays above the PageHeader; outer div avoids nested <header> elements. */}
-      <div className="mt-4">
-        <div className="flex flex-wrap items-center gap-2">
-          {isFrozen ? (
-            <StatusBadge tone="info">Frozen</StatusBadge>
-          ) : (
-            // One permit badge (it was also the trigger label and a second badge below the title),
-            // red only while a signature is still owed.
-            <StatusBadge tone={isPtw && !counterBy ? "danger" : p.tone}>
-              {isPtw ? (
-                <span title="Permit to work: a second person must countersign before the job starts">
-                  {counterBy ? "Permit to work, signed off" : "Permit to work, two signatures required"}
-                </span>
-              ) : p.label}
-            </StatusBadge>
-          )}
-          {!isPtw && <span className="text-label text-muted">{triggerLabel(brief.trigger_event_type)}</span>}
-          <span className="tabular ml-auto text-label text-muted">{relativeTime(brief.delivered_at)}</span>
-        </div>
-        <PageHeader compact className="mt-3" title={brief.headline} />
-      </div>
+      <PageHeader
+        compact
+        card
+        className="mt-4"
+        title={brief.headline}
+        lede={<>{!isPtw && `${triggerLabel(brief.trigger_event_type)}, `}{relativeTime(brief.delivered_at)}</>}
+        actions={isFrozen ? (
+          <StatusBadge tone="info">Frozen</StatusBadge>
+        ) : (
+          // One permit badge (it was also the trigger label and a second badge below the title),
+          // red only while a signature is still owed.
+          <StatusBadge tone={isPtw && !counterBy ? "danger" : p.tone}>
+            {isPtw ? (
+              <span title="Permit to work: a second person must countersign before the job starts">
+                {counterBy ? "Permit to work, signed off" : "Permit to work, two signatures required"}
+              </span>
+            ) : p.label}
+          </StatusBadge>
+        )}
+      />
 
       {/* Frozen state explanation */}
       {isFrozen && (
-        <div className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--info)_30%,var(--line))] bg-[color-mix(in_srgb,var(--info)_7%,transparent)] p-4">
+        <div className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--info)_30%,var(--line))] bg-[color-mix(in_srgb,var(--info)_7%,var(--surface))] p-4">
           <p className="text-body font-semibold text-info">Delivery frozen</p>
           <p className="mt-1 text-caption text-muted">
             {brief.freeze_reason ?? "A physical deviation flag is pending resolution."}
@@ -161,7 +157,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
 
       {/* Unverified field input warning */}
       {hasLowConfidence && (
-        <div className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_8%,transparent)] p-3">
+        <div className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_8%,var(--surface))] p-3">
           <p className="text-caption font-semibold text-caution">
             Draws on unverified field input: {quarantineCount} item{quarantineCount !== 1 ? "s" : ""} not reviewed by engineering authority
           </p>
@@ -169,11 +165,11 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       )}
 
       <div data-testid="brief-detail-layout" className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <article data-testid="brief-content" className="min-w-0">
-      <p className="whitespace-pre-line text-body leading-relaxed text-ink">{brief.body}</p>
+        <article data-testid="brief-content" className="min-w-0 space-y-5">
+      <p className="whitespace-pre-line border border-line bg-surface p-4 text-body leading-relaxed text-ink sm:p-5">{brief.body}</p>
 
       {brief.warnings.length > 0 && (
-        <div className="mt-5 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_9%,var(--surface))] p-4">
+        <div className="rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_9%,var(--surface))] p-4 sm:px-5">
           <p className="text-label font-bold uppercase tracking-[0.1em] text-caution">Warnings</p>
           <ul className="mt-2 space-y-1.5">
             {/* Repeats are dropped: one parameter used to be listed three times (and broke React keys). */}
@@ -190,20 +186,17 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       )}
 
       {brief.action_items.length > 0 && (
-        <section className="mt-6">
-          <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">
-            {isPtw ? "Isolation sequence" : "What to do"}
-          </h2>
+        <Panel title={isPtw ? "Isolation sequence" : "What to do"}>
           {/* Numbered, not ticked: a check icon read as "already done" on steps nobody had done. */}
-          <ol className="mt-3 space-y-2">
+          <ol className="divide-y divide-line">
             {brief.action_items.map((a, i) => (
-              <li key={`${i}-${a}`} className="flex items-start gap-2.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-body">
+              <li key={`${i}-${a}`} className="flex items-start gap-2.5 px-4 py-3 text-body sm:px-5">
                 <span className="tabular mt-px w-5 shrink-0 text-label font-semibold text-muted" aria-hidden="true">{i + 1}.</span>
                 {a}
               </li>
             ))}
           </ol>
-        </section>
+        </Panel>
       )}
 
         </article>
@@ -272,7 +265,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
                 value={engineerSig}
                 onChange={(e) => setEngineerSig(e.target.value)}
                 placeholder={isPtw ? "Issuing engineer: type your name" : "Type your name to sign"}
-                className="mt-3 min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus-visible:border-accent"
+                className="mt-3 min-h-9 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus-visible:border-accent"
                 aria-label="Engineer signature"
               />
             ) : (
@@ -305,11 +298,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
                     key={r}
                     onClick={() => { if (!feedbackSent && !feedbackBusy) void rate(r); }}
                     disabled={feedbackSent || feedbackBusy}
-                    className={`min-h-11 whitespace-nowrap rounded-md border px-2.5 py-1 text-label font-medium transition-colors disabled:cursor-default sm:min-h-8 ${
-                      feedback === r
-                        ? "border-accent text-accent"
-                        : "border-line text-muted hover:text-ink"
-                    }`}
+                    className={`min-h-11 whitespace-nowrap rounded-md border px-2.5 py-1 text-label font-medium transition-colors disabled:cursor-default sm:min-h-8 ${choiceClass(feedback === r)}`}
                   >
                     {RATING_LABEL[r]}
                   </button>
@@ -332,14 +321,13 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       {brief.work_order_id && <FromThisJob workOrderId={brief.work_order_id} />}
 
       {/* Evidence */}
-      <section>
-        <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Evidence</h2>
+      <Panel title="Evidence">
         {/* A brief built from plant events cites no document: say so rather than an empty heading. */}
-        {brief.sources.length === 0 && <p className="mt-3 text-caption text-muted">From plant events, no source document.</p>}
-        <div className="mt-3 space-y-2.5">
+        {brief.sources.length === 0 && <p className="px-4 py-3.5 text-caption text-muted sm:px-5">From plant events, no source document.</p>}
+        <div className="divide-y divide-line">
           {/* One document can back several sources (distinct chunks), so the id alone is not a unique key. */}
           {brief.sources.map((s, i) => (
-            <article key={`${s.document_id}-${i}`} className="rounded-xl border border-line bg-surface p-4">
+            <article key={`${s.document_id}-${i}`} className="p-4 sm:px-5">
               {/* Title on its own line and the badges below it, so cards line up whatever the title's length. */}
               <p className="text-body font-semibold [overflow-wrap:anywhere]">{s.title}</p>
               <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -353,7 +341,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
                 {/* The chip opens the document for a role that can; for others it stays a label. */}
                 <RouteLink
                   href={`/documents/${encodeURIComponent(s.document_id)}`}
-                  className="max-w-full hover:underline"
+                  className="max-w-full"
                   fallback={<SourceChip quarantine={s.is_quarantine}>{s.document_id}</SourceChip>}
                 >
                   <SourceChip quarantine={s.is_quarantine}>{s.document_id}</SourceChip>
@@ -363,7 +351,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
             </article>
           ))}
         </div>
-      </section>
+      </Panel>
 
       {/* Safety refusal — if all sources are quarantine + no verified evidence */}
       {/* Evidence lineage */}
@@ -392,15 +380,16 @@ function JobCapture({ workOrderId }: { workOrderId: string }) {
   const id = encodeURIComponent(workOrderId);
   const open = interview.status === "live" && interview.data?.status !== "completed" && (interview.data?.questions.length ?? 0) > 0;
   return (
-    <section data-testid="brief-job-capture" aria-labelledby="brief-job-capture" className="rounded-xl border border-line bg-surface p-5 shadow-sm">
-      <h2 id="brief-job-capture" className="text-xs font-bold uppercase tracking-[0.1em] text-muted">From this job</h2>
-      <p className="mt-2 text-caption text-muted">
+    <Panel title="From this job" aria-label="From this job" data-testid="brief-job-capture">
+      <div className="p-4 sm:px-5">
+      <p className="text-caption text-muted">
         Work order <span className="tabular break-all text-ink">{workOrderId}</span>. Record what you saw so it stays with the plant.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         {open && <ButtonLink variant="primary" href={`/field/elicitation/${id}`}>Answer the job questions</ButtonLink>}
         <ButtonLink href={`/field/voice/${id}`}>Record a voice note</ButtonLink>
       </div>
-    </section>
+      </div>
+    </Panel>
   );
 }

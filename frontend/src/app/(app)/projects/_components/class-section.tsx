@@ -61,7 +61,7 @@ export function ClassSection({ group, title, id }: { group: ClassGroup; title: s
               <li key={asset.asset_id}>
                 <Link
                   href={`/assets/${encodeURIComponent(asset.asset_id)}`}
-                  className="tabular inline-flex min-h-8 items-center rounded-md border border-line bg-surface-2 px-2.5 text-label font-medium text-link transition-colors hover:border-[color-mix(in_srgb,var(--link)_40%,var(--line))]"
+                  className="lp-cell tabular inline-flex min-h-8 items-center rounded-md border border-line bg-surface px-2.5 text-label font-medium text-link"
                 >
                   {asset.asset_id}
                 </Link>
@@ -74,8 +74,8 @@ export function ClassSection({ group, title, id }: { group: ClassGroup; title: s
         )}
       </div>
 
-      <div className="grid border-t border-line xl:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
-        <div className="min-w-0 space-y-4 p-4 sm:p-5 xl:border-r xl:border-line">
+      <div className="grid border-t border-line 2xl:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
+        <div className="min-w-0 space-y-4 p-4 sm:p-5 2xl:border-r 2xl:border-line">
           <h3 className="text-label font-bold uppercase tracking-[0.1em] text-muted">Linked evidence</h3>
           {byType.size === 0 && <p className="text-caption text-muted">No documents are linked to this class.</p>}
           {Array.from(byType.entries()).map(([type, docs]) => <EvidenceGroup key={type} type={type} docs={docs} />)}
@@ -124,19 +124,19 @@ function EvidenceGroup({ type, docs }: { type: string; docs: VaultDocument[] }) 
       <p className="mb-1.5 text-label font-semibold text-muted">{triggerLabel(type)}</p>
       <ul className="divide-y divide-line rounded-lg border border-line">
         {shown.map((d) => (
-          <li key={d.document_id} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2.5 text-caption">
-            <Link data-testid="evidence-id" href={`/documents/${d.document_id}`} className="tabular font-medium text-link hover:underline">
-              {d.document_id}
+          <li key={d.document_id}>
+            <Link href={`/documents/${d.document_id}`} className="row-hover flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2.5 text-caption">
+              <span data-testid="evidence-id" className="tabular font-medium text-link">{d.document_id}</span>
+              {/* Its own line below sm, so the name is read in full instead of cut to a few characters. */}
+              <span title={d.file_name} className="order-last min-w-0 basis-full break-all text-ink sm:order-none sm:basis-0 sm:flex-1 sm:truncate">
+                {d.file_name}
+              </span>
+              <span className="ml-auto flex items-center gap-1.5 sm:ml-0">
+                <AuthorityBadge level={d.authority_level} />
+                {d.version_chain ? <StatusBadge tone="info">Revision</StatusBadge> : null}
+                {d.status === "superseded" ? <StatusBadge tone="caution">Superseded</StatusBadge> : null}
+              </span>
             </Link>
-            {/* Its own line below sm, so the name is read in full instead of cut to a few characters. */}
-            <span title={d.file_name} className="order-last min-w-0 basis-full break-all text-ink sm:order-none sm:basis-0 sm:flex-1 sm:truncate">
-              {d.file_name}
-            </span>
-            <span className="ml-auto flex items-center gap-1.5 sm:ml-0">
-              <AuthorityBadge level={d.authority_level} />
-              {d.version_chain ? <StatusBadge tone="info">Revision</StatusBadge> : null}
-              {d.status === "superseded" ? <StatusBadge tone="caution">Superseded</StatusBadge> : null}
-            </span>
           </li>
         ))}
       </ul>

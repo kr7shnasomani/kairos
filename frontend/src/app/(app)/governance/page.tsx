@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { getConflictTotal, getMocList, getPendingQuarantine, getSlaReport } from "@/lib/api";
 import { Button, KpiCard, PageHeader, StatusBadge, statusTone } from "@/components/ui";
+import { LinkArrow } from "@/components/icon";
 
 type SurfaceKey = "conflicts" | "quarantine" | "moc" | "sla" | "timestamp-drift" | "push-volume-gate" | "circuit-breaker" | "model-gate";
 
@@ -133,7 +134,7 @@ export default function GovernancePage() {
     <div data-testid="governance-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Governance"
-        lede="The control room for what the system is allowed to believe. Contradicting sources, unverified field inputs and changes to engineering values wait here for a person's decision, and nothing becomes canonical without one."
+        info="The control room for what the system is allowed to believe. Contradicting sources, unverified field inputs and changes to engineering values wait here for a person's decision, and nothing becomes canonical without one."
       />
 
       {failed ? (
@@ -150,15 +151,15 @@ export default function GovernancePage() {
         </div>
       )}
 
-      <div className="mt-6 flex items-end justify-between gap-3">
+      <div className="mt-6 flex items-end justify-between gap-3 border border-b-0 border-line bg-surface px-5 py-4">
         <div>
           <h2 className="text-sm font-semibold text-ink">Governance controls</h2>
-          <p className="text-caption text-muted">Open a queue to review evidence, make a decision, or inspect a safeguard.</p>
+          <p className="mt-0.5 text-caption text-muted">Open a queue to review evidence, make a decision, or inspect a safeguard.</p>
         </div>
         <span className="tabular shrink-0 text-caption text-muted">{SURFACES.length} controls</span>
       </div>
 
-      <div data-testid="governance-surfaces" className="mesh stagger mt-3 md:grid-cols-2 xl:grid-cols-3">
+      <div data-testid="governance-surfaces" className="mesh stagger md:grid-cols-2 xl:grid-cols-3">
         {SURFACES.map((surface) => {
           const status = statusFor(surface.key);
           const cta = ctaFor(surface.key, status);
@@ -167,7 +168,7 @@ export default function GovernancePage() {
               key={surface.key}
               href={surface.href}
               data-testid={`governance-surface-${surface.key}`}
-              className="lp-cell group flex min-h-44 flex-col bg-surface p-5"
+              className="lp-cell flex min-h-44 flex-col bg-surface p-5"
             >
               <div className="flex items-center justify-between gap-3">
                 <span className="text-label font-semibold uppercase tracking-[0.1em] text-muted">{surface.group}</span>
@@ -175,7 +176,7 @@ export default function GovernancePage() {
               </div>
               <h3 className="mt-4 font-display text-title font-medium text-ink">{surface.title}</h3>
               <p className="mt-1.5 text-body leading-relaxed text-muted">{surface.desc}</p>
-              <span className="mt-auto pt-4 text-caption font-semibold text-accent">{cta} <span className="inline-block transition-transform group-hover:translate-x-0.5">›</span></span>
+              <span className="mt-auto pt-4 text-caption font-semibold text-accent">{cta}<LinkArrow /></span>
             </Link>
           );
         })}

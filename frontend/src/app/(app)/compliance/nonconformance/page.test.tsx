@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
   getQuarantine: vi.fn(),
   getAllEvents: vi.fn(),
   role: "engineer" as string | null,
+  push: vi.fn(),
 }));
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
 
 vi.mock("@/lib/api", () => ({
   getPendingConflicts: mocks.getPendingConflicts,
@@ -95,6 +98,19 @@ describe("NonConformancePage", () => {
     await screen.findByText("Conflict on seal pressure");
     expect(screen.queryByRole("link", { name: /Open conflict/ })).not.toBeInTheDocument();
     expect(screen.getByText("Conflict", { selector: "span" })).toBeInTheDocument();
+    mocks.role = "engineer";
+  });
+
+  it("opens the asset for a role that cannot open the record, and nothing when there is no asset", async () => {
+    mocks.role = "compliance";
+    respond([conflict(1), { ...conflict(2), asset_id: null, parameter: "flow" }]);
+    render(<NonConformancePage />);
+
+    fireEvent.click(await screen.findByText("Conflict on seal pressure"));
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith("/assets/P-101");
+    fireEvent.click(screen.getByText("Conflict on flow"));
+    expect(mocks.push).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Conflict on flow").closest("tr")).not.toHaveClass("row-hover");
     mocks.role = "engineer";
   });
 

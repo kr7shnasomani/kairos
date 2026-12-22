@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { DataTable, EmptyState, PageHeader, type TableColumn, Button } from "@/components/ui";
+import { DataTable, EmptyState, PageHeader, type TableColumn, Button, BackLink } from "@/components/ui";
+import { Card } from "@/components/ui-card";
 import { getAssetCoverage } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { routeAllowed, useRole } from "@/components/use-role";
@@ -51,6 +53,7 @@ const isBlindSpot = (r: AssetCoverage) => r.documents === 0 || r.authoritative_f
 const BLIND_SPOTS_SHOWN = 5;
 
 export default function CoveragePage() {
+  const router = useRouter();
   const state = useFetch(() => getAssetCoverage(), []);
   const role = useRole();
   const [query, setQuery] = useState("");
@@ -79,7 +82,7 @@ export default function CoveragePage() {
         sortValue: (r) => r.asset_id,
         render: (r) => (
           <>
-            <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="font-medium text-link hover:underline">
+            <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="font-medium text-link">
               {r.asset_id}
             </Link>
             <div className="text-label text-muted">{r.name}</div>
@@ -121,16 +124,13 @@ export default function CoveragePage() {
     <div data-testid="coverage-workspace" className="mx-auto max-w-[1400px]">
       {/* Overview is a staff page; the field worker and the auditor reach Coverage from the sidebar. */}
       {role && routeAllowed("/overview", role) && (
-        <Link href="/overview" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-          <Icon name="caret-left" size={15} />
-          Overview
-        </Link>
+        <BackLink href="/overview">Overview</BackLink>
       )}
 
       <PageHeader
         className="mt-4"
         title="Knowledge Coverage"
-        lede="What the plant knows about each asset, and where it is blind: linked documents, authoritative sources, facts and verified knowledge per asset. Shading is relative to the best-covered asset, so it shows where knowledge is thin, not whether it is enough."
+        info="What the plant knows about each asset, and where it is blind: linked documents, authoritative sources, facts and verified knowledge per asset. Shading is relative to the best-covered asset, so it shows where knowledge is thin, not whether it is enough."
       />
 
       {state.status === "loading" && (
@@ -170,7 +170,7 @@ export default function CoveragePage() {
                   <Link
                     key={b.asset_id}
                     href={`/assets/${encodeURIComponent(b.asset_id)}`}
-                    className="inline-flex min-h-11 items-center rounded-md border border-line bg-surface px-2.5 text-label font-medium text-link hover:border-[color-mix(in_srgb,var(--accent)_50%,var(--line))] hover:underline sm:min-h-8"
+                    className="lp-cell inline-flex min-h-8 items-center rounded-md border border-line bg-surface px-2.5 text-label font-medium text-link"
                   >
                     {b.asset_id}
                   </Link>
@@ -196,8 +196,9 @@ export default function CoveragePage() {
               keyFn={(r) => r.asset_id}
               pageSize={25}
               minWidth={860}
+              onRowClick={(r) => router.push(`/assets/${encodeURIComponent(r.asset_id)}`)}
               toolbar={
-                <label className="flex h-11 w-full min-w-0 items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent sm:h-9 sm:max-w-[320px]">
+                <label className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent sm:max-w-[320px]">
                   <Icon name="magnifying-glass" size={16} className="shrink-0 text-muted" />
                   <input
                     type="text"
@@ -208,7 +209,7 @@ export default function CoveragePage() {
                     className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-muted"
                   />
                   {query && (
-                    <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="-mr-1 grid size-7 shrink-0 place-items-center rounded text-muted hover:text-ink">
+                    <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="-mr-1 grid size-7 shrink-0 place-items-center rounded text-muted hover:bg-surface-2 hover:text-ink">
                       <Icon name="x" size={14} />
                     </button>
                   )}
@@ -218,7 +219,8 @@ export default function CoveragePage() {
             />
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-label text-muted" aria-label="Shading key">
+          <Card className="mt-4 px-4 py-3.5 sm:px-5">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-label text-muted" aria-label="Shading key">
             {[{ cls: NONE, key: "None" }, ...[...SHADES].reverse()].map((s) => (
               <span key={s.key} className="flex items-center gap-1.5">
                 <span className={cn("inline-block size-3 rounded-sm border border-line", s.cls)} />
@@ -232,6 +234,7 @@ export default function CoveragePage() {
             {excluded > 0 ? `, and so are ${excluded} test ${excluded === 1 ? "asset" : "assets"}` : ""}. Verified
             counts only what a person promoted through the quarantine gate, which is human-only.
           </p>
+          </Card>
         </>
       )}
     </div>

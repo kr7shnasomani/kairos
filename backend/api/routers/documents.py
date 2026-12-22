@@ -952,9 +952,13 @@ async def reject_held_document(
     return {"status": "rejected", "document_id": document_id}
 
 
-# Types a browser renders without running anything: opening these in a tab is safe, so "Open"
-# can show them instead of downloading. Everything else (HTML, SVG, unknown) is always a download.
-_INLINE_SAFE_MIME = frozenset({"application/pdf", "image/png", "image/jpeg", "image/tiff", "image/webp"})
+# Types a browser renders without running anything, so "Open" can show them instead of downloading.
+# The link pins the type the browser is told, so a text file (CSV and email included) is only ever
+# plain text. Everything else (HTML, SVG, spreadsheets, unknown) is always a download.
+_INLINE_AS = {mime: mime for mime in ("application/pdf", "image/png", "image/jpeg", "image/webp")} | {
+    mime: "text/plain; charset=utf-8" for mime in (
+        "text/plain", "text/markdown", "text/csv", "message/rfc822", "application/mbox", "text/rfc822-headers")
+}
 
 
 @router.get("/{document_id}/artifact-url", summary="Get a short-lived signed URL to open the vault artifact")
@@ -984,10 +988,10 @@ async def get_artifact_url(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Artifact storage path unavailable")
 
     # `download` makes the storage server answer with `Content-Disposition: attachment`, so an artifact is
-    # never rendered in the storage origin whatever content type it was uploaded with. An "Open" of a PDF
-    # or image renders inline; it used to force a download as well.
-    render_inline = inline and doc_result.data[0].get("mime_type") in _INLINE_SAFE_MIME
-    options = {} if render_inline else {"download": safe_filename(doc_result.data[0].get("file_name"))}
+    # never rendered in the storage origin whatever content type it was uploaded with.
+    file_name = safe_filename(doc_result.data[0].get("file_name"))
+    shown_as = _INLINE_AS.get(doc_result.data[0].get("mime_type")) if inline else None
+    options = {"content_type": shown_as} if shown_as else {"download": file_name}
     try:
         signed_url = await asyncio.to_thread(
             lambda: db.vault.create_signed_url(storage_path, 3600, options)
@@ -996,7 +1000,7 @@ async def get_artifact_url(
         log.error("artifact.sign_failed", document_id=document_id, error=str(exc))
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not sign artifact URL.")
 
-    return {"signed_url": signed_url, "expires_in": 3600}
+    return {"signed_url": signed_url, "expires_in": 3600, "file_name": file_name, "shown_as": shown_as}
 
 
 @router.get("/{document_id}/topology", summary="Get extracted P&ID topology for engineer verification")

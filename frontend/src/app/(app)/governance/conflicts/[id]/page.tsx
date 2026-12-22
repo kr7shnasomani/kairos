@@ -6,7 +6,8 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { BlastRadiusPanel } from "@/components/lazy";
-import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, statusTone } from "@/components/ui";
+import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, statusTone, BackLink } from "@/components/ui";
+import { Panel } from "@/components/ui-card";
 import { RESOLVE_ROLES, useRole, visibleTo } from "@/components/use-role";
 import { getConflictDetail, getMocList, resolveConflict } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
@@ -14,7 +15,6 @@ import { capitalize, nowMs, relativeTime, slaCountdown, triggerLabel } from "@/l
 import { SourceCard } from "../../_components/source-card";
 import { SEV_TONE, winningLabel } from "../_components/columns";
 
-import { Icon } from "@/components/icon";
 import { CardSkeleton } from "@/components/skeleton";
 
 export default function ConflictDetailPage() {
@@ -29,10 +29,7 @@ export default function ConflictDetailPage() {
   const [error, setError] = useState<string | null>(null);
 
   const back = (
-    <Link href="/governance/conflicts" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-      <Icon name="caret-left" size={15} />
-      Conflicts
-    </Link>
+    <BackLink href="/governance/conflicts">Conflicts</BackLink>
   );
 
   if (state.status === "loading") {
@@ -82,32 +79,31 @@ export default function ConflictDetailPage() {
   return (
     <div data-testid="conflict-detail-workspace" className="mx-auto max-w-[1400px]">
       {back}
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <StatusBadge tone={c.track === "engineering" ? "danger" : "info"}>{capitalize(c.track)} track</StatusBadge>
-        <StatusBadge tone={SEV_TONE[c.severity] ?? "neutral"}>{capitalize(c.severity)}</StatusBadge>
-        <StatusBadge tone={statusTone(status)}>{status === "pending_moc" ? "Pending MoC" : capitalize(status)}</StatusBadge>
-      </div>
       <PageHeader
         compact
-        className="mt-1"
+        card
+        className="mt-4"
         title={triggerLabel(c.parameter)}
         lede={<>
           {c.asset_id ? <Link href={`/assets/${encodeURIComponent(c.asset_id)}`} className="tabular font-semibold text-link hover:underline">{c.asset_id}</Link> : "No asset"}
           {", raised "}{relativeTime(c.created_at)}
           {sla && <>, <span className={`tabular font-semibold ${sla.tone}`}>{sla.label}</span></>}
         </>}
+        actions={<>
+          <StatusBadge tone={c.track === "engineering" ? "danger" : "info"}>{capitalize(c.track)} track</StatusBadge>
+          <StatusBadge tone={SEV_TONE[c.severity] ?? "neutral"}>{capitalize(c.severity)}</StatusBadge>
+          <StatusBadge tone={statusTone(status)}>{status === "pending_moc" ? "Pending MoC" : capitalize(status)}</StatusBadge>
+        </>}
       />
 
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <main className="min-w-0 space-y-6">
-          <section>
-            <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Conflicting sources</h2>
-            <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
+          <Panel title="Conflicting sources" sub="Lower authority level wins by default; a human decides what becomes canonical.">
+            <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-x sm:divide-y-0">
               <SourceCard label="Source A" source={c.source_a ?? {}} authority={c.authority_a} />
               <SourceCard label="Source B" source={c.source_b ?? {}} authority={c.authority_b} />
             </div>
-            <p className="mt-2 text-caption text-muted">Lower authority level wins by default; a human decides what becomes canonical.</p>
-          </section>
+          </Panel>
           {c.source_a?.document_id
             ? <BlastRadiusPanel documentId={c.source_a.document_id} />
             : <p className="rounded-xl border border-line bg-surface p-4 text-caption text-muted">No source document recorded, so there is no blast radius to trace.</p>}

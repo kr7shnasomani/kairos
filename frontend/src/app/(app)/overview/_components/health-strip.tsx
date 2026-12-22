@@ -13,8 +13,8 @@ const XL_FILL = ["xl:col-span-1", "xl:col-span-3", "xl:col-span-2"] as const;
 export function HealthStrip({ health, loading = false, onRetry }: { health: HealthDetailed | null; loading?: boolean; onRetry?: () => void }) {
   const services = [...(health?.services ?? [])].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status]);
   return (
-    <section data-testid="overview-health" className="mt-4 rounded-xl border border-line bg-surface p-5">
-      <div className="flex items-center justify-between">
+    <section data-testid="overview-health" className="mt-4 border border-line bg-surface">
+      <div className="flex min-h-11 items-center justify-between border-b border-line px-3">
         <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">System health</h2>
         {health?.overall && (
           <StatusBadge dot tone={OVERALL_TONE[health.overall]}>
@@ -23,17 +23,17 @@ export function HealthStrip({ health, loading = false, onRetry }: { health: Heal
         )}
       </div>
       {loading ? (
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 p-3">
           {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-9 w-32 rounded-md" />)}
         </div>
       ) : services.length === 0 ? (
-        <div className="mt-3 flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3 p-3">
           <p className="text-caption text-muted">Live service status is unavailable.</p>
           {onRetry && <Button onClick={onRetry}>Retry</Button>}
         </div>
       ) : (
         // Cell mesh, as the landing lays out its system grid: one service per cell.
-        <div className="mesh stagger mt-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mesh stagger grid-cols-1 border-0! sm:grid-cols-2 xl:grid-cols-3">
           {services.map((s, i) => (
             <div
               key={s.name}

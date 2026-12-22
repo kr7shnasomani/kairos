@@ -26,8 +26,8 @@ export function ResultHeader({ pack }: { pack: RcaPack }) {
           </div>
         </div>
         {/* A data: URL download, not a route, so an anchor with the shared button chrome. */}
-        <a href={exportHref} download={`${pack.asset_id}-${pack.failure_code}-rca.json`} className={`${buttonClass()} min-h-11 shrink-0 sm:min-h-0`}>
-          <span className="relative z-10">Export JSON</span>
+        <a href={exportHref} download={`${pack.asset_id}-${pack.failure_code}-rca.json`} className={`${buttonClass()} shrink-0`}>
+          Export JSON
         </a>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4">

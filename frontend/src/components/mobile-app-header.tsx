@@ -15,7 +15,7 @@ export function MobileAppHeader({ onOpenMenu, onOpenSearch, onCreate, onOpenUser
       <button type="button" onClick={onOpenMenu} aria-label="Open menu" className="grid size-10 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
         <Icon name="list" className="size-5" />
       </button>
-      <button type="button" onClick={onOpenSearch} aria-label="Search workspace" className="flex h-10 min-w-10 flex-1 items-center gap-2 overflow-hidden rounded-lg border border-line bg-page px-2 text-sm text-muted shadow-sm transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,var(--line))] hover:text-ink sm:h-11 sm:min-w-0 sm:rounded-xl sm:px-3">
+      <button type="button" onClick={onOpenSearch} aria-label="Search workspace" className="flex h-10 min-w-10 flex-1 items-center gap-2 overflow-hidden rounded-lg border border-line bg-page px-2 text-sm text-muted shadow-sm transition-colors hover:bg-surface-2 hover:text-ink sm:h-11 sm:min-w-0 sm:rounded-xl sm:px-3">
         <Icon name="magnifying-glass" className="size-4 shrink-0" />
         <span className="min-w-0 truncate">Search…</span>
       </button>

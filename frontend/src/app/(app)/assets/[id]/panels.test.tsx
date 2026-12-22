@@ -70,7 +70,7 @@ describe("AssetSearch", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "Search P-101" }), { target: { value: "seal" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
 
-    expect(await screen.findByRole("link", { name: "Seal replacement SOP" })).toHaveAttribute("href", "/documents/DOC-9");
+    expect(await screen.findByRole("link", { name: /Seal replacement SOP/ })).toHaveAttribute("href", "/documents/DOC-9");
     expect(mocks.searchAsset).toHaveBeenCalledWith("P-101", "seal");
   });
 

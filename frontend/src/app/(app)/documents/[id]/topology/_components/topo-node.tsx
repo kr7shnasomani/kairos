@@ -42,18 +42,18 @@ const TopoNode = memo(function TopoNode({ data, selected }: NodeProps) {
       <div
         style={{ borderColor: color, borderStyle: dashed ? "dashed" : "solid" }}
         className={cn(
-          "min-w-[90px] max-w-[150px] rounded-xl border-2 px-3 py-2 text-center shadow-sm",
+          "min-w-[90px] max-w-[150px] border px-3 py-2 text-center",
           n.verification_status === "unverified" && "bg-[color-mix(in_srgb,var(--caution)_8%,var(--surface))]",
           n.verification_status === "disputed"   && "bg-[color-mix(in_srgb,var(--danger)_8%,var(--surface))]",
           n.verification_status === "verified"   && "bg-surface",
           selected && "ring-2 ring-accent ring-offset-1 ring-offset-surface"
         )}
       >
-        <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">
-          {n.node_type}
-        </p>
-        <p className="mt-0.5 truncate text-label font-semibold leading-snug text-ink">
+        <p className="truncate text-caption font-semibold leading-snug text-ink" title={n.label}>
           {n.label}
+        </p>
+        <p className="mt-0.5 text-micro text-muted">
+          {n.node_type}
         </p>
         {n.verification_status !== "verified" && (
           <p className="mt-0.5 text-micro capitalize" style={{ color }}>

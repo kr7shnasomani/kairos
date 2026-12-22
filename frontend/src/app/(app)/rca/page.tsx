@@ -82,7 +82,7 @@ function RcaWorkspace() {
 
   return (
     <div data-testid="rca-workspace" className="mx-auto max-w-[1400px]">
-      <PageHeader title="RCA Workspace" lede="Pick an asset and a failure and the system assembles the timeline of events, the documents that bear on it, and ranked hypotheses weighted by evidence authority, ready for an engineer to review. Nothing here is a verdict." />
+      <PageHeader title="RCA Workspace" info="Pick an asset and a failure and the system assembles the timeline of events, the documents that bear on it, and ranked hypotheses weighted by evidence authority, ready for an engineer to review. Nothing here is a verdict." />
 
       <form
         data-testid="rca-builder"
@@ -103,7 +103,7 @@ function RcaWorkspace() {
               maxLength={64}
               pattern=".*\S.*"
               title="An asset tag, such as EQ-101"
-              className="tabular h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent lg:h-9"
+              className="tabular h-9 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent"
             />
           </label>
           <label className="grid gap-1">
@@ -115,7 +115,7 @@ function RcaWorkspace() {
               maxLength={200}
               pattern=".*\S.*"
               title="A failure code, such as SEAL-FAIL"
-              className="tabular h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent lg:h-9"
+              className="tabular h-9 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent"
             />
           </label>
           <label className="grid gap-1">
@@ -126,7 +126,7 @@ function RcaWorkspace() {
               value={incidentDate}
               onChange={(e) => setIncidentDate(e.target.value)}
               max={today}
-              className="tabular h-11 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent lg:h-9"
+              className="tabular h-9 w-full rounded-lg border border-line bg-surface px-3 text-body outline-none focus:border-accent"
             />
           </label>
           {/* Before the button in reading and tab order, so the option is met before the pack is built;
@@ -140,13 +140,12 @@ function RcaWorkspace() {
             />
             Include unverified quarantine data (field observations, voice notes)
           </label>
-          <Button variant="primary" type="submit" disabled={loading} className="h-11 sm:col-span-2 lg:col-span-1 lg:h-9">
+          <Button variant="primary" type="submit" disabled={loading} className="sm:col-span-2 lg:col-span-1">
             Assemble RCA pack
           </Button>
         </div>
-      </form>
 
-      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+      <div className="mt-4 flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:flex-wrap sm:items-center">
         <span className="text-label font-semibold text-muted">Example investigations</span>
         {RCA_PRESETS.map((p) => (
           <Button
@@ -154,18 +153,19 @@ function RcaWorkspace() {
             type="button"
             disabled={loading}
             onClick={() => assemble(p.asset_id, p.failure_code)}
-            className="min-h-11 w-full justify-start sm:min-h-9 sm:w-auto"
+            className="w-full justify-start sm:w-auto"
           >
             {p.label}
           </Button>
         ))}
       </div>
+      </form>
 
       {loading && (
         <div className="mt-6">
           {/* The client budget for this call is 90s because the pack genuinely takes that long
               (synthesis over the whole timeline). Say so: an unexplained 90s skeleton reads as a hung page. */}
-          <p className="text-caption text-muted" role="status">
+          <p className="border border-line bg-surface px-4 py-3 text-caption text-muted" role="status">
             Assembling the pack. Synthesis runs against the full evidence set and can take up to
             90 seconds.
           </p>
@@ -185,7 +185,7 @@ function RcaWorkspace() {
         <section role="alert" className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-8 text-center">
           <p className="text-body font-medium text-ink">Couldn&apos;t assemble the RCA pack.</p>
           <p className="text-caption text-muted">{failure.message}</p>
-          {failure.retry && <Button variant="primary" className="min-h-11 sm:min-h-0" onClick={() => assemble()}>Retry</Button>}
+          {failure.retry && <Button variant="primary" onClick={() => assemble()}>Retry</Button>}
         </section>
       )}
 

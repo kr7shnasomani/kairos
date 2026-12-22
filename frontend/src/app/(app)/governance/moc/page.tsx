@@ -7,11 +7,10 @@ import type { MocItem } from "@/lib/types";
 import { getMocList } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { capitalize, relativeTime } from "@/lib/utils";
-import { Button, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
 import { MOC_STATUS } from "../_components/moc-status";
 
-import { Icon } from "@/components/icon";
 /** MocItem re-mapped so it satisfies DataTable's Record constraint. */
 type MocRow = Pick<MocItem, keyof MocItem>;
 
@@ -23,13 +22,13 @@ const COLUMNS: TableColumn<MocRow>[] = [
   {
     key: "moc_id", label: "Change", sortable: true, className: "w-[15%]",
     render: (r) => (
-      <Link href={`/governance/moc/${encodeURIComponent(r.moc_id)}`} onClick={(e) => e.stopPropagation()} className="tabular whitespace-nowrap font-semibold text-accent hover:underline">
+      <Link href={`/governance/moc/${encodeURIComponent(r.moc_id)}`} className="tabular whitespace-nowrap font-semibold text-accent">
         {r.moc_id}
       </Link>
     ),
   },
   {
-    key: "parameter", label: "Discrepancy", className: "w-[35%]",
+    key: "parameter", label: "Discrepancy",
     render: (r) => {
       const a = r.source_a?.value;
       const b = r.source_b?.value;
@@ -44,13 +43,13 @@ const COLUMNS: TableColumn<MocRow>[] = [
     },
   },
   {
-    key: "asset_id", label: "Asset", className: "w-[13%]",
+    key: "asset_id", label: "Asset", className: "w-33",
     render: (r) => r.asset_id
-      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} onClick={(e) => e.stopPropagation()} className="tabular whitespace-nowrap text-caption font-medium text-link hover:underline">{r.asset_id}</Link>
+      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular whitespace-nowrap text-caption font-medium text-link">{r.asset_id}</Link>
       : <span className="text-muted">None</span>,
   },
   {
-    key: "blast_radius_count", label: "Blast radius", className: "w-[11%]", sortValue: (r) => r.blast_radius_count ?? 0,
+    key: "blast_radius_count", label: "Blast radius", className: "w-36", sortValue: (r) => r.blast_radius_count ?? 0,
     render: (r) => <span className={`tabular ${(r.blast_radius_count ?? 0) > 0 ? "font-semibold text-danger" : "text-muted"}`}>{r.blast_radius_count ?? 0}</span>,
   },
   {
@@ -94,15 +93,12 @@ export default function MocListPage() {
 
   return (
     <div data-testid="moc-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/governance" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Governance
-      </Link>
+      <BackLink href="/governance">Governance</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Management of Change"
-        lede="Changes to engineering values wait here for an engineer's sign-off before the plant's knowledge moves to the new value. Each one shows what it touches downstream, so nothing that relied on the old value is missed."
+        info="Changes to engineering values wait here for an engineer's sign-off before the plant's knowledge moves to the new value. Each one shows what it touches downstream, so nothing that relied on the old value is missed."
       />
 
       <section data-testid="moc-summary" className="mt-5">

@@ -14,7 +14,7 @@ export default function VoiceCapturePage() {
       <PageHeader
         className="mb-6"
         title="Voice Note"
-        lede="Say what you see in your own words. The recording is transcribed, tagged to the equipment you name and held for an engineer to review before anyone relies on it."
+        info="Say what you see in your own words. The recording is transcribed, tagged to the equipment you name and held for an engineer to review before anyone relies on it."
       />
 
       <div data-testid="field-voice-layout" className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
@@ -32,7 +32,7 @@ export default function VoiceCapturePage() {
                 required
                 aria-required="true"
                 autoComplete="off"
-                className="mt-1.5 min-h-[52px] w-full rounded-xl border border-line bg-surface px-4 text-[16px] text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-accent sm:text-body"
+                className="mt-1.5 min-h-[52px] sm:min-h-10 w-full rounded-xl border border-line bg-surface px-4 text-[16px] text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-accent sm:text-body"
               />
             </div>
           </VoiceNoteCapture>

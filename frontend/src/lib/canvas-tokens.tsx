@@ -22,7 +22,7 @@ const FALLBACK_TOKENS: CanvasTokens = {
   "--verified": "#216d3b",
   "--info": "#1d4ed8",
   "--muted": "#3f3f3f",
-  "--line": "#e5e3df",
+  "--line": "#e3e3e3",
 };
 
 function readTokens(): CanvasTokens {

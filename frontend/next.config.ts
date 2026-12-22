@@ -14,21 +14,22 @@ function origin(url: string | undefined): string | null {
  *  bootstrap and RSC-payload scripts on every page, so a hash cannot cover them, and a nonce would
  *  need per-request rendering, which turns the static landing page and every cached shell dynamic.
  *  The rest is tight: no plugins, no foreign frames, no off-site form posts, and only the API,
- *  file storage (when set), YouTube's cookie-less embed and self-hosted fonts are reachable. Google
+ *  file storage (when set; its files are previewed in a frame), YouTube's cookie-less embed and self-hosted fonts are reachable. Google
  *  Analytics is let in on the landing page alone (`analytics`), never where a user is signed in. */
 export function contentSecurityPolicy(apiUrl: string | undefined, dev = false, storageUrl?: string, analytics = false): string {
-  const storage = origin(storageUrl);
+  // A local run rarely sets the storage address, so any bucket will do there.
+  const storage = origin(storageUrl) ?? (dev ? "https://*.amazonaws.com" : null);
   return [
     "default-src 'self'",
     `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}${analytics ? " https://www.googletagmanager.com" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data: blob:${analytics ? " https://www.googletagmanager.com https://*.google-analytics.com" : ""}`,
+    `img-src 'self' data: blob:${storage ? ` ${storage}` : ""}${analytics ? " https://www.googletagmanager.com https://*.google-analytics.com" : ""}`,
     "font-src 'self' data:",
     "media-src 'self' blob:",
     `connect-src 'self' ${origin(apiUrl) ?? "http://localhost:8000"}${storage ? ` ${storage}` : ""}${
       analytics ? " https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com" : ""
     }`,
-    "frame-src https://www.youtube-nocookie.com",
+    `frame-src https://www.youtube-nocookie.com${storage ? ` ${storage}` : ""}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "object-src 'none'",

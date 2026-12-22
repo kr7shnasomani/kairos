@@ -7,6 +7,7 @@ import { getAssetHierarchy, type HierarchyAsset } from "@/lib/api";
 import { plainError } from "@/lib/utils";
 import { useFetch } from "@/lib/use-fetch";
 import { Skeleton } from "@/components/skeleton";
+import { LinkArrow } from "@/components/icon";
 
 function AssetLink({ asset }: { asset: HierarchyAsset }) {
   return (
@@ -45,7 +46,7 @@ export function HierarchyPanel({ assetId }: { assetId: string }) {
               ) : (
                 <ol className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1">
                   {ancestors.map((a) => (
-                    <li key={a.asset_id} className="flex items-center gap-1.5"><AssetLink asset={a} /><span aria-hidden="true" className="text-muted">›</span></li>
+                    <li key={a.asset_id} className="flex items-center gap-1.5"><AssetLink asset={a} /><span className="text-muted"><LinkArrow /></span></li>
                   ))}
                   <li className="tabular font-semibold text-ink" aria-current="page">{assetId}</li>
                 </ol>

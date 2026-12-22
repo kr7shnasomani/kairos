@@ -85,7 +85,7 @@ export function VoiceNoteCapture({ target, children, onRecordAnother }: {
 
   if (stage === "error") {
     return (
-      <div className="rounded-xl border border-[color-mix(in_srgb,var(--danger)_30%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] p-4 text-center">
+      <div className="rounded-xl border border-[color-mix(in_srgb,var(--danger)_30%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_8%,var(--surface))] p-4 text-center">
         <p className="text-body font-semibold text-danger">The note was not sent</p>
         <p role="alert" className="mt-1 text-caption text-muted">{error}</p>
         {/* The recording is still here, so a retry sends it again instead of asking for a new one. */}
@@ -103,7 +103,7 @@ export function VoiceNoteCapture({ target, children, onRecordAnother }: {
       <div className="flex flex-col items-center gap-6 py-4">
         <VoiceRecorder onBlob={setBlob} />
         {blob && (
-          <Button variant="primary" onClick={submit} disabled={!target} className="h-[52px] w-full text-subtitle">
+          <Button variant="primary" onClick={submit} disabled={!target} className="h-[52px] w-full text-subtitle sm:h-10">
             {target ? "Submit for transcription" : "Enter a tag to submit"}
           </Button>
         )}

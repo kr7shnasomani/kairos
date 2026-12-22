@@ -3,7 +3,6 @@
 // Interactive P&ID topology canvas for a vault document (React Flow).
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import Link from "next/link";
 import {
   ReactFlow,
   Controls,
@@ -18,12 +17,12 @@ import type { TopologyNode } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
 import { CanvasGrid, useCanvasTokens } from "@/lib/graph-theme";
 import { RESOLVE_ROLES, useRole, visibleTo } from "@/components/use-role";
-import { Button, EmptyState, PageHeader } from "@/components/ui";
+import { Button, EmptyState, PageHeader, BackLink } from "@/components/ui";
+import { Panel } from "@/components/ui-card";
 import { nodeTypes, edgeTypes, nodeVar } from "./_components/topo-node";
 import { NodeDetail, TopoLegend } from "./_components/topo-panels";
 import { buildLayout } from "./_components/topo-data";
 
-import { Icon } from "@/components/icon";
 import { Spinner } from "@/components/skeleton";
 
 export default function TopologyPage() {
@@ -99,15 +98,17 @@ function TopologyPageInner() {
 
   return (
     <div data-testid="topology-workspace" className="mx-auto max-w-[1400px]">
-      <div className="flex items-center justify-between">
-        <Link
-          href={`/documents/${encodeURIComponent(id)}`}
-          className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0"
-        >
-          <Icon name="caret-left" size={15} />
-          Back to document
-        </Link>
-        {isDemo && (
+      <BackLink href={`/documents/${encodeURIComponent(id)}`}>Document</BackLink>
+
+      <PageHeader
+        compact
+        card
+        className="mb-5 mt-4"
+        title={state.status === "error" ? "P&ID Topology" : id}
+        // The stand-in warning is a disclosure, so it stays on the page.
+        lede={isDemo ? "A stand-in topology stored when the vision model was unavailable, not read from this drawing. It is not engineering data, and nothing on it can be confirmed." : undefined}
+        info={isDemo ? undefined : "Equipment, valves, instruments and flow connections read from the P&ID drawing. It stays candidate topology until an engineer confirms or rejects each element below."}
+        actions={isDemo && (
           <span
             title="This topology was not extracted from the drawing. Do not treat it as engineering data."
             className="inline-flex items-center gap-1.5 border border-line bg-surface-2 px-2 py-0.5 text-label text-muted"
@@ -115,19 +116,11 @@ function TopologyPageInner() {
             Fixture, the vision model was unavailable
           </span>
         )}
-      </div>
-
-      <PageHeader
-        compact
-        className="mt-4 mb-5"
-        title={state.status === "error" ? "P&ID Topology" : id}
-        lede={isDemo
-          ? "A stand-in topology stored when the vision model was unavailable, not read from this drawing. It is not engineering data, and nothing on it can be confirmed."
-          : "Equipment, valves, instruments and flow connections read from the P&ID drawing. It stays candidate topology until an engineer confirms or rejects each element below."}
       />
 
       <div data-testid="topology-layout" className={`grid items-start gap-4 ${state.status === "error" ? "" : "lg:grid-cols-[minmax(0,1fr)_280px]"}`}>
-        <div data-testid="topology-canvas" className="relative min-h-[420px] h-[min(62dvh,680px)] overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
+        <div className="border border-line bg-surface p-3 sm:p-4">
+        <div data-testid="topology-canvas" className="relative min-h-[420px] h-[min(62dvh,680px)] overflow-hidden border border-line bg-surface">
           {loading ? (
             <div className="flex h-full items-center justify-center">
               <Spinner label="Loading the topology" className="size-8" />
@@ -156,6 +149,7 @@ function TopologyPageInner() {
                 onEdgesChange={onEdgesChange}
                 onSelectionChange={onSelectionChange}
                 onPaneClick={onPaneClick}
+                zoomOnDoubleClick={false}
                 fitView
                 fitViewOptions={{ padding: 0.15, minZoom: 0.75 }}
                 proOptions={{ hideAttribution: true }}
@@ -168,6 +162,7 @@ function TopologyPageInner() {
               )}
             </>
           )}
+        </div>
         </div>
 
         {/* No legend beside "no topology": a bad id used to render the full key next to nothing. */}
@@ -211,20 +206,17 @@ function TopologyPageInner() {
       </div>
 
       {topo && (
-        <section data-testid="topology-register" className="mt-6">
-          <h2 className="mb-3 text-label font-bold uppercase tracking-[0.1em] text-muted">
-            Elements ({topo.nodes.length})
-          </h2>
+        <Panel title={`Elements (${topo.nodes.length})`} data-testid="topology-register" className="mt-6">
           {saveError && (
-            <p data-testid="topology-save-error" role="alert" className="mb-3 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-caption text-danger">
+            <p data-testid="topology-save-error" role="alert" className="border-b border-line bg-danger/10 px-4 py-2 text-caption text-danger sm:px-5">
               {saveError}
             </p>
           )}
-          <div className="divide-y divide-line rounded-xl border border-line overflow-hidden">
+          <div className="divide-y divide-line">
             {topo.nodes.map((n) => {
               const color = nodeVar(n.verification_status);
               return (
-                <div key={n.node_id} className="flex flex-wrap items-center gap-3 px-4 py-3 bg-surface">
+                <div key={n.node_id} className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5">
                   {/* The verification key's square, not a status dot: a dot means live state. */}
                   <span className="size-2.5 shrink-0 border-2" style={{ borderColor: color }} aria-hidden="true" />
                   <span className="min-w-24 shrink-0 whitespace-nowrap text-caption font-semibold">{n.label}</span>
@@ -254,7 +246,7 @@ function TopologyPageInner() {
               );
             })}
           </div>
-        </section>
+        </Panel>
       )}
     </div>
   );

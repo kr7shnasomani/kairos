@@ -1,16 +1,17 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { getAllEvents, getPendingConflicts, getQuarantine } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { label } from "@/lib/labels";
 import { relativeTime } from "@/lib/utils";
-import { Button, ButtonLink, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, ButtonLink, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
 import { routeAllowed, useRole } from "@/components/use-role";
-import { Icon } from "@/components/icon";
 import type { Role } from "@/lib/types";
+import { LinkArrow } from "@/components/icon";
 
 type NcSource = "conflict" | "inspection" | "dispute";
 
@@ -33,6 +34,10 @@ const SOURCE_LABEL: Record<NcSource, string> = {
 
 const SOURCE_NAME: Record<NcSource, string> = { conflict: "conflicts", inspection: "inspections", dispute: "disputed inputs" };
 
+/** What a click on the row opens: the record itself, or its asset for a role that cannot open the record. */
+const rowHref = (r: Nc, role: Role | null): string | null =>
+  role !== null && routeAllowed(r.origin.href, role) ? r.origin.href : r.asset_id ? `/assets/${encodeURIComponent(r.asset_id)}` : null;
+
 function columns(role: Role | null): TableColumn<Nc>[] {
   return [
     {
@@ -48,24 +53,24 @@ function columns(role: Role | null): TableColumn<Nc>[] {
       ),
     },
     {
-      key: "tone", label: "Priority", className: "w-[100px]", sortValue: (r) => (r.tone === "danger" ? 0 : 1),
+      key: "tone", label: "Priority", className: "w-25", sortValue: (r) => (r.tone === "danger" ? 0 : 1),
       render: (r) => <span className={`text-caption font-semibold ${r.tone === "danger" ? "text-danger" : "text-caution"}`}>{r.tone === "danger" ? "Urgent" : "Attention"}</span>,
     },
     {
-      key: "asset_id", label: "Asset", className: "w-[130px]",
+      key: "asset_id", label: "Asset", className: "w-32.5",
       render: (r) => r.asset_id
-        ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular text-caption font-semibold text-link [overflow-wrap:anywhere] hover:underline">{r.asset_id}</Link>
+        ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular text-caption font-semibold text-link [overflow-wrap:anywhere]">{r.asset_id}</Link>
         : <span className="text-muted">None</span>,
     },
     {
-      key: "when", label: "Raised", className: "w-[100px]", sortValue: (r) => Date.parse(r.when),
+      key: "when", label: "Raised", className: "w-25", sortValue: (r) => Date.parse(r.when),
       render: (r) => <span className="tabular text-caption text-muted" title={r.when}>{relativeTime(r.when)}</span>,
     },
     {
       // Plain text for a role that cannot open the record: the auditor's links all bounced to /compliance.
-      key: "origin", label: "Source", className: "w-[140px]",
+      key: "origin", label: "Source", className: "w-35",
       render: (r) => role !== null && routeAllowed(r.origin.href, role)
-        ? <Link href={r.origin.href} className="text-caption text-link hover:underline">Open {r.origin.label.toLowerCase()} ↗</Link>
+        ? <Link href={r.origin.href} className="text-caption text-link">Open {r.origin.label.toLowerCase()}<LinkArrow /></Link>
         : <span className="text-caption text-muted">{r.origin.label}</span>,
     },
   ];
@@ -73,7 +78,7 @@ function columns(role: Role | null): TableColumn<Nc>[] {
 
 /** Opens the RCA workspace on this row's asset. */
 const RCA_COLUMN: TableColumn<Nc> = {
-  key: "rca", label: "Actions", className: "w-[120px]",
+  key: "rca", label: "Actions", className: "w-30",
   render: (r) => (
     <ButtonLink
       aria-label={r.asset_id ? `Root-cause analysis for ${r.asset_id}` : "Root-cause analysis"}
@@ -88,6 +93,7 @@ const RCA_COLUMN: TableColumn<Nc> = {
 export default function NonConformancePage() {
   // The auditor reads this queue but cannot open /rca (staff only): no dead "Open RCA" for it.
   const role = useRole();
+  const router = useRouter();
   const canRca = role !== null && routeAllowed("/rca", role);
   const [filter, setFilter] = useState<"all" | NcSource>("all");
 
@@ -164,15 +170,12 @@ export default function NonConformancePage() {
 
   return (
     <div data-testid="nonconformance-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/compliance" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Compliance
-      </Link>
+      <BackLink href="/compliance">Compliance</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Non-Conformance Tracking"
-        lede="Open non-conformances drawn from unresolved knowledge conflicts, failed inspections and disputed field inputs. Use it to see what is still open, how urgent it is and why."
+        info="Open non-conformances drawn from unresolved knowledge conflicts, failed inspections and disputed field inputs. Use it to see what is still open, how urgent it is and why."
       />
 
       {/* Counts only when there is data to count: an error used to show "Open 0" above it. */}
@@ -190,7 +193,7 @@ export default function NonConformancePage() {
           </section>
 
           {partial.length > 0 && (
-            <p role="alert" className="mt-3 text-caption text-caution">
+            <p role="alert" className="mt-3 border border-line bg-surface px-4 py-3 text-caption text-caution">
               Could not load {partial.map((s) => SOURCE_NAME[s]).join(" or ")}; the queue below is incomplete.
             </p>
           )}
@@ -206,7 +209,6 @@ export default function NonConformancePage() {
               active={filter}
               onChange={(k) => setFilter(k as "all" | NcSource)}
             />
-            {!loading && <span className="tabular ml-auto text-caption font-medium text-muted">{rows.length} of {items.length}</span>}
           </section>
         </>
       )}
@@ -224,6 +226,9 @@ export default function NonConformancePage() {
             rows={rows}
             keyFn={(r) => `${r.source}-${r.id}`}
             pageSize={25}
+            minWidth={860}
+            rowOpens={(r) => rowHref(r, role) !== null}
+            onRowClick={(r) => router.push(rowHref(r, role)!)}
             loading={loading}
             emptyState={<EmptyState message="No open non-conformances" />}
           />

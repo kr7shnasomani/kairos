@@ -16,6 +16,7 @@ import { fmtRelTime } from "@/lib/format";
 import { frameworkLabel, label } from "@/lib/labels";
 import type { ComplianceDashboard, ComplianceGap, GapSeverity } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
+import { LinkArrow } from "@/components/icon";
 
 // Pick-mapped so the interface satisfies DataTable's Record constraint.
 type GapRow = Pick<ComplianceGap, keyof ComplianceGap>;
@@ -27,11 +28,11 @@ const SEVERITIES: GapSeverity[] = ["critical", "major", "minor"];
 // What the user needs first comes first: on a phone the table scrolls sideways and only the first
 // three columns are in view, which used to be Framework, Clause and Asset.
 const COLUMNS: TableColumn<GapRow>[] = [
-  { key: "severity", label: "Severity", className: "w-[110px]", sortValue: (g) => SEV_RANK[g.severity], render: (g) => <StatusBadge tone={SEV_TONE[g.severity]}>{label(g.severity)}</StatusBadge> },
+  { key: "severity", label: "Severity", className: "w-27.5", sortValue: (g) => SEV_RANK[g.severity], render: (g) => <StatusBadge tone={SEV_TONE[g.severity]}>{label(g.severity)}</StatusBadge> },
   {
     key: "status",
     label: "Finding",
-    className: "w-[170px]",
+    className: "w-38",
     sortValue: (g) => (g.status === "gap" ? 0 : 1),
     // "No evidence at all" and "evidence exists but nobody verified it" are different remediations.
     render: (g) =>
@@ -44,10 +45,10 @@ const COLUMNS: TableColumn<GapRow>[] = [
   {
     key: "asset",
     label: "Asset",
-    className: "w-[130px]",
+    className: "w-32.5",
     sortValue: (g) => g.tag_number ?? g.asset_id,
     render: (g) => (
-      <Link href={`/assets/${encodeURIComponent(g.asset_id)}`} className="tabular -my-3 inline-block py-3 font-semibold text-link hover:underline sm:my-0 sm:py-0">
+      <Link href={`/assets/${encodeURIComponent(g.asset_id)}`} className="tabular -my-3 inline-block py-3 font-semibold text-link sm:my-0 sm:py-0">
         {g.tag_number ?? g.asset_id}
       </Link>
     ),
@@ -55,7 +56,7 @@ const COLUMNS: TableColumn<GapRow>[] = [
   {
     key: "framework",
     label: "Clause",
-    className: "w-[150px]",
+    className: "w-34",
     sortValue: (g) => `${g.framework} ${g.clause_id}`,
     render: (g) => (
       <span className="tabular block text-ink">
@@ -66,7 +67,7 @@ const COLUMNS: TableColumn<GapRow>[] = [
   {
     key: "requires_document_type",
     label: "Requires",
-    className: "w-[160px]",
+    className: "w-36",
     render: (g) =>
       g.requires_document_type?.length ? (
         <span className="block text-caption text-muted">{g.requires_document_type.map(label).join(", ")}</span>
@@ -180,7 +181,7 @@ function ComplianceHub() {
     <div data-testid="compliance-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Compliance"
-        lede="Every asset is checked against the regulatory clauses that apply to it, and a gap is raised wherever no verified document of the required type is linked. Use it to see where evidence is missing before an audit does."
+        info="Every asset is checked against the regulatory clauses that apply to it, and a gap is raised wherever no verified document of the required type is linked. Use it to see where evidence is missing before an audit does."
         actions={<>
           {lastScan && lastScan !== "realtime" && <span className="text-caption text-muted">Last scan {fmtRelTime(lastScan)}</span>}
         </>}
@@ -230,6 +231,8 @@ function ComplianceHub() {
               rows={rows}
               keyFn={(g) => `${g.framework}-${g.clause_id}-${g.asset_id}`}
               pageSize={25}
+              minWidth={800}
+              onRowClick={(g) => router.push(`/assets/${encodeURIComponent(g.asset_id)}`)}
               loading={loading}
               emptyState={
                 gaps.length > 0 ? (
@@ -270,13 +273,13 @@ function ComplianceHub() {
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Link href="/compliance/audit-pack" className="block rounded-xl focus-visible:outline-2 focus-visible:outline-accent">
               <Card interactive className="h-full p-5">
-                <p className="text-body font-semibold text-ink">Assemble audit pack ›</p>
+                <p className="text-body font-semibold text-ink">Assemble audit pack<LinkArrow /></p>
                 <p className="mt-1 text-caption text-muted">Bundle evidence by clause for an auditor handover.</p>
               </Card>
             </Link>
             <Link href="/compliance/nonconformance" className="block rounded-xl focus-visible:outline-2 focus-visible:outline-accent">
               <Card interactive className="h-full p-5">
-                <p className="text-body font-semibold text-ink">Non-conformance register ›</p>
+                <p className="text-body font-semibold text-ink">Non-conformance register<LinkArrow /></p>
                 <p className="mt-1 text-caption text-muted">Track raised findings through closure.</p>
               </Card>
             </Link>

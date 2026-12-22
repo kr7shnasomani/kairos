@@ -1,33 +1,28 @@
 "use client";
 
-import { FloatingEdge } from "@/components/floating-edge";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ColumnEdge } from "@/components/floating-edge";
+import { GraphFrame } from "@/components/graph-canvas-frame";
+import { CARD_H, CARD_W, GraphCard } from "@/components/graph-card";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { createPortal } from "react-dom";
 import {
-  ReactFlow,
-  Controls,
   Handle,
-  Panel,
   Position,
   useNodesState,
-  useNodesInitialized,
-  useReactFlow,
   type Node,
   type Edge,
   type NodeProps,
   type NodeMouseHandler,
   type EdgeMouseHandler,
 } from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
 import { getKnowledgeGraph, getOtCoverage, isNotFound } from "@/lib/api";
 import type { GraphNodeData, GraphEdgeData, KnowledgeGraphData, OtCoverage, AuthorityLevel } from "@/lib/types";
-import { AuthorityBadge, Button, EmptyState, StatusBadge } from "@/components/ui";
-import { cn, plainError } from "@/lib/utils";
+import { AuthorityBadge, Button, CloseButton, EmptyState, StatusBadge } from "@/components/ui";
+import { plainError } from "@/lib/utils";
 import { label } from "@/lib/labels";
 import { useFetch, type FetchState } from "@/lib/use-fetch";
 import { routeAllowed, useRole } from "@/components/use-role";
-import { CanvasGrid, useCanvasTokens, arrowMarker, type CanvasTokens } from "@/lib/graph-theme";
+import { useCanvasTokens, arrowMarker, type CanvasTokens } from "@/lib/graph-theme";
 
 import { Icon, type IconName } from "@/components/icon";
 import { SpinnerPanel } from "@/components/skeleton";
@@ -37,7 +32,6 @@ import { SpinnerPanel } from "@/components/skeleton";
 // hex — this canvas now recolors with the rest of the UI on theme/contrast toggle.
 // Colour on this canvas means one thing: a line's authority level. A node says what it is with an
 // icon and a word, so an Event no longer looks like an Asset and a Person no longer shares the L3 blue.
-// The centre's own kind, Asset, keeps the accent border so the selected equipment stands out.
 
 export const GRAPH_KINDS: ReadonlyArray<{ kind: string; icon: IconName }> = [
   { kind: "Asset", icon: "cube" },
@@ -54,10 +48,6 @@ const KIND_ALIAS: Record<string, string> = { Valve: "Asset", Instrument: "Asset"
 function kindIcon(kind: string): IconName {
   const k = KIND_ALIAS[kind] ?? kind;
   return GRAPH_KINDS.find((g) => g.kind === k)?.icon ?? "lightbulb";
-}
-
-function kindColor(kind: string, tokens: CanvasTokens) {
-  return (KIND_ALIAS[kind] ?? kind) === "Asset" ? tokens["--accent"] : tokens["--muted"];
 }
 
 function authorityStrokeColor(level: number, tokens: CanvasTokens): string {
@@ -80,34 +70,22 @@ function edgeStyle(e: GraphEdgeData, tokens: CanvasTokens): React.CSSProperties 
 
 // ── Custom node — MUST be at module scope + wrapped in memo ──────────────────
 
-const NODE_W = 132; // fixed card size: the layout below places nodes by these numbers
-const NODE_H = 50;
+/** What a card says under its name. An event adds its day, or three "Work order created" look the same. */
+function nodeCaption(nd: GraphNodeData): string {
+  const at = nd.kind === "Event" ? new Date(String(nd.properties.occurred_at ?? "")) : null;
+  if (!at || Number.isNaN(at.getTime())) return nd.kind;
+  return `Event, ${at.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`;
+}
 
 const KairosNode = memo(function KairosNode({ data, selected }: NodeProps) {
-  const nd = data as unknown as GraphNodeData;
-  const tokens = useCanvasTokens();
-  const color = kindColor(nd.kind, tokens);
-  // Single centered handles — position is irrelevant for floating edges.
+  const nd = data as unknown as GraphNodeData & { centre: boolean };
+  const isAsset = (KIND_ALIAS[nd.kind] ?? nd.kind) === "Asset";
+  // Single centered handles: ColumnEdge works out where each line meets the card.
   const h: React.CSSProperties = { opacity: 0, pointerEvents: "none", top: "50%", left: "50%" };
   return (
     <>
       <Handle type="target" position={Position.Left} style={h} />
-      <div
-        style={{ width: NODE_W, minHeight: NODE_H, borderColor: color }}
-        title={nd.label}
-        className={cn(
-          "rounded-md border bg-surface px-2.5 py-1.5",
-          selected && "ring-2 ring-accent ring-offset-1 ring-offset-surface"
-        )}
-      >
-        <p className="flex items-center gap-1 text-micro font-semibold uppercase tracking-[0.08em]" style={{ color }}>
-          <Icon name={kindIcon(nd.kind)} size={12} />
-          {nd.kind}
-        </p>
-        <p className="line-clamp-2 break-words text-caption font-semibold leading-tight text-ink">
-          {nd.label}
-        </p>
-      </div>
+      <GraphCard icon={kindIcon(nd.kind)} name={nd.label} caption={nodeCaption(nd)} centre={nd.centre} equipment={isAsset} selected={selected} />
       <Handle type="source" position={Position.Right} style={h} />
     </>
   );
@@ -115,125 +93,87 @@ const KairosNode = memo(function KairosNode({ data, selected }: NodeProps) {
 
 // Module-scope type maps — never define inside a component (causes remount).
 const nodeTypes = { kairos: KairosNode };
-// A wide graph needs to zoom out further than React Flow's default floor of 0.5, or "fit" and the
-// zoom-out button stop working once the network is bigger than the canvas.
-const MIN_ZOOM = 0.05;
-const MAX_ZOOM = 2.5;
-const FIT_PADDING = 0.12;
-// Outside full screen the canvas fits within readable zoom only: fitting a big network at 0.23 to 0.6
-// drew 2 to 7 px labels, and a lone node filled the card at 2.5x. Pan, or open full screen, for the rest.
-const READABLE_FIT = { padding: FIT_PADDING, minZoom: 0.75, maxZoom: 1 };
-const FULL_FIT = { padding: FIT_PADDING, minZoom: MIN_ZOOM };
-const edgeTypes = { floating: FloatingEdge };
+const edgeTypes = { column: ColumnEdge };
 
-// ── Layout — two elliptical rings around the centre asset ───────────────────
-// Ring one is everything the asset touches directly (the unit above and the instruments below, its
-// documents, its events). Ring two is what only those reach: the people and organisations a document
-// mentions and the other assets it covers, each placed at the average angle of the ring-one nodes it
-// connects to, so a shared person sits between its documents and the lines stay short.
-// The rings are ellipses (the canvas is wider than it is tall) and alternate ring-one nodes sit a little
-// further out, so neighbours never overlap at the top and bottom where the ring runs horizontally.
+// ── Layout: columns ──────────────────────────────────────────────────────────
+// Read from left to right: what happened to the asset and the equipment inside it, the asset itself with
+// the unit it belongs to above, the documents about it, then what only those documents reach (the people
+// and organisations they name, the other assets they cover). Lines stay in the gaps between columns.
 
-const ASPECT = 1.75; // ellipse width over height
-const STAGGER = 1.3; // every second ring-one node sits this much further out
-const RING_GAP = 110; // room for a card between the rings; any more and a usual graph does not fit its canvas
-const ARC = NODE_W + 6; // px of ring one node needs along the ring
-const KIND_ORDER = ["Asset", "Document", "Event"];
-
-function circularMean(angles: number[]): number {
-  return Math.atan2(
-    angles.reduce((s, a) => s + Math.sin(a), 0),
-    angles.reduce((s, a) => s + Math.cos(a), 0),
-  );
-}
-
-/** Spread desired angles so neighbours keep `minGap` radians apart; order is preserved. The ring is cut
- *  at its widest empty stretch: cut at a fixed angle, the cards either side of it never saw each other. */
-function spreadAngles(desired: number[], minGap: number): number[] {
-  const turn = 2 * Math.PI;
-  const sorted = desired.map((a, i) => [a, i] as const).sort((x, y) => x[0] - y[0]);
-  const gapAfter = sorted.map(([a], k) => (k + 1 < sorted.length ? sorted[k + 1][0] : sorted[0][0] + turn) - a);
-  const cut = gapAfter.indexOf(Math.max(...gapAfter)) + 1;
-  const order = [...sorted.slice(cut), ...sorted.slice(0, cut).map(([a, i]) => [a + turn, i] as const)];
-  const out = new Array<number>(desired.length);
-  let prev = -Infinity;
-  for (const [a, i] of order) {
-    const placed = Math.max(a, prev + minGap);
-    out[i] = placed;
-    prev = placed;
-  }
-  return out;
-}
+const COL = CARD_W + 96; // the gap is where the lines run
+const ROW = CARD_H + 16;
 
 export function buildRFNodes(graph: KnowledgeGraphData): Node[] {
   const center = graph.nodes.find((n) => n.id === graph.asset_id) ?? graph.nodes[0];
-  const direct = new Set<string>();
-  for (const e of graph.edges) {
-    if (e.source === center.id) direct.add(e.target);
-    if (e.target === center.id) direct.add(e.source);
+  const above = new Set(graph.edges.filter((e) => e.target === center.id).map((e) => e.source));
+  const below = new Set(graph.edges.filter((e) => e.source === center.id).map((e) => e.target));
+  const isAsset = (n: GraphNodeData) => (KIND_ALIAS[n.kind] ?? n.kind) === "Asset";
+
+  const parents: GraphNodeData[] = [], left: GraphNodeData[] = [], direct: GraphNodeData[] = [], outer: GraphNodeData[] = [];
+  for (const n of graph.nodes) {
+    if (n.id === center.id) continue;
+    if (above.has(n.id) && isAsset(n)) parents.push(n);
+    else if (below.has(n.id) && (isAsset(n) || n.kind === "Event")) left.push(n);
+    else if (above.has(n.id) || below.has(n.id)) direct.push(n);
+    else outer.push(n);
   }
-  const ringOne = graph.nodes
-    .filter((n) => n.id !== center.id && direct.has(n.id))
-    .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
-  const ringTwo = graph.nodes.filter((n) => n.id !== center.id && !direct.has(n.id));
-
-  // Semi-height of ring one: enough perimeter for one card per node, with the stagger doing the rest.
-  const b1 = Math.max(150, ringOne.length * 14);
-  const b2 = b1 * STAGGER + RING_GAP;
-  const angleOf = new Map<string, number>();
-  ringOne.forEach((n, i) => angleOf.set(n.id, (i / (ringOne.length || 1)) * 2 * Math.PI - Math.PI / 2));
-
-  // Ring two: the mean angle of whatever it is linked to in ring one, then spread apart.
-  const desired = ringTwo.map((n) => {
-    const linked = graph.edges
-      .filter((e) => e.source === n.id || e.target === n.id)
-      .flatMap((e) => [angleOf.get(e.source), angleOf.get(e.target)])
-      .filter((a): a is number => a !== undefined);
-    return linked.length ? circularMean(linked) : -Math.PI / 2;
-  });
-  const meanR2 = b2 * Math.sqrt((ASPECT * ASPECT + 1) / 2);
-  const spread = spreadAngles(desired, ARC / meanR2);
-  ringTwo.forEach((n, i) => angleOf.set(n.id, spread[i]));
-
-  // Positions are card centres on the ellipse; React Flow positions the top-left corner.
-  const at = (n: GraphNodeData, b: number) => {
-    const angle = angleOf.get(n.id) ?? 0;
-    return { x: Math.cos(angle) * b * ASPECT - NODE_W / 2, y: Math.sin(angle) * b - NODE_H / 2 };
+  // Equipment first, then events with the newest on top.
+  const when = (n: GraphNodeData) => String(n.properties.occurred_at ?? "");
+  left.sort((a, b) => Number(isAsset(b)) - Number(isAsset(a)) || when(b).localeCompare(when(a)));
+  // Each outer card as close as it can be to the documents that reach it, so few lines cross.
+  const rowOf = new Map(direct.map((n, i) => [n.id, i]));
+  const reach = (n: GraphNodeData) => {
+    const rows = graph.edges.flatMap((e) => (e.source === n.id ? [rowOf.get(e.target)] : e.target === n.id ? [rowOf.get(e.source)] : [])).filter((r) => r !== undefined);
+    return rows.length ? rows.reduce((sum, r) => sum + r, 0) / rows.length : direct.length;
   };
-  const make = (n: GraphNodeData, position: { x: number; y: number }): Node => ({
+  const reached = new Map(outer.map((n) => [n.id, reach(n)]));
+  outer.sort((a, b) => reached.get(a.id)! - reached.get(b.id)!);
+
+  // Positions are card centres; React Flow positions the top-left corner.
+  const make = (n: GraphNodeData, x: number, y: number): Node => ({
     id: n.id,
     type: "kairos",
-    position,
-    data: n as unknown as Record<string, unknown>,
+    position: { x: x - CARD_W / 2, y: y - CARD_H / 2 },
+    data: { ...n, centre: n.id === center.id },
     draggable: true,
     focusable: true,
     ariaLabel: `${n.kind}: ${n.label}`,
   });
+  const column = (list: GraphNodeData[], x: number) => list.map((n, i) => make(n, x, (i - (list.length - 1) / 2) * ROW));
   return [
-    make(center, { x: -NODE_W / 2, y: -NODE_H / 2 }),
-    ...ringOne.map((n, i) => make(n, at(n, i % 2 ? b1 * STAGGER : b1))),
-    ...ringTwo.map((n) => make(n, at(n, b2))),
+    make(center, 0, 0),
+    ...parents.map((n, i) => make(n, 0, -(i + 1) * ROW * 1.5)),
+    ...column(left, -COL),
+    ...column(direct, COL),
+    ...column(outer, 2 * COL),
   ];
 }
 
-function buildRFEdges(graph: KnowledgeGraphData, tokens: CanvasTokens, focusId: string | null): Edge[] {
-  return graph.edges.map((e) => ({
-    id: e.id,
-    type: "floating",
-    source: e.source,
-    target: e.target,
-    // No label on the line: the same few relationship names repeated on every edge were clutter.
-    // The relationship is in the panel that opens on click, and node colours are in the legend.
-    // With a node selected, only its own lines stay at full strength.
-    style: focusId && e.source !== focusId && e.target !== focusId
-      ? { ...edgeStyle(e, tokens), opacity: 0.12 }
-      : edgeStyle(e, tokens),
-    markerEnd: arrowMarker(e.structural ? tokens["--muted"] : e.verification_status === "disputed" ? tokens["--danger"] : authorityStrokeColor(e.authority_level, tokens)),
-    data: e as unknown as Record<string, unknown>,
-    // Not a tab stop: 32 lines before the toolbar made the canvas a keyboard trap. Every relationship
-    // is listed in words under the canvas, and a node's panel opens from the keyboard.
-    focusable: false,
-  }));
+/** With something selected, `active` holds the ids of its lines: they are drawn thick, at full strength
+ *  and on top, and the rest fade. The dash stays, because it says the fact is not verified. */
+export function buildRFEdges(graph: KnowledgeGraphData, tokens: CanvasTokens, active: ReadonlySet<string> | null): Edge[] {
+  const drawn = active ? [...graph.edges].sort((a, b) => Number(active.has(a.id)) - Number(active.has(b.id))) : graph.edges;
+  return drawn.map((e) => {
+    const style = edgeStyle(e, tokens);
+    const on = active?.has(e.id);
+    return {
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      type: "column",
+      // No label on the line: the same few relationship names repeated on every edge were clutter.
+      // The relationship is in the panel that opens on click, and what the colours mean is in the legend.
+      style: !active ? style
+        : on ? { ...style, strokeWidth: 3, strokeDasharray: style.strokeDasharray && "9,5", opacity: 1 }
+        : { ...style, opacity: 0.1 },
+      // An arrowhead grows with its line's width, so a thick line takes a smaller one.
+      markerEnd: arrowMarker(String(style.stroke), on ? 7 : 14),
+      data: e as unknown as Record<string, unknown>,
+      // Not a tab stop: 32 lines before the toolbar made the canvas a keyboard trap. Every relationship
+      // is listed in words under the canvas, and a node's panel opens from the keyboard.
+      focusable: false,
+    };
+  });
 }
 
 // ── Selection panels ─────────────────────────────────────────────────────────
@@ -303,15 +243,8 @@ function SidePanel({ title, children, onClose }: { title: string; children: Reac
       className="absolute inset-x-3 bottom-3 z-10 max-h-[55%] overflow-y-auto rounded-xl border border-line bg-surface shadow-lg sm:inset-x-auto sm:bottom-auto sm:right-3 sm:top-3 sm:w-72"
     >
       <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3">
-        <p className="min-w-0 break-words pt-2.5 text-body font-semibold text-ink">{title}</p>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close panel"
-          className="nodrag grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-ink"
-        >
-          <Icon name="x" size={14} />
-        </button>
+        <p className="min-w-0 break-words text-body font-semibold text-ink">{title}</p>
+        <CloseButton onClick={onClose} label="Close panel" />
       </div>
       <div className="p-4">{children}</div>
     </div>
@@ -416,55 +349,14 @@ function CoverageIndicator({ assetId }: { assetId: string }) {
       : "Instrumentation not verified";
 
   return (
-    <div className="absolute top-4 left-4 z-10">
+    // White behind the tint, or the canvas dots show through the words. `flex`, so it is exactly the badge's size.
+    <div className="absolute top-4 left-4 z-10 flex bg-surface">
       <StatusBadge tone={tone}>{text}</StatusBadge>
     </div>
   );
 }
 
-/** Keeps the selected node out from under the side panel, which sits over the canvas's right edge. */
-function KeepClearOfPanel({ nodeId }: { nodeId: string | null }) {
-  const { getInternalNode, getViewport, setViewport } = useReactFlow();
-  useEffect(() => {
-    if (!nodeId || typeof window === "undefined" || window.innerWidth < 640) return; // the phone panel sits at the bottom
-    const node = getInternalNode(nodeId);
-    const pane = document.querySelector(".react-flow");
-    if (!node || !pane) return;
-    const { x, y, zoom } = getViewport();
-    const right = (node.internals.positionAbsolute.x + (node.measured.width ?? NODE_W)) * zoom + x;
-    const panelLeft = pane.clientWidth - 300; // w-72 plus its inset
-    if (right > panelLeft) void setViewport({ x: x - (right - panelLeft) - 16, y, zoom }, { duration: 200 });
-  }, [nodeId, getInternalNode, getViewport, setViewport]);
-  return null;
-}
-
 // ── Canvas toolbar — lives inside <ReactFlow> so it can fit the view ──────────
-
-const TOOL_BTN =
-  "inline-flex h-11 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-label font-semibold text-muted shadow-sm transition-colors hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-accent sm:h-8";
-
-function GraphToolbar({ full, layoutKey, fitOptions, onToggleFull, onRearrange }: { full: boolean; layoutKey: number; fitOptions: typeof FULL_FIT | typeof READABLE_FIT; onToggleFull: () => void; onRearrange: () => void }) {
-  const { fitView } = useReactFlow();
-  const measured = useNodesInitialized();
-  const fit = useCallback((options: typeof FULL_FIT) => void fitView({ ...options, duration: 250 }), [fitView]);
-  // Fit once every card has been measured (fitting earlier works from zero-sized cards and zooms far
-  // too wide), and again whenever the canvas changes size or the layout is reset.
-  useEffect(() => {
-    if (!measured) return;
-    const t = window.setTimeout(() => fit(fitOptions), 120);
-    return () => window.clearTimeout(t);
-  }, [measured, full, layoutKey, fit, fitOptions]);
-  return (
-    <Panel position="bottom-right" className="flex gap-2">
-      <button type="button" onClick={() => fit(FULL_FIT)} title="Fit the whole graph in view" className={TOOL_BTN}>Fit</button>
-      <button type="button" onClick={onRearrange} title="Put every node back where it started" className={TOOL_BTN}>Rearrange</button>
-      <button type="button" onClick={onToggleFull} title={full ? "Exit full screen (Esc)" : "Full screen"} className={TOOL_BTN}>
-        <Icon name={full ? "arrows-in" : "arrows-out"} size={14} />
-        {full ? "Exit full screen" : "Full screen"}
-      </button>
-    </Panel>
-  );
-}
 
 // ── Public component ─────────────────────────────────────────────────────────
 
@@ -489,9 +381,6 @@ export function GraphCanvas({
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [shown, setShown] = useState<KnowledgeGraphData | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
-  const [full, setFull] = useState(false);
-  const [layoutKey, setLayoutKey] = useState(0);
-  const frameRef = useRef<HTMLDivElement>(null);
 
   // A new graph replaces the layout and drops the old selection (adjusted during render, not in an effect).
   if (graphData !== shown) {
@@ -502,42 +391,27 @@ export function GraphCanvas({
 
   const selectedNode = selection?.kind === "node" ? graphData?.nodes.find((n) => n.id === selection.id) ?? null : null;
   const selectedEdge = selection?.kind === "edge" ? graphData?.edges.find((e) => e.id === selection.id) ?? null : null;
+  // What the selection touches: its lines, and the boxes at their ends. Null with nothing selected.
+  const active = useMemo(() => {
+    if (!graphData || !selection) return null;
+    const lines = graphData.edges.filter((e) => (selection.kind === "edge" ? e.id === selection.id : e.source === selection.id || e.target === selection.id));
+    return {
+      lines: new Set(lines.map((e) => e.id)),
+      boxes: new Set([...(selection.kind === "node" ? [selection.id] : []), ...lines.flatMap((e) => [e.source, e.target])]),
+    };
+  }, [graphData, selection]);
   // Edge colors are baked-in token strings (see lib/graph-theme.tsx), so rebuild
-  // whenever the graph data, the resolved theme tokens or the focused node change.
-  const edges = useMemo(
-    () => (graphData ? buildRFEdges(graphData, tokens, selectedNode?.id ?? null) : []),
-    [graphData, tokens, selectedNode],
+  // whenever the graph data, the resolved theme tokens or the selection change.
+  const edges = useMemo(() => (graphData ? buildRFEdges(graphData, tokens, active?.lines ?? null) : []), [graphData, tokens, active]);
+  const drawnNodes = useMemo(
+    () => (active ? nodes.map((n) => (active.boxes.has(n.id) ? n : { ...n, className: "opacity-30" })) : nodes),
+    [nodes, active],
   );
   const nodeLabel = useCallback((id: string) => graphData?.nodes.find((n) => n.id === id)?.label ?? id, [graphData]);
-
-  // Full screen: the browser's own when it allows it, else the canvas fills the window. Esc leaves either.
-  useEffect(() => {
-    const sync = () => setFull(document.fullscreenElement === frameRef.current);
-    document.addEventListener("fullscreenchange", sync);
-    return () => document.removeEventListener("fullscreenchange", sync);
-  }, []);
-  useEffect(() => {
-    if (!full) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.fullscreenElement) setFull(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [full]);
-  const toggleFull = useCallback(async () => {
-    const el = frameRef.current;
-    if (!el) return;
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else if (full) setFull(false);
-      else await el.requestFullscreen();
-    } catch {
-      setFull((f) => !f);
-    }
-  }, [full]);
 
   const rearrange = useCallback(() => {
     if (!graphData) return;
     setNodes(buildRFNodes(graphData));
-    setLayoutKey((k) => k + 1);
   }, [graphData, setNodes]);
 
   const onNodeClick = useCallback<NodeMouseHandler>((_evt, node) => setSelection({ kind: "node", id: node.id }), []);
@@ -594,50 +468,26 @@ export function GraphCanvas({
     );
   }
 
-  const fitOptions = full ? FULL_FIT : READABLE_FIT;
-  const frame = (
-    <div
-      ref={frameRef}
+  return (
+    <GraphFrame
+      height={height}
+      onRearrange={rearrange}
       onKeyDown={onKeyDown}
-      // w-full: without an explicit width React Flow warned (#004) and laid nodes off to the right on phones.
-      // bg-surface, like the loading, empty and error boxes above and the P&ID canvas: bg-canvas is the page
-      // ground, so the loaded graph read as a hole in the page and changed colour when it finished loading.
-      className={cn("w-full overflow-hidden border border-line bg-surface", full ? "fixed inset-0 z-50 h-dvh rounded-none" : "relative rounded-xl")}
-      style={full ? undefined : box}
+      nodes={drawnNodes}
+      edges={edges}
+      nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
+      onNodesChange={onNodesChange}
+      onNodeClick={onNodeClick}
+      onEdgeClick={onEdgeClick}
+      onPaneClick={onPaneClick}
     >
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        onNodesChange={onNodesChange}
-        onNodeClick={onNodeClick}
-        onEdgeClick={onEdgeClick}
-        onPaneClick={onPaneClick}
-        fitView
-        fitViewOptions={fitOptions}
-        minZoom={MIN_ZOOM}
-        maxZoom={MAX_ZOOM}
-        nodesFocusable
-        edgesFocusable={false}
-        proOptions={{ hideAttribution: true }}
-      >
-        <CanvasGrid />
-        {/* The +/- buttons are 26 px by default; 44 px on touch screens. */}
-        <Controls showInteractive={false} showFitView={false} className="[&_button]:size-11! sm:[&_button]:size-[26px]!" />
-        <GraphToolbar full={full} layoutKey={layoutKey} fitOptions={fitOptions} onToggleFull={() => void toggleFull()} onRearrange={rearrange} />
-        <KeepClearOfPanel nodeId={selectedNode?.id ?? null} />
-      </ReactFlow>
       {/* Instrumentation is today's state: a past snapshot would wear it as if it held then. */}
       {graphData.as_of === "now" && <CoverageIndicator assetId={graphData.asset_id} />}
       {selectedNode && <NodePanel node={selectedNode} onClose={() => setSelection(null)} />}
       {selectedEdge && <EdgePanel edge={selectedEdge} nodeLabel={nodeLabel} onClose={() => setSelection(null)} />}
-    </div>
+    </GraphFrame>
   );
-
-  // The window-filling fallback goes through a portal: inside the page, an ancestor with a transform
-  // (the route transition) would make `fixed` fill that ancestor instead of the window.
-  return full && !document.fullscreenElement ? createPortal(frame, document.body) : frame;
 }
 
 /** The graph around one asset, fetched here: the asset page's embedded preview. */

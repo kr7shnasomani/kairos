@@ -3,11 +3,10 @@
 // SLA report — KPI strip → breakdown/composition charts → days-overdue distribution → merged
 // drill-down table. One useFetch drives every zone: skeletons on first paint, and on failure a
 // single error block with Retry instead of the page.
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { ChartContainer } from "@/components/charts";
-import { Button, DataTable, EmptyState, FilterTabs, KpiCard, PageHeader } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, KpiCard, PageHeader, BackLink } from "@/components/ui";
 import { getSlaReport } from "@/lib/api";
 import { fmtRelTime } from "@/lib/format";
 import { useReducedMotion } from "@/lib/motion";
@@ -16,7 +15,6 @@ import { nowMs, plainError } from "@/lib/utils";
 import { buildRows, COLUMNS, type SlaRow } from "./_components/columns";
 import { mixDonut, rankedBars, type CountRow } from "./_components/plots";
 
-import { Icon } from "@/components/icon";
 const BUCKETS = [
   { label: "0–1d", max: 1 },
   { label: "1–3d", max: 3 },
@@ -86,17 +84,13 @@ export default function SlaPage() {
 
   return (
     <div data-testid="sla-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/governance" className="inline-flex items-center gap-1.5 text-body text-muted transition-colors hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Governance
-      </Link>
+      <BackLink href="/governance">Governance</BackLink>
 
       <PageHeader
         className="mt-4"
         title="SLA Report"
-        lede="Where review deadlines have been missed right now. Conflicts and quarantine items that are past their decision window are listed here and escalated, with how long each has been waiting."
+        info="Where review deadlines have been missed right now. Conflicts and quarantine items that are past their decision window are listed here and escalated, with how long each has been waiting."
       />
-      {report && <p className="mt-2 text-caption text-muted">Checked {fmtRelTime(report.checked_at)}</p>}
 
       {state.status === "error" ? (
         <section data-testid="sla-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
@@ -142,6 +136,7 @@ export default function SlaPage() {
           loading={loading}
           onRowClick={(r) => router.push(r.href)}
           toolbar={
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <FilterTabs
               label="Filter overdue items"
               tabs={[
@@ -152,6 +147,8 @@ export default function SlaPage() {
               active={filter}
               onChange={setFilter}
             />
+            {report && <p className="text-caption text-muted">Checked {fmtRelTime(report.checked_at)}</p>}
+            </div>
           }
           emptyState={<EmptyState message={rows.length > 0 ? "No items match this filter." : "No review is past its deadline."} />}
         />

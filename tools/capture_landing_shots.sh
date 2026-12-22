@@ -6,7 +6,8 @@
 # frontend/public/shots/.
 #
 #   make dev              # stack must be up
-#   ./tools/capture_landing_shots.sh
+#   ./tools/capture_landing_shots.sh                    # every shot
+#   ./tools/capture_landing_shots.sh workspace graph    # only these (leaves out the paid one)
 #
 # Uses agent-browser (already installed) driving Chrome over CDP from the host,
 # so it reaches localhost directly: no container image, and none of the CORS or
@@ -65,6 +66,7 @@ agent-browser eval "localStorage.setItem('kairos-token', '$TOKEN')" >/dev/null
 failures=0
 for entry in "${SHOTS[@]}"; do
   IFS='|' read -r route name action wait_s <<< "$entry"
+  if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
 
   agent-browser open "$BASE$route" >/dev/null
   agent-browser wait --load networkidle >/dev/null 2>&1 || true

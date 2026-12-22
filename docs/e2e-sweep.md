@@ -61,6 +61,20 @@ For every action, also try it as someone who must be refused.
 - No error in the browser console.
 - No sideways scroll at 375 px and 1440 px wide.
 - Light, dark and high contrast are all readable.
+- No text straight on the page grey except the page title and the Health and Settings tabs. Paste this in the console; it lists what breaks the rule:
+
+```js
+(() => {
+  const bg = (e) => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (c !== "rgba(0, 0, 0, 0)") return c; } };
+  const main = document.querySelector("main"), page = bg(main), out = new Set();
+  const walk = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const p = walk.currentNode.parentElement;
+    if (walk.currentNode.textContent.trim() && !p.closest("h1, .sr-only, svg") && p.offsetWidth && bg(p) === page) out.add(p.textContent.trim().slice(0, 80));
+  }
+  return [...out];
+})();
+```
 
 ## Working with `agent-browser`
 

@@ -54,7 +54,7 @@ export function SupportingDocs({ docs }: { docs: RcaSupportingDoc[] }) {
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
-          className="min-h-11 w-full border-t border-line px-4 text-left text-caption font-semibold text-link hover:underline sm:px-5"
+          className="row-hover min-h-11 w-full border-t border-line px-4 text-left text-caption font-semibold text-link sm:px-5"
         >
           {open ? "Show the top 5 only" : `Show all ${ranked.length} documents`}
         </button>

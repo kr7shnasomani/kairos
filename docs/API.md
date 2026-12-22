@@ -433,7 +433,7 @@ A link that opens the original file in a browser, for a short time.
 
 - **Who:** Engineer, reliability, compliance, demo
 - **Takes:** `inline` (Open in the browser when the type is safe to render; default False)
-- **Returns:** `signed_url`, `expires_in`
+- **Returns:** `signed_url`, `expires_in`, `file_name`, `shown_as`
 
 #### `GET /documents/{document_id}/topology`
 

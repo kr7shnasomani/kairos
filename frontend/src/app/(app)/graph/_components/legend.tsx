@@ -20,7 +20,7 @@ const LINE_ITEMS = [
 export function GraphLegend() {
   return (
     <div className="grid gap-3 text-label text-muted">
-      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-b border-line pb-3 sm:grid-cols-4 xl:grid-cols-2">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-b border-line pb-3 sm:grid-cols-4 2xl:grid-cols-2">
         {GRAPH_KINDS.map(({ kind, icon }) => (
           <span key={kind} className={kind === "Asset" ? "flex items-center gap-1.5 text-accent" : "flex items-center gap-1.5"}>
             <Icon name={icon} size={14} />
@@ -29,7 +29,7 @@ export function GraphLegend() {
         ))}
       </div>
       <p>A line&apos;s colour is the authority of the source behind the fact; a dashed line, in any colour, is not yet verified.</p>
-      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-4 xl:grid-cols-2">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-4 2xl:grid-cols-2">
         {LINE_ITEMS.map(({ color, label: text, dash, faint }) => (
           <span key={text} className="flex items-center gap-1.5">
             <span
@@ -81,5 +81,5 @@ export function RelationshipList({ graph }: { graph: KnowledgeGraphData }) {
       ),
     },
   ];
-  return <DataTable<RelationshipRow> columns={columns} rows={rows} keyFn={(r) => r.edge.id} pageSize={10} minWidth={680} />;
+  return <DataTable<RelationshipRow> columns={columns} rows={rows} keyFn={(r) => r.edge.id} pageSize={10} minWidth={780} />;
 }

@@ -73,15 +73,14 @@ export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void
     {
       key: "content",
       label: "Content",
-      className: "w-[29%]",
       render: (r) => {
         const display = formatContent(r.content);
         return (
           // A real control, so the row opens from the keyboard; the row itself only takes a click.
           <button
             type="button"
-            onClick={(e) => { e.stopPropagation(); onOpen(r); }}
-            className="block w-full truncate text-left text-ink hover:underline"
+            onClick={() => onOpen(r)}
+            className="block w-full truncate text-left text-ink"
             title={display}
           >
             {display}
@@ -92,13 +91,12 @@ export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void
     {
       key: "asset_id",
       label: "Asset",
-      className: "hidden w-[12%] md:table-cell",
+      className: "hidden w-33 @lg:table-cell",
       render: (r) =>
         r.asset_id ? (
           <Link
             href={`/assets/${encodeURIComponent(r.asset_id)}`}
-            onClick={(e) => e.stopPropagation()}
-            className="tabular whitespace-nowrap text-accent hover:underline"
+            className="tabular whitespace-nowrap text-accent"
           >
             {r.asset_id}
           </Link>
@@ -109,27 +107,27 @@ export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void
     {
       key: "input_type",
       label: "Type",
-      className: "hidden w-[15%] lg:table-cell",
+      className: "hidden w-38 @4xl:table-cell",
       sortValue: (r) => kindLabel(r),
       render: (r) => <span className="text-muted">{kindLabel(r)}</span>,
     },
     {
       key: "submitted_by",
       label: "Submitted by",
-      className: "hidden w-[16%] lg:table-cell",
+      className: "hidden w-37 @5xl:table-cell",
       render: (r) => <span className="block truncate text-muted">{submitterLabel(r)}</span>,
     },
     {
       key: "age",
       label: "Age",
-      className: "hidden w-[8%] md:table-cell",
+      className: "hidden w-21 @2xl:table-cell",
       sortValue: (r) => Date.parse(r.submitted_at),
       render: (r) => <span className="tabular whitespace-nowrap text-muted">{relativeTime(r.submitted_at)}</span>,
     },
     {
       key: "sla",
       label: "SLA",
-      className: "hidden w-[10%] md:table-cell",
+      className: "hidden w-27 @2xl:table-cell",
       sortValue: (r) =>
         r.sla_due_at && r.review_status === "pending" ? Date.parse(r.sla_due_at) : Number.MAX_SAFE_INTEGER,
       render: (r) => <SlaChip item={r} nowMs={nowMs} />,
@@ -137,7 +135,7 @@ export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void
     {
       key: "review_status",
       label: "Status",
-      className: "w-[10%]",
+      className: "w-27",
       sortable: true,
       render: (r) => {
         const meta = STATUS_META[r.review_status] ?? STATUS_META.pending;

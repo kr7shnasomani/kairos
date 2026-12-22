@@ -11,7 +11,7 @@ export function SourceCard({ label, source, authority }: { label: string; source
   const fileName = typeof source.file_name === "string" ? source.file_name : null;
   const provenance = typeof source.source === "string" ? source.source : typeof source.origin === "string" ? capitalize(source.origin) : null;
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-line bg-surface p-4 shadow-sm">
+    <div className="flex min-w-0 flex-col gap-2 p-4 sm:px-5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-micro font-semibold uppercase tracking-[0.1em] text-muted">{label}</span>
         {typeof level === "number" && <AuthorityBadge level={level} />}

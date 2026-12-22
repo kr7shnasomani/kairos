@@ -7,6 +7,7 @@ import { getHealthDetailed, getOtConnectors, probeEndpoint, probeModel, type OtC
 import { getMe } from "@/lib/auth";
 import { ADMIN_VIEW_ROLES } from "@/components/use-role";
 import { Button, PageHeader, StatusBadge } from "@/components/ui";
+import { Panel } from "@/components/ui-card";
 import { SystemTabs } from "@/components/system-tabs";
 import { Skeleton } from "@/components/skeleton";
 import { capitalize, cn, providerName } from "@/lib/utils";
@@ -202,9 +203,9 @@ export default function SystemHealthPage() {
       <SystemTabs />
       <PageHeader
         title="System Health"
-        lede="Live status of every API surface and dependency behind the platform, with each API's response time. It refreshes every 30 seconds, so a slow or failing dependency shows up here before anyone notices it in a page."
+        info="Live status of every API surface and dependency behind the platform, with each API's response time. It refreshes every 30 seconds, so a slow or failing dependency shows up here before anyone notices it in a page."
         actions={
-          <Button onClick={() => runRef.current()} disabled={refreshing} className="h-11 gap-2 sm:h-9">
+          <Button onClick={() => runRef.current()} disabled={refreshing} className="gap-2">
             <Icon name="arrow-clockwise" className={cn("size-3.5", refreshing && "animate-spin")} />
             {refreshing ? "Checking…" : "Refresh"}
           </Button>
@@ -236,23 +237,22 @@ export default function SystemHealthPage() {
       {/* Two full-width columns on wide screens */}
       <div className="mt-6 grid gap-6 xl:grid-cols-[1.7fr_1fr]">
         {/* API surfaces */}
-        <section>
-          <h2 className="text-label font-bold uppercase tracking-[0.1em] text-muted">API surfaces</h2>
-          <div className="mt-3 overflow-x-auto rounded-xl border border-line">
+        <Panel title="API surfaces">
+          <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead>
                 <tr className="border-b border-line bg-surface-2 text-label uppercase tracking-wide text-muted">
-                  <th scope="col" className="px-4 py-2.5 font-semibold">Domain</th>
-                  <th scope="col" className="hidden px-4 py-2.5 font-semibold sm:table-cell">Endpoint</th>
-                  <th scope="col" className="px-4 py-2.5 text-right font-semibold">Latency</th>
-                  <th scope="col" className="px-4 py-2.5 text-right font-semibold">Status</th>
+                  <th scope="col" className="px-4 py-2.5 sm:px-5 font-semibold">Domain</th>
+                  <th scope="col" className="hidden px-4 py-2.5 sm:px-5 font-semibold sm:table-cell">Endpoint</th>
+                  <th scope="col" className="px-4 py-2.5 sm:px-5 text-right font-semibold">Latency</th>
+                  <th scope="col" className="px-4 py-2.5 sm:px-5 text-right font-semibold">Status</th>
                 </tr>
               </thead>
               <tbody>
                 {loading
                   ? Array.from({ length: API_GROUPS.length }).map((_, i) => (
                       <tr key={i} className="border-b border-line last:border-0">
-                        <td className="px-4 py-3" colSpan={4}><Skeleton className="h-5 w-full rounded" /></td>
+                        <td className="px-4 py-3 sm:px-5" colSpan={4}><Skeleton className="h-5 w-full rounded" /></td>
                       </tr>
                     ))
                   : apis.map((a) => {
@@ -260,7 +260,7 @@ export default function SystemHealthPage() {
                       const slow = isSlow(a.result);
                       return (
                         <tr key={a.group} className="border-b border-line last:border-0">
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3 sm:px-5">
                             <div className="flex items-center gap-2.5">
                               <StatusDot tone={slow ? "degraded" : ok ? "healthy" : "down"} />
                               <div className="min-w-0">
@@ -286,32 +286,31 @@ export default function SystemHealthPage() {
               </tbody>
             </table>
           </div>
-          <p className="mt-2 text-label text-muted">Search and retrieval run on Jina embeddings and the dependencies listed here. Jina is checked under AI models.</p>
-        </section>
+          <p className="border-t border-line px-4 py-3 text-label text-muted sm:px-5">Search and retrieval run on Jina embeddings and the dependencies listed here. Jina is checked under AI models.</p>
+        </Panel>
 
         {/* Datastores */}
-        <section>
-          <h2 className="text-label font-bold uppercase tracking-[0.1em] text-muted">Datastores &amp; dependencies</h2>
-          <div className="mt-3 overflow-x-auto rounded-xl border border-line">
+        <Panel title="Datastores &amp; dependencies">
+          <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead>
                 <tr className="border-b border-line bg-surface-2 text-label uppercase tracking-wide text-muted">
-                  <th scope="col" className="px-4 py-2.5 font-semibold">Service</th>
-                  <th scope="col" className="px-4 py-2.5 text-right font-semibold">Status</th>
+                  <th scope="col" className="px-4 py-2.5 sm:px-5 font-semibold">Service</th>
+                  <th scope="col" className="px-4 py-2.5 sm:px-5 text-right font-semibold">Status</th>
                 </tr>
               </thead>
               <tbody>
                 {loading
                   ? Array.from({ length: STORE_COUNT }).map((_, i) => (
                       <tr key={i} className="border-b border-line last:border-0">
-                        <td className="px-4 py-3" colSpan={2}><Skeleton className="h-5 w-full rounded" /></td>
+                        <td className="px-4 py-3 sm:px-5" colSpan={2}><Skeleton className="h-5 w-full rounded" /></td>
                       </tr>
                     ))
                   : services.length === 0
                     ? <tr><td className="px-4 py-4 text-caption text-muted" colSpan={2}>Live datastore status is unavailable.</td></tr>
                     : services.map((s) => (
                         <tr key={s.name} className="border-b border-line last:border-0">
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3 sm:px-5">
                             <div className="flex items-center gap-2.5">
                               <StatusDot tone={s.status} />
                               <div className="min-w-0">
@@ -329,36 +328,37 @@ export default function SystemHealthPage() {
               </tbody>
             </table>
           </div>
-        </section>
+        </Panel>
       </div>
 
       {/* OT historian connectors (Layer 5) — what this deployment can read telemetry from */}
-      <section data-testid="ot-connectors" className="mt-8">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-label font-bold uppercase tracking-[0.1em] text-muted">OT historian connectors</h2>
-          {connectors && <p className="tabular text-label text-muted">{connectors.active_count} of {connectors.connectors.length} active</p>}
-        </div>
+      <Panel
+        title="OT historian connectors"
+        aside={connectors && <p className="tabular text-label text-muted">{connectors.active_count} of {connectors.connectors.length} active</p>}
+        data-testid="ot-connectors"
+        className="mt-6"
+      >
         {connectors === undefined ? (
-          <Skeleton className="mt-3 h-24 w-full rounded-xl" />
+          <div className="p-4 sm:px-5"><Skeleton className="h-24 w-full" /></div>
         ) : connectors === null ? (
-          <p className="mt-3 rounded-xl border border-line bg-surface p-4 text-caption text-danger">
+          <p className="p-4 text-caption text-danger sm:px-5">
             The OT connector service is unreachable, so the connector registry is unavailable.
           </p>
         ) : (
           <>
-            <div className="mt-3 overflow-x-auto rounded-xl border border-line">
+            <div className="overflow-x-auto">
               <table className="w-full text-left">
                 <thead>
                   <tr className="border-b border-line bg-surface-2 text-label uppercase tracking-wide text-muted">
-                    <th scope="col" className="px-4 py-2.5 font-semibold">Connector</th>
-                    <th scope="col" className="hidden px-4 py-2.5 font-semibold md:table-cell">Configured by</th>
-                    <th scope="col" className="px-4 py-2.5 text-right font-semibold">Status</th>
+                    <th scope="col" className="px-4 py-2.5 sm:px-5 font-semibold">Connector</th>
+                    <th scope="col" className="hidden px-4 py-2.5 sm:px-5 font-semibold md:table-cell">Configured by</th>
+                    <th scope="col" className="px-4 py-2.5 sm:px-5 text-right font-semibold">Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {connectors.connectors.map((c) => (
                     <tr key={c.name} className="border-b border-line last:border-0">
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-3 sm:px-5">
                         <p className="text-body font-medium text-ink">{c.name}</p>
                         <p className="text-label text-muted">{c.protocol}{c.detail ? `, ${c.detail}` : ""}</p>
                       </td>
@@ -375,26 +375,26 @@ export default function SystemHealthPage() {
               </table>
             </div>
             {connectors.serving_historian.note && (
-              <p className="mt-2 text-label text-muted">{connectors.serving_historian.note}</p>
+              <p className="border-t border-line px-4 py-3 text-label text-muted sm:px-5">{connectors.serving_historian.note}</p>
             )}
           </>
         )}
-      </section>
+      </Panel>
 
       {/* AI models & rate-limited services — opt-in */}
-      <section className="mt-8">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-label font-bold uppercase tracking-[0.1em] text-muted">AI models &amp; rate-limited services</h2>
-          <p className="text-label text-muted">Off by default, because each probe spends provider quota. When on, it checks once a minute.</p>
-        </div>
-        <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+      <Panel
+        title="AI models &amp; rate-limited services"
+        sub="Off by default, because each probe spends provider quota. When on, it checks once a minute."
+        className="mt-6"
+      >
+        <div className="divide-y divide-line">
           {MODELS.map((m) => {
             const on = !!enabled[m.key];
             const res = modelResults[m.key];
             const busy = !!modelBusy[m.key];
             const name = providerName(m.key);
             return (
-              <div key={m.key} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-line bg-surface p-4">
+              <div key={m.key} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3 sm:px-5">
                 <div className="flex min-w-0 flex-1 basis-48 items-center gap-2.5">
                   <StatusDot tone={!on ? "idle" : res?.ok ? "healthy" : busy ? "degraded" : "down"} />
                   <div className="min-w-0">
@@ -420,7 +420,7 @@ export default function SystemHealthPage() {
             );
           })}
         </div>
-      </section>
+      </Panel>
     </div>
   );
 }

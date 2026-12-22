@@ -67,7 +67,7 @@ describe("ProjectsPage", () => {
     expect(screen.getByRole("heading", { level: 2, name: "Centrifugal Pump" })).toBeInTheDocument();
     expect(pump).toHaveTextContent("1 revision");
     expect(screen.getByRole("link", { name: "P-101" })).toHaveAttribute("href", "/assets/P-101");
-    expect(screen.getByRole("link", { name: "DOC-PUMP-R2" })).toHaveAttribute("href", "/documents/DOC-PUMP-R2");
+    expect(screen.getByRole("link", { name: /DOC-PUMP-R2/ })).toHaveAttribute("href", "/documents/DOC-PUMP-R2");
     expect(screen.getByRole("button", { name: /All classes/ })).toHaveTextContent("3 assets");
     expect(screen.getByRole("button", { name: /Control Valve/ })).toHaveTextContent(/1 asset$/); // not "1 assets"
   });

@@ -12,11 +12,10 @@ import { bulkImportAssets, confirmAssetIdentity, type AssetBulkImportResult, typ
 import { plainError } from "@/lib/utils";
 import { getMe } from "@/lib/auth";
 import type { Role } from "@/lib/types";
-import { Button, PageHeader } from "@/components/ui";
+import { Button, PageHeader, BackLink } from "@/components/ui";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { MDM_ROLES } from "../identity-action";
 
-import { Icon } from "@/components/icon";
 type Criticality = AssetImportRow["criticality"];
 
 const CRITICALITY: { value: Criticality; label: string }[] = [
@@ -30,7 +29,7 @@ const classCode = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, "
 const CSV_REQUIRED = ["tag_number", "name", "equipment_class", "criticality", "facility_id"] as const;
 const CSV_TEMPLATE = "tag_number,name,equipment_class,criticality,facility_id,site_id,parent_asset_id";
 
-const FIELD = "h-11 w-full rounded-lg border border-line bg-surface px-3 text-body text-ink outline-none focus:border-accent md:h-9";
+const FIELD = "h-9 w-full rounded-lg border border-line bg-surface px-3 text-body text-ink outline-none focus:border-accent";
 
 /** "Safety critical", "safety-critical" and "SAFETY_CRITICAL" all mean the one enum value. */
 function normalizeCriticality(raw: string): Criticality | null {
@@ -161,12 +160,12 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
           Facility it stretched into a 500 px bar that looked like a sixth input. */}
       <div className="grid gap-1">
         <span className="text-label font-semibold text-muted">Site</span>
-        <p className="flex h-11 items-center rounded-lg border border-dashed border-line px-3 text-body text-muted md:h-9">
+        <p className="flex h-9 items-center rounded-lg border border-dashed border-line px-3 text-body text-muted">
           <span className="tabular font-semibold text-ink">{siteId || "None"}</span>&nbsp;(from your account)
         </p>
       </div>
       <div className="flex sm:col-span-2 sm:justify-end">
-        <Button type="submit" variant="primary" className="h-11 w-full sm:w-auto md:h-9" disabled={busy || !siteId}>
+        <Button type="submit" variant="primary" className="w-full sm:w-auto" disabled={busy || !siteId}>
           {busy ? "Registering…" : "Register asset"}
         </Button>
       </div>
@@ -236,7 +235,7 @@ function BulkImportPanel({ siteId }: { siteId: string }) {
           )}
           <>
             <div>
-              <Button variant="primary" className="h-11 md:h-9" disabled={busy || parsed.rows.length === 0} onClick={runImport}>
+              <Button variant="primary" disabled={busy || parsed.rows.length === 0} onClick={runImport}>
                 {busy ? "Importing…" : `Import ${parsed.rows.length} asset${parsed.rows.length === 1 ? "" : "s"}`}
               </Button>
             </div>
@@ -278,15 +277,12 @@ export default function RegisterAssetPage() {
 
   return (
     <div data-testid="register-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/assets" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Assets
-      </Link>
+      <BackLink href="/assets">Assets</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Register Assets"
-        lede="Add equipment to the canonical registry one asset at a time, or import the whole master record from your asset management system. A registered tag becomes the anchor that documents and events are linked to."
+        info="Add equipment to the canonical registry one asset at a time, or import the whole master record from your asset management system. A registered tag becomes the anchor that documents and events are linked to."
       />
 
       {!allowed && (

@@ -6,11 +6,11 @@ import { useSearchParams } from "next/navigation";
 import type { VaultDocument } from "@/lib/types";
 import { getDocument, isNotFound } from "@/lib/api";
 import { label as humanLabel } from "@/lib/labels";
-import { AuthorityBadge, Button, EmptyState, StatusBadge, statusTone, PageHeader } from "@/components/ui";
+import { AuthorityBadge, Button, EmptyState, StatusBadge, statusTone, PageHeader, BackLink } from "@/components/ui";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { authorityLabel, triggerLabel, relativeTime } from "@/lib/utils";
+import { LinkArrow } from "@/components/icon";
 
-import { Icon } from "@/components/icon";
 export default function CompareRoute() {
   return (
     <Suspense fallback={<RouteSkeleton />}>
@@ -70,12 +70,9 @@ function ComparePage() {
 
   return (
     <div data-testid="compare-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/documents" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Documents
-      </Link>
+      <BackLink href="/documents">Documents</BackLink>
 
-      <PageHeader className="mt-4" title="Compare Versions" lede="Put two documents side by side and see which of their metadata differs. Use it to check a revision against the version it replaces." />
+      <PageHeader className="mt-4" title="Compare Versions" info="Put two documents side by side and see which of their metadata differs. Use it to check a revision against the version it replaces." />
 
       <div data-testid="compare-toolbar" className="mt-6 rounded-xl border border-line bg-surface p-4 shadow-sm sm:p-5">
         <div className="mb-3">
@@ -86,13 +83,13 @@ function ComparePage() {
         <label className="block min-w-0 text-caption">
           <span className="font-semibold text-ink">Document A</span>
           <input value={idA} onChange={(e) => setIdA(e.target.value)} placeholder="DOC-001"
-            className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-body sm:min-h-9" />
+            className="mt-1 min-h-9 w-full rounded-lg border border-line bg-surface px-3 text-body" />
         </label>
         <span className="hidden h-9 items-center text-muted sm:flex" aria-hidden="true">⇄</span>
         <label className="block min-w-0 text-caption">
           <span className="font-semibold text-ink">Document B</span>
           <input value={idB} onChange={(e) => setIdB(e.target.value)} placeholder="DOC-002"
-            className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-body sm:min-h-9" />
+            className="mt-1 min-h-9 w-full rounded-lg border border-line bg-surface px-3 text-body" />
         </label>
         <Button variant="primary" onClick={() => void load(idA, idB)} disabled={busy || !idA.trim() || !idB.trim()}>
           {busy ? "Loading…" : "Compare"}
@@ -163,7 +160,7 @@ function DocumentColumnHeader({ doc, label }: { doc: VaultDocument | null; label
             <StatusBadge tone={statusTone(doc.status)}>{humanLabel(doc.status)}</StatusBadge>
             <AuthorityBadge level={doc.authority_level} />
           </div>
-          <Link href={`/documents/${encodeURIComponent(doc.document_id)}`} className="mt-2 inline-flex min-h-11 items-center text-caption font-medium text-link hover:underline sm:min-h-9">Open document {label} →</Link>
+          <Link href={`/documents/${encodeURIComponent(doc.document_id)}`} className="mt-2 inline-flex min-h-11 items-center text-caption font-medium text-link hover:underline sm:min-h-9">Open document {label}<LinkArrow /></Link>
         </>
       ) : <p className="mt-2 text-body text-muted">Document {label} not found</p>}
     </div>

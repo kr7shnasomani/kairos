@@ -22,10 +22,13 @@ describe("security headers", () => {
     expect(csp).not.toContain("unsafe-eval");
   });
 
-  it("allows file storage only when big files upload straight to storage", () => {
+  it("allows file storage, for uploads and the file preview, only when its address is set", () => {
     const csp = (url?: string) => contentSecurityPolicy("https://api.example.com", false, url);
     expect(csp("https://vault.s3.ap-south-1.amazonaws.com/x")).toContain("connect-src 'self' https://api.example.com https://vault.s3.ap-south-1.amazonaws.com;");
+    expect(csp("https://vault.s3.ap-south-1.amazonaws.com")).toContain("frame-src https://www.youtube-nocookie.com https://vault.s3.ap-south-1.amazonaws.com;");
+    expect(csp("https://vault.s3.ap-south-1.amazonaws.com")).toContain("img-src 'self' data: blob: https://vault.s3.ap-south-1.amazonaws.com;");
     expect(csp("")).toContain("connect-src 'self' https://api.example.com;");
+    expect(csp("")).not.toContain("amazonaws");
   });
 
   it("allows eval only in development and survives a bad API url", () => {

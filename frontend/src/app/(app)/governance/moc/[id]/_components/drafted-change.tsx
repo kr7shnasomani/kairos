@@ -6,6 +6,7 @@ import { draftMoc } from "@/lib/api";
 import type { MocDraft } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
 import { Button, SourceChip } from "@/components/ui";
+import { Panel } from "@/components/ui-card";
 
 /** The drafted redline for a MoC: where each affected document states the old value, and the cited change. */
 export function DraftedChange({
@@ -40,27 +41,28 @@ export function DraftedChange({
 
   if (!draft && !canDraft) return null;
   return (
-    <section data-testid="moc-drafted-change" className="rounded-xl border border-line bg-surface p-4 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Drafted change</h2>
-        {canDraft && (
-          <Button variant="ghost" onClick={handleDraft} disabled={busy} className="min-h-11 text-caption">
-            {busy ? "Drafting…" : draft ? "Redraft" : "Draft the change"}
-          </Button>
-        )}
-      </div>
-      {error && <p className="mt-2 text-caption text-danger">{error}</p>}
+    <Panel
+      title="Drafted change"
+      data-testid="moc-drafted-change"
+      aside={canDraft && (
+        <Button variant="ghost" onClick={handleDraft} disabled={busy} className="text-caption">
+          {busy ? "Drafting…" : draft ? "Redraft" : "Draft the change"}
+        </Button>
+      )}
+    >
+      <div className="space-y-3 p-4 sm:px-5">
+      {error && <p className="text-caption text-danger">{error}</p>}
       {!draft ? (
-        <p className="mt-2 text-caption text-muted text-pretty">
+        <p className="text-caption text-muted text-pretty">
           Kairos reads the conflicting sources and the documents the change reaches, and drafts each edit with its citation.
         </p>
       ) : (
         <>
-          {draft.summary && <p className="mt-2.5 text-body leading-relaxed text-ink text-pretty">{draft.summary}</p>}
+          {draft.summary && <p className="text-body leading-relaxed text-ink text-pretty">{draft.summary}</p>}
           {draft.changes.length === 0 ? (
-            <p className="mt-2 text-caption text-muted">No affected document states the value being changed.</p>
+            <p className="text-caption text-muted">No affected document states the value being changed.</p>
           ) : (
-            <ol className="mt-3 space-y-3">
+            <ol className="space-y-3">
               {draft.changes.map((c, i) => (
                 <li key={`${c.document_id}-${i}`} className="rounded-lg border border-line bg-surface-2 p-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -92,6 +94,7 @@ export function DraftedChange({
           </p>
         </>
       )}
-    </section>
+      </div>
+    </Panel>
   );
 }

@@ -47,7 +47,7 @@ export default function VoicePage() {
         compact
         className="mb-6"
         title="Voice Note"
-        lede="Record what you saw on this job in your own words. The recording is transcribed, filed against the work order and held for an engineer to review."
+        info="Record what you saw on this job in your own words. The recording is transcribed, filed against the work order and held for an engineer to review."
       />
 
       {notFound ? (

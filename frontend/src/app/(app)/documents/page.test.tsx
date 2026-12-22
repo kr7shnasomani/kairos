@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/api", () => ({
   getDocuments: mocks.getDocuments,
-  getArtifactUrl: vi.fn(),
+  getArtifactLink: vi.fn(),
   isForbidden: () => false,
   getToken: () => null,
 }));
@@ -102,7 +102,7 @@ describe("DocumentsPage", () => {
     expect(screen.getByText("DOC-1")).toHaveClass("text-muted", "tabular");
   });
 
-  // A signed URL through getArtifactUrl(), never a link to the authenticated vault URL (400).
+  // A signed URL through getArtifactLink(), never a link to the authenticated vault URL (400).
   it("gives each row a named download action that does not link straight to the vault URL", async () => {
     respond([doc(1, { vault_url: "https://vault.example/doc-1" })]);
 

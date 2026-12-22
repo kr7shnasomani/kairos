@@ -5,20 +5,14 @@ import type { TopologyNode } from "@/lib/types";
 import { nodeVar } from "./topo-node";
 import { label as humanLabel } from "@/lib/labels";
 
-import { Icon } from "@/components/icon";
+import { CloseButton } from "@/components/ui";
 export function NodeDetail({ node, onClose }: { node: TopologyNode; onClose: () => void }) {
   const color = nodeVar(node.verification_status);
   return (
     <div className="absolute inset-x-3 bottom-3 z-10 rounded-xl border border-line bg-surface shadow-lg sm:inset-x-auto sm:bottom-auto sm:right-3 sm:top-3 sm:w-64">
-      <div className="flex items-center justify-between border-b border-line px-4 py-3">
+      <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
         <p className="truncate text-body font-semibold text-ink">{node.label}</p>
-        <button
-          onClick={onClose}
-          aria-label="Close"
-          className="nodrag grid size-11 shrink-0 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-ink"
-        >
-          <Icon name="x" size={14} />
-        </button>
+        <CloseButton onClick={onClose} />
       </div>
       <div className="p-4 space-y-2 text-label">
         <div className="flex gap-2">

@@ -18,7 +18,7 @@ const COLUMNS: TableColumn<DocRow>[] = [
     render: (r) => (
       <span className="block min-w-0">
         {/* A real link: rows opened only on a mouse click, so no document was reachable by keyboard. */}
-        <Link href={`/documents/${encodeURIComponent(r.document_id)}`} onClick={(e) => e.stopPropagation()} className="block min-w-0 hover:underline">
+        <Link href={`/documents/${encodeURIComponent(r.document_id)}`} className="block min-w-0">
           <Truncate text={r.file_name} className="font-semibold text-ink" />
         </Link>
         <span className="tabular block truncate text-label font-medium text-muted">{r.document_id}</span>
@@ -35,7 +35,7 @@ const COLUMNS: TableColumn<DocRow>[] = [
     ),
   },
   {
-    key: "authority_level", label: "Authority", className: "hidden w-[14%] md:table-cell",
+    key: "authority_level", label: "Authority", className: "hidden w-[16%] md:table-cell",
     render: (r) => (
       <span className="block min-w-0">
         <AuthorityBadge level={r.authority_level} />
@@ -48,7 +48,7 @@ const COLUMNS: TableColumn<DocRow>[] = [
     render: (r) => <StatusBadge tone={statusTone(r.status)}>{label(r.status)}</StatusBadge>,
   },
   {
-    key: "ingested_at", label: "Ingested", className: "hidden w-[220px] xl:table-cell",
+    key: "ingested_at", label: "Ingested", className: "hidden w-55 xl:table-cell",
     render: (r) => <Timestamp value={r.ingested_at} />,
   },
   {
@@ -59,7 +59,7 @@ const COLUMNS: TableColumn<DocRow>[] = [
         label="Download"
         download
         accessibleName={`Download ${r.file_name}`}
-        className="inline-flex min-h-11 items-center text-link transition-opacity hover:underline disabled:opacity-60 sm:min-h-6"
+        className="inline-flex min-h-11 items-center text-link disabled:opacity-60 sm:min-h-6"
       />
     ) : null),
   },

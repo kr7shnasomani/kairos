@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Conflict } from "@/lib/types";
 import ConflictsPage from "./page";
 
-const mocks = vi.hoisted(() => ({ getConflicts: vi.fn(), resolveConflict: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getConflicts: vi.fn(), resolveConflict: vi.fn(), push: vi.fn() }));
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
 
 vi.mock("@/lib/api", () => ({
   getToken: () => null,
@@ -54,7 +56,7 @@ describe("ConflictsPage", () => {
 
     await waitFor(() => expect(screen.getByText("CONF-1")).toBeInTheDocument());
     // Engineering row routes to MoC instead of exposing a resolve action.
-    await waitFor(() => expect(screen.getByRole("link", { name: "MoC required ›" })).toHaveAttribute("href", "/governance/moc/MOC-9"));
+    await waitFor(() => expect(screen.getByRole("link", { name: "MoC required" })).toHaveAttribute("href", "/governance/moc/MOC-9"));
 
     // Resolving asks first, naming the value that will stand.
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
@@ -132,6 +134,16 @@ describe("parameter & sources column", () => {
 
     await waitFor(() => expect(screen.getByText(/DOC-AAA/)).toBeInTheDocument());
     expect(screen.queryByText(/ vs /)).not.toBeInTheDocument();
+  });
+
+  it("opens the conflict from anywhere in its row, but not from the row's own button", async () => {
+    respond([item(1)]);
+    render(<ConflictsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Resolve" }));
+    expect(mocks.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Operating pressure"));
+    expect(mocks.push).toHaveBeenCalledWith("/governance/conflicts/CONF-1");
   });
 
   it("says so plainly when a conflict records no sources at all", async () => {

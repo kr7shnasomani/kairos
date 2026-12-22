@@ -58,7 +58,7 @@ export function HypothesesPanel({ hypotheses, dropped = [], docs = [] }: { hypot
       {dropped.length > 0 && (
         <details className="group border-t border-line">
           {/* The app's caret, not the browser's disclosure triangle, as on the briefs queue. */}
-          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-caption font-semibold text-muted transition-colors hover:text-ink sm:px-5">
+          <summary className="row-hover flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 text-caption font-semibold text-muted sm:px-5">
             <Icon name="caret-right" size={12} className="transition-transform group-open:rotate-90" />
             Dropped after checking ({dropped.length})
           </summary>

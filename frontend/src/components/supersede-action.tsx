@@ -120,7 +120,7 @@ export function SupersedeAction({ documentId, assetId }: { documentId: string; a
                   <>
                     {" "}
                     on{" "}
-                    <Link href={`/governance/moc/${encodeURIComponent(pendingMoc.mocId)}`} className="text-accent underline hover:no-underline">
+                    <Link href={`/governance/moc/${encodeURIComponent(pendingMoc.mocId)}`} className="text-accent hover:underline">
                       the MoC page
                     </Link>
                   </>

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KnowledgeGraph, buildRFNodes } from "./knowledge-graph";
+import { KnowledgeGraph, buildRFEdges, buildRFNodes } from "./knowledge-graph";
 
 const mocks = vi.hoisted(() => ({ getKnowledgeGraph: vi.fn(), getOtCoverage: vi.fn(), role: "engineer" as string }));
 
@@ -83,7 +83,7 @@ describe("KnowledgeGraph", () => {
 
     const panel = screen.getByText("Pump P-101").closest("div.absolute");
     expect(panel).toHaveClass("inset-x-3", "bottom-3", "sm:right-3", "sm:top-3", "sm:w-72");
-    expect(screen.getByRole("button", { name: "Close panel" })).toHaveClass("min-h-11", "min-w-11");
+    expect(screen.getByRole("button", { name: "Close panel" })).toHaveClass("size-7", "pointer-coarse:before:-inset-2");
   });
 
   it("says instrumentation is not verified, never that the asset has no sensors", async () => {
@@ -184,15 +184,24 @@ describe("buildRFNodes layout", () => {
   };
   const pos = (nodes: ReturnType<typeof buildRFNodes>, id: string) => nodes.find((n) => n.id === id)!.position;
 
-  // Each card is 132 by 50; the layout is built on those numbers.
-  const overlaps = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.abs(a.x - b.x) < 132 && Math.abs(a.y - b.y) < 50;
-  // Distance from the centre in the ellipse's own units (the rings are wider than tall).
-  const reach = (nodes: ReturnType<typeof buildRFNodes>, id: string) => Math.hypot((pos(nodes, id).x + 66) / 1.75, pos(nodes, id).y + 25);
+  const column = (nodes: ReturnType<typeof buildRFNodes>, id: string) => pos(nodes, id).x;
+  // Each card is 196 by 68; the layout is built on those numbers.
+  const overlaps = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.abs(a.x - b.x) < 196 && Math.abs(a.y - b.y) < 68;
 
-  it("puts the asset in the centre, what it touches on an inner ring and what only those reach on an outer one", () => {
-    const nodes = buildRFNodes(graph);
-    expect(pos(nodes, "A")).toEqual({ x: -66, y: -25 });
-    for (const inner of ["D0", "D7", "U"]) expect(reach(nodes, "P1")).toBeGreaterThan(reach(nodes, inner) + 50);
+  it("reads left to right: events and equipment, the asset, its documents, then what those reach", () => {
+    const nodes = buildRFNodes({
+      ...graph,
+      nodes: [...graph.nodes, node("E1", "Event"), node("V1", "Valve")],
+      edges: [...graph.edges, edge("e1", "A", "E1"), edge("v1", "A", "V1")],
+    });
+    expect(pos(nodes, "A")).toEqual({ x: -98, y: -34 });
+    expect(column(nodes, "E1")).toBeLessThan(column(nodes, "A"));
+    expect(column(nodes, "V1")).toBe(column(nodes, "E1"));
+    expect(column(nodes, "D0")).toBeGreaterThan(column(nodes, "A"));
+    for (const id of ["P1", "O1", "A2"]) expect(column(nodes, id)).toBeGreaterThan(column(nodes, "D0"));
+    // The unit the asset belongs to sits above it.
+    expect(column(nodes, "U")).toBe(column(nodes, "A"));
+    expect(pos(nodes, "U").y).toBeLessThan(pos(nodes, "A").y);
   });
 
   it("never lets two cards overlap, however many documents an asset has", () => {
@@ -206,23 +215,20 @@ describe("buildRFNodes layout", () => {
     }
   });
 
-  it("keeps outer cards apart on the left, where the angle wraps from +180 to -180 degrees", () => {
-    const people = ["D8", "D8", "D8", "D9", "D9"].map((doc, i) => ({ doc, person: node(`L${i}`, "Person") }));
-    const nodes = buildRFNodes({
-      ...graph,
-      nodes: [...graph.nodes, ...people.map((p) => p.person)],
-      edges: [...graph.edges, ...people.map((p) => edge(`l-${p.person.id}`, p.doc, p.person.id))],
-    });
-    for (const a of nodes) for (const b of nodes) {
-      if (a.id < b.id) expect(overlaps(a.position, b.position), `${a.id} overlaps ${b.id}`).toBe(false);
-    }
+  it("orders the last column by the documents that reach each card, so lines do not cross", () => {
+    const nodes = buildRFNodes(graph);
+    // P1 is named by the first two documents, O1 and A2 by the seventh.
+    expect(pos(nodes, "P1").y).toBeLessThan(pos(nodes, "O1").y);
+    expect(pos(nodes, "P1").y).toBeLessThan(pos(nodes, "A2").y);
   });
 
-  it("places a person shared by two documents between them", () => {
-    const nodes = buildRFNodes(graph);
-    const angle = (id: string) => Math.atan2(pos(nodes, id).y, pos(nodes, id).x);
-    const [lo, hi] = [angle("D0"), angle("D1")].sort((x, y) => x - y);
-    expect(angle("P1")).toBeGreaterThanOrEqual(lo - 0.05);
-    expect(angle("P1")).toBeLessThanOrEqual(hi + 0.05);
+  it("draws a selection's lines thick and on top, keeps their dash, and fades the rest", () => {
+    const lines = buildRFEdges(graph, {} as never, new Set([graph.edges[0].id]));
+    const last = lines[lines.length - 1];
+    expect(last.id).toBe(graph.edges[0].id);
+    expect(last.style).toMatchObject({ strokeWidth: 3, opacity: 1 });
+    for (const line of lines.slice(0, -1)) expect(line.style?.opacity).toBe(0.1);
+    // Nothing selected: nothing fades.
+    for (const line of buildRFEdges(graph, {} as never, null)) expect(line.style?.opacity).toBeGreaterThan(0.1);
   });
 });

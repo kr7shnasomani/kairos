@@ -132,7 +132,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
           <select
             value={authority}
             onChange={(e) => setAuthority(Number(e.target.value) as AuthorityLevel)}
-            className="tabular h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
+            className="tabular h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
           >
             {levels.map((l) => <option key={l} value={l}>L{l}</option>)}
           </select>
@@ -142,7 +142,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
           <select
             value={relationship}
             onChange={(e) => setRelationship(e.target.value)}
-            className="h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
+            className="h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
           >
             {RELATIONSHIPS.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
@@ -153,7 +153,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
         onChange={(e) => setNotes(e.target.value)}
         placeholder="Notes (optional)"
         aria-label="Notes"
-        className="h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
+        className="h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
       />
       <div className="flex items-center gap-2">
         <Button variant="primary" type="submit" disabled={busy}>
@@ -187,7 +187,7 @@ function DisputeForm({ busy, onCancel, onSubmit }: {
         placeholder="Reason for dispute"
         aria-label="Reason for dispute"
         required
-        className="h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
+        className="h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
       />
       <div className="flex items-center gap-2">
         <Button variant="danger" type="submit" disabled={busy || !reason.trim()}>
@@ -227,7 +227,7 @@ function ResolveDeviationForm({ busy, canConfirm, onCancel, onSubmit }: {
         onChange={(e) => setNotes(e.target.value)}
         placeholder="Engineering notes (optional)"
         aria-label="Engineering notes"
-        className="h-11 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent sm:h-8"
+        className="h-8 rounded-lg border border-line bg-surface px-2 text-caption outline-none focus:border-accent"
       />
       <div className="flex flex-wrap items-center gap-2">
         {canConfirm && (

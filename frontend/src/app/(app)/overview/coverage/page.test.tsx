@@ -4,6 +4,8 @@ import CoveragePage from "./page";
 
 const mocks = vi.hoisted(() => ({ role: "engineer" as string, excluded: 0 }));
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+
 vi.mock("@/lib/api", () => {
   const rows = [
     // Already weakest-first, as the fetcher sorts them.
@@ -43,7 +45,7 @@ describe("CoveragePage", () => {
     // HE-301 has no facts but has documents and an authoritative source, so it is not blind.
     expect(panel).toHaveTextContent("XV-204");
     expect(panel).not.toHaveTextContent("HE-301");
-    expect(within(panel).getByRole("link", { name: "XV-204" })).toHaveClass("min-h-11", "text-link");
+    expect(within(panel).getByRole("link", { name: "XV-204" })).toHaveClass("min-h-8", "text-link");
   });
 
   it("keeps the Verified column visible even though it reads zero everywhere", async () => {

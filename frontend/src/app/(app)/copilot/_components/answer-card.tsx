@@ -5,7 +5,7 @@ import { submitAnswerFeedback } from "@/lib/api";
 import { label } from "@/lib/labels";
 import { ViewFileLink } from "@/components/view-file-link";
 import { META_MODEL, type CopilotAnswer } from "@/lib/copilot";
-import { AuthorityBadge, ConfidenceMeter, RefusalCard, SourceChip, StatusBadge, Button } from "@/components/ui";
+import { AuthorityBadge, ConfidenceMeter, RefusalCard, SourceChip, StatusBadge, Button, choiceClass } from "@/components/ui";
 import { cn, providerName } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
@@ -34,7 +34,7 @@ export function provisionalText(raw: string): string {
 export function Thinking({ reason }: { reason?: string | null } = {}) {
   // py-3.5: the same first-line centre as an answer card's p-4 text, so the avatar lines up with it.
   return (
-    <div className="flex items-center gap-2 py-3.5 text-body text-muted">
+    <div className="flex w-fit items-center gap-2 border border-line bg-surface px-4 py-3.5 text-body text-muted">
       <Spinner className="size-4" />
       {reason ?? "Assembling evidence…"}
     </div>
@@ -52,7 +52,7 @@ export function AnswerError({ message, onRetry }: { message: string; onRetry?: (
         No governed answer available.
       </p>
       <p className="mt-1 text-caption text-muted">{message}</p>
-      <Button variant="primary" onClick={onRetry} disabled={!onRetry} className="mt-3 min-h-11">Retry</Button>
+      <Button variant="primary" onClick={onRetry} disabled={!onRetry} className="mt-3">Retry</Button>
     </div>
   );
 }
@@ -226,7 +226,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
           <p className="mt-1 text-caption text-muted">
             {data.message || "The model returned nothing for this question. The retrieved sources are listed below."}
           </p>
-          {data.rate_limited && <Button variant="primary" onClick={onRetry} disabled={!onRetry} className="mt-3 min-h-11">Retry</Button>}
+          {data.rate_limited && <Button variant="primary" onClick={onRetry} disabled={!onRetry} className="mt-3">Retry</Button>}
         </div>
       ) : SYNTHESIS_ENABLED ? (
         <div className="space-y-2">
@@ -248,7 +248,8 @@ export function Answer({ data, query = "", streaming, onRetry }: {
           without this gate the source cards appeared first and the answer visibly caught up
           to them afterward. */}
       {!data.is_synthesizing && data.sources.length > 0 && (
-        <div>
+        // Under a refusal there is no answer card around it, so it brings its own.
+        <div className={cn(refused && (sourcesOpen ? "border border-line bg-surface px-4 pb-4 pt-1" : "border border-line bg-surface px-4 py-1"))}>
           <button
             type="button"
             onClick={() => setSourcesChoice(!sourcesOpen)}
@@ -319,7 +320,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
                   aria-pressed={feedback === r}
                   className={cn(
                     "min-h-11 whitespace-nowrap rounded-md border px-2.5 py-1 text-label font-medium transition-colors sm:min-h-8",
-                    feedback === r ? "border-accent text-accent" : "border-line hover:text-ink"
+                    choiceClass(feedback === r),
                   )}
                 >
                   {RATING_LABEL[r]}

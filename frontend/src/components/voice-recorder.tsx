@@ -142,8 +142,8 @@ export function VoiceRecorder({ onBlob, disabled }: Props) {
   const upload = (
     <label
       className={cn(
-        "inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-body font-medium text-link underline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent sm:min-h-9",
-        disabled ? "pointer-events-none opacity-50" : "cursor-pointer hover:no-underline",
+        "inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-body font-medium text-link focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent sm:min-h-9",
+        disabled ? "pointer-events-none opacity-50" : "cursor-pointer hover:underline",
       )}
     >
       <Icon name="upload-simple" size={16} />
@@ -188,7 +188,7 @@ export function VoiceRecorder({ onBlob, disabled }: Props) {
               "grid size-16 place-items-center rounded-full transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-95",
               disabled
                 ? "cursor-not-allowed bg-line text-muted"
-                : "bg-danger text-on-danger transition-colors hover:brightness-90",
+                : "fill-hover bg-danger text-on-danger",
             )}
           >
             <Icon name="microphone" className="size-7" />

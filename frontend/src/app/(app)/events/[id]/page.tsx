@@ -6,12 +6,11 @@ import { use, useEffect, useState } from "react";
 import type { OperationalEvent } from "@/lib/types";
 import { getEvent, ackEvent, isNotFound } from "@/lib/api";
 import { getMe } from "@/lib/auth";
-import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, Timestamp, statusTone } from "@/components/ui";
+import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, Timestamp, statusTone, BackLink } from "@/components/ui";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { plainError, relativeTime, triggerLabel } from "@/lib/utils";
 import { label } from "@/lib/labels";
 
-import { Icon } from "@/components/icon";
 
 // Payload keys the header and the details card already show.
 const SHOWN_ELSEWHERE = new Set(["site_id", "asset_id", "event_id", "event_type", "occurred_at", "priority", "source_system"]);
@@ -75,10 +74,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
 
   return (
     <div data-testid="event-detail-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/events" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Events
-      </Link>
+      <BackLink href="/events">Events</BackLink>
 
       {loading && <div className="mt-4"><RouteSkeleton back={false} /></div>}
 
@@ -123,7 +119,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
           <div data-testid="event-detail-columns" className="fluid-tile-pair mt-6">
             <div className="min-w-0 space-y-6">
               {event.brief_id && (
-                <Link href={`/briefs/${encodeURIComponent(event.brief_id)}`} className="flex min-h-14 items-center justify-between gap-4 rounded-xl border border-line bg-surface px-4 py-3 text-body shadow-sm transition-colors hover:bg-surface-2 sm:px-5">
+                <Link href={`/briefs/${encodeURIComponent(event.brief_id)}`} className="lp-cell flex min-h-14 items-center justify-between gap-4 rounded-xl border border-line bg-surface px-4 py-3 text-body shadow-sm sm:px-5">
                   <span className="min-w-0">Triggered brief <span className="tabular break-all font-semibold text-link">{event.brief_id}</span></span>
                   <span className="shrink-0 text-caption font-semibold text-link">Open brief</span>
                 </Link>
@@ -136,8 +132,8 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
                   <h2 className="text-sm font-semibold text-ink">Capture knowledge from <span className="tabular">{event.payload.work_order_id}</span></h2>
                   <p className="mt-0.5 text-caption text-muted">Answer the micro-interview or record a voice note. Both go to quarantine for engineering review.</p>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <ButtonLink href={`/field/elicitation/${encodeURIComponent(event.payload.work_order_id)}`} variant="primary" className="h-11 sm:h-9">Knowledge capture</ButtonLink>
-                    <ButtonLink href={`/field/voice/${encodeURIComponent(event.payload.work_order_id)}`} className="h-11 sm:h-9">Voice note</ButtonLink>
+                    <ButtonLink href={`/field/elicitation/${encodeURIComponent(event.payload.work_order_id)}`} variant="primary">Knowledge capture</ButtonLink>
+                    <ButtonLink href={`/field/voice/${encodeURIComponent(event.payload.work_order_id)}`}>Voice note</ButtonLink>
                   </div>
                 </section>
               )}
@@ -205,10 +201,10 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
                 <section className="border-t border-line px-4 py-4 sm:px-5">
                   <h3 className="text-label font-semibold text-muted">Correlated events</h3>
                   <p className="mt-0.5 text-caption text-muted">The same plant event, reported by another system.</p>
-                  <ul className="mt-2 space-y-1">
+                  <ul className="-mx-4 mt-2 sm:-mx-5">
                     {correlated.map((c) => (
                       <li key={c.event_id}>
-                        <Link href={`/events/${encodeURIComponent(c.event_id)}`} className="inline-flex min-h-11 flex-col justify-center text-caption hover:underline sm:min-h-0">
+                        <Link href={`/events/${encodeURIComponent(c.event_id)}`} className="row-hover flex min-h-11 flex-col justify-center px-4 py-1 text-caption sm:min-h-0 sm:px-5">
                           <span className="font-semibold text-link">{c.event_type ? label(c.event_type) : c.event_id}</span>
                           {c.occurred_at && <span className="text-muted">{relativeTime(c.occurred_at)}</span>}
                         </Link>
@@ -226,7 +222,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
                       {event.acknowledged_at && <>, {relativeTime(event.acknowledged_at)}</>}
                     </p>
                   ) : (
-                    <Button className="h-11 w-full sm:w-auto" variant="primary" onClick={handleAck} disabled={acking}>
+                    <Button className="w-full sm:w-auto" variant="primary" onClick={handleAck} disabled={acking}>
                       {acking ? "Acknowledging…" : "Acknowledge event"}
                     </Button>
                   )}

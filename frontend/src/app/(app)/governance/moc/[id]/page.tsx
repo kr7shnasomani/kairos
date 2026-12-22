@@ -8,7 +8,8 @@ import { useParams } from "next/navigation";
 import type { MocItem } from "@/lib/types";
 import { ApiError, getMoc, approveMoc } from "@/lib/api";
 import { capitalize, plainError, relativeTime } from "@/lib/utils";
-import { Button, ButtonLink, Modal, NotFoundState, PageHeader, StatusBadge } from "@/components/ui";
+import { Button, ButtonLink, Modal, NotFoundState, PageHeader, StatusBadge, BackLink } from "@/components/ui";
+import { Panel } from "@/components/ui-card";
 import { useRole, visibleTo } from "@/components/use-role";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { BlastRadiusPanel } from "@/components/lazy";
@@ -16,13 +17,9 @@ import { SourceCard } from "../../_components/source-card";
 import { MOC_STATUS } from "../../_components/moc-status";
 import { DraftedChange } from "./_components/drafted-change";
 
-import { Icon } from "@/components/icon";
 
 const back = (
-  <Link href="/governance/moc" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-    <Icon name="caret-left" size={15} />
-    MoC queue
-  </Link>
+  <BackLink href="/governance/moc">MoC queue</BackLink>
 );
 
 export default function MocDetailPage() {
@@ -99,12 +96,10 @@ export default function MocDetailPage() {
     <div data-testid="moc-case-workspace" className="mx-auto max-w-[1400px]">
       {back}
 
-      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-      </div>
       <PageHeader
         compact
-        className="mt-1"
+        card
+        className="mt-4"
         title={<span className="tabular">{moc.moc_id}</span>}
         lede={
           <>
@@ -113,31 +108,28 @@ export default function MocDetailPage() {
               ? <Link href={`/assets/${encodeURIComponent(moc.asset_id)}`} className="font-semibold text-link hover:underline">{moc.asset_id}</Link>
               : "no asset"}
             {subject ? <>: <span className="font-medium">{subject}</span></> : null}
-            {", raised "}{relativeTime(moc.created_at)}.
+            {", raised "}{relativeTime(moc.created_at)}
           </>
         }
+        actions={<StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
       />
 
       <div data-testid="moc-case-layout" className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div data-testid="moc-evidence" className="min-w-0 space-y-4">
           {hasSources && (
-            <section>
-              <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">{supersession ? "Documents" : "Conflicting sources"}</h2>
-              <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
+            <Panel title={supersession ? "Documents" : "Conflicting sources"}>
+              <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-x sm:divide-y-0">
                 <SourceCard label={supersession ? "Old document" : "Source A"} source={moc.source_a ?? {}} authority={moc.authority_a} />
                 <SourceCard label={supersession ? "New document" : "Source B"} source={moc.source_b ?? {}} authority={moc.authority_b} />
               </div>
-            </section>
+            </Panel>
           )}
 
           {/* The case as recorded when the MoC was opened */}
           {moc.draft_content && (
-            <section className="rounded-xl border border-line bg-surface p-4 shadow-sm">
-              <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Case summary</h2>
-              <div className="mt-2.5 rounded-lg bg-surface-2 p-4 text-body leading-relaxed text-ink">
-                {moc.draft_content}
-              </div>
-            </section>
+            <Panel title="Case summary">
+              <p className="p-4 text-body leading-relaxed text-ink sm:px-5">{moc.draft_content}</p>
+            </Panel>
           )}
 
           <DraftedChange mocId={moc.moc_id} draft={moc.draft} generatedAt={moc.draft_generated_at} canDraft={isPending} />
@@ -161,10 +153,10 @@ export default function MocDetailPage() {
                       onChange={(e) => setNote(e.target.value)}
                       placeholder="Engineer note (optional)"
                       aria-label="Engineer note"
-                      className="h-11 rounded-lg border border-line bg-surface px-3 text-caption outline-none focus:border-accent"
+                      className="h-9 rounded-lg border border-line bg-surface px-3 text-caption outline-none focus:border-accent"
                     />
                     {error && <p role="alert" className="text-caption text-danger">{error}</p>}
-                    <Button variant="primary" onClick={() => setConfirming(true)} disabled={busy} className="min-h-11 text-caption">
+                    <Button variant="primary" onClick={() => setConfirming(true)} disabled={busy} className="text-caption">
                       {busy ? "Approving…" : "Approve MoC"}
                     </Button>
                   </div>
@@ -182,7 +174,7 @@ export default function MocDetailPage() {
             </div>
           )}
           {moc.conflict_id && (
-            <ButtonLink href={`/governance/conflicts/${encodeURIComponent(moc.conflict_id)}`} className="min-h-11 w-full">
+            <ButtonLink href={`/governance/conflicts/${encodeURIComponent(moc.conflict_id)}`} className="w-full">
               View conflict
             </ButtonLink>
           )}

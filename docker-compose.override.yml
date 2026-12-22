@@ -12,11 +12,8 @@
 # See docs/DEPLOY.md.
 # =============================================================================
 
-# Your own AWS sign-in, passed into the containers that use the tables, the files and Cognito (docs/INFRA.md).
-x-aws: &aws
-  AWS_ACCESS_KEY_ID:
-  AWS_SECRET_ACCESS_KEY:
-  AWS_SESSION_TOKEN:
+# The containers that use the tables, the files and Cognito share this laptop's `aws login` session (docs/INFRA.md).
+# Its keys last about 15 minutes, so they are renewed in place (writable mount); a copied key soon stops working.
 
 services:
 
@@ -41,11 +38,15 @@ services:
   # --- API: --reload + source mount ----------------------------------------
   kairos-backend-api:
     user: root
-    environment: *aws
+    environment:
+      # Tests run here can reach the live tables, so deleting test records afterwards is off unless asked for.
+      KAIROS_SKIP_TEST_CLEANUP: "1"
     depends_on:
       kairos-redis:
         condition: service_healthy
     volumes:
+      - ~/.aws/config:/root/.aws/config:ro
+      - ~/.aws/login:/root/.aws/login
       - ./backend:/app
       - ./tests:/app/tests
       - ./pytest.ini:/app/pytest.ini
@@ -54,11 +55,12 @@ services:
   # --- Celery worker: source mount -----------------------------------------
   kairos-celery-worker:
     user: root
-    environment: *aws
     depends_on:
       kairos-redis:
         condition: service_healthy
     volumes:
+      - ~/.aws/config:/root/.aws/config:ro
+      - ~/.aws/login:/root/.aws/login
       - ./backend:/app
     # No `-B`: beat runs SLA escalation every 15 min, and each run writes `escalated_at` and audit
     # rows to the live tables. A dev stack left idle must not write to the golden dataset unattended;
@@ -68,21 +70,23 @@ services:
   # --- Temporal activity worker: source mount ------------------------------
   kairos-temporal-activity-worker:
     user: root
-    environment: *aws
     depends_on:
       kairos-redis:
         condition: service_healthy
     volumes:
+      - ~/.aws/config:/root/.aws/config:ro
+      - ~/.aws/login:/root/.aws/login
       - ./backend:/app
 
   # --- Elicitation worker: source mount ------------------------------------
   kairos-elicitation-worker:
     user: root
-    environment: *aws
     depends_on:
       kairos-redis:
         condition: service_healthy
     volumes:
+      - ~/.aws/config:/root/.aws/config:ro
+      - ~/.aws/login:/root/.aws/login
       - ./backend:/app
 
   # --- Go connector: `go run` hot-ish + source mount -----------------------

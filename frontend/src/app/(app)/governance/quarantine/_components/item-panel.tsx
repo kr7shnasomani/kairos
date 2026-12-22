@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { QuarantineItem } from "@/lib/types";
 import { capitalize, cn, relativeTime, triggerLabel } from "@/lib/utils";
-import { Button, StatusBadge } from "@/components/ui";
+import { Button, CloseButton, StatusBadge } from "@/components/ui";
 import { STATUS_META, SlaChip, formatContent, isRaisedDeviation, kindLabel, submitterLabel } from "./columns";
 import type { ActionMode } from "./actions";
 
@@ -145,14 +145,7 @@ export function ItemPanel({
         data-testid="quarantine-panel"
         className="absolute inset-y-0 right-0 flex w-full max-w-md flex-col animate-[panel-in_250ms_ease-out] border-l border-line bg-surface shadow-2xl outline-none"
       >
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="absolute right-4 top-4 z-10 grid size-11 place-items-center sm:size-8 bg-surface-2 text-muted transition-colors hover:bg-surface-3 hover:text-ink"
-        >
-          <Icon name="x" size={16} />
-        </button>
+        <div className="absolute right-6 top-6 z-10"><CloseButton onClick={onClose} /></div>
 
         <div className="flex-1 overflow-y-auto overscroll-contain px-6 py-6 pb-24">
           <header className="flex flex-col gap-3 border-b border-line pb-5">
@@ -210,23 +203,23 @@ export function ItemPanel({
                   briefs; the API refuses Promote and Dispute on it (409). */}
               {raisedDeviation ? (
                 canResolveDeviation && (
-                  <Button className="min-h-11 w-full" variant="primary" onClick={() => onAction("resolve-deviation")} disabled={busy}>
+                  <Button className="w-full" variant="primary" onClick={() => onAction("resolve-deviation")} disabled={busy}>
                     Resolve deviation
                   </Button>
                 )
               ) : (
                 <div className="flex items-center gap-3">
                   {canPromote && (
-                    <Button className="min-h-11 flex-1" variant="primary" onClick={() => onAction("promote")} disabled={busy}>
+                    <Button className="flex-1" variant="primary" onClick={() => onAction("promote")} disabled={busy}>
                       Promote
                     </Button>
                   )}
-                  <Button className="min-h-11 flex-1" variant="ghost" onClick={() => onAction("dispute")} disabled={busy}>
+                  <Button className="flex-1" variant="ghost" onClick={() => onAction("dispute")} disabled={busy}>
                     Dispute
                   </Button>
                 </div>
               )}
-              <Button className="min-h-11 w-full border border-line" variant="ghost" onClick={() => onAction("request-info")} disabled={busy}>
+              <Button className="w-full border border-line" variant="ghost" onClick={() => onAction("request-info")} disabled={busy}>
                 Request additional info
               </Button>
               {!raisedDeviation && !canPromote && (

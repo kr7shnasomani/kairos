@@ -3,8 +3,8 @@
 // Timestamp drift — clock skew between source systems reporting the SAME compound event.
 // The report never writes: with TIMESTAMP_DRIFT_ENFORCE on, conflicts are opened at ingest only.
 import Link from "next/link";
-import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
-import { Icon } from "@/components/icon";
+import { useRouter } from "next/navigation";
+import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
 import { getTimestampDrift, type DriftItem } from "@/lib/api";
 import { fmtRelTime } from "@/lib/format";
 import { useFetch } from "@/lib/use-fetch";
@@ -21,7 +21,7 @@ const COLUMNS: TableColumn<Row>[] = [
   {
     key: "asset_id", label: "Asset",
     render: (r) => r.asset_id
-      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} onClick={(e) => e.stopPropagation()} className="tabular whitespace-nowrap font-semibold text-link hover:underline">{r.asset_id}</Link>
+      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular whitespace-nowrap font-semibold text-link">{r.asset_id}</Link>
       : <span className="text-muted">None</span>,
   },
   {
@@ -49,21 +49,19 @@ const COLUMNS: TableColumn<Row>[] = [
 ];
 
 export default function TimestampDriftPage() {
+  const router = useRouter();
   const state = useFetch(getTimestampDrift);
   const report = state.status === "live" ? state.data : null;
   const loading = state.status === "loading";
 
   return (
     <div data-testid="timestamp-drift-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/governance" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Governance
-      </Link>
+      <BackLink href="/governance">Governance</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Timestamp Drift"
-        lede="Clock disagreement between systems that recorded the same plant event. Use it to find a source system whose clock needs correcting before its times reorder the history."
+        info="Clock disagreement between systems that recorded the same plant event. Use it to find a source system whose clock needs correcting before its times reorder the history."
       />
 
       {state.status === "error" ? (
@@ -88,6 +86,8 @@ export default function TimestampDriftPage() {
               loading={loading}
               pageSize={25}
               minWidth={860}
+              rowOpens={(r) => Boolean(r.asset_id)}
+              onRowClick={(r) => router.push(`/assets/${encodeURIComponent(r.asset_id ?? "")}`)}
               emptyState={
                 <EmptyState
                   message={report?.compound_events_checked

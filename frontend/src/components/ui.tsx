@@ -6,9 +6,9 @@ import { authorityDescription, authorityLabel, cn } from "@/lib/utils";
 import { fmtRelTime } from "@/lib/format";
 import { useCountUp } from "@/lib/motion";
 import { KpiCardSkeleton, TableSkeleton } from "@/components/skeleton";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { Icon } from "@/components/icon";
+import { Icon, type IconName, LinkArrow } from "@/components/icon";
 import { ViewFileLink } from "@/components/view-file-link";
 type Tone = "danger" | "caution" | "verified" | "info" | "validation" | "neutral";
 
@@ -123,7 +123,7 @@ const TONE_STYLE: Record<Tone, string> = {
 
 /** Status pill. A category (criticality, priority, severity, verification) is a tinted box with
  *  coloured text; its words carry the meaning, so it needs no dot. Pass `dot` only for live state
- *  that can change while you look (service health, plant state, a breaker, an overdue item): a
+ *  that can change while you look (service health, a breaker, an overdue item): a
  *  dot on every label made the dots mean nothing. */
 export function StatusBadge({
   tone,
@@ -184,7 +184,7 @@ export function SourceChip({
     <span
       className={cn(
         // max-w-full + truncate: a long unbroken id clipped its card on a phone instead of ending in "…".
-        "tabular inline-flex h-[22px] max-w-full items-center gap-1.5 rounded-md border px-2 text-label font-medium",
+        "source-chip tabular inline-flex h-[22px] max-w-full items-center gap-1.5 rounded-md border px-2 text-label font-medium",
         quarantine
           ? "border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] text-caution"
           // A step toward ink: plain --accent measured 4.45:1 for this 11 px id, just under AA.
@@ -201,10 +201,13 @@ export function SourceChip({
 export function Modal({
   title,
   onClose,
+  wide,
   children,
 }: {
   title: string;
   onClose: () => void;
+  /** Nearly the whole window, for something to read rather than a question to answer. */
+  wide?: boolean;
   children: React.ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -275,18 +278,11 @@ export function Modal({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className="relative w-full max-w-md animate-[panel-in_150ms_ease-out] overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-5 shadow-xl outline-none"
+        className={cn("relative w-full animate-[panel-in_150ms_ease-out] overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-5 shadow-xl outline-none", wide ? "max-w-5xl" : "max-w-md")}
       >
         <div className="flex items-center justify-between gap-3">
-          <h2 id={titleId} className="text-sm font-semibold">{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="grid size-11 place-items-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-ink sm:size-7"
-          >
-            <Icon name="x" size={15} />
-          </button>
+          <h2 id={titleId} className="min-w-0 break-words text-sm font-semibold">{title}</h2>
+          <CloseButton onClick={onClose} />
         </div>
         <div className="mt-4">{children}</div>
       </div>
@@ -294,12 +290,27 @@ export function Modal({
   );
 }
 
+/** The "x" of every panel and dialog. The negative margins put the mark itself on the box's
+ *  padding edge, level with the title's first line; on a touch screen the tap area is 44 px. */
+export function CloseButton({ onClick, label = "Close" }: { onClick: () => void; label?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className="nodrag relative -my-1 -mr-1.75 grid size-7 shrink-0 place-items-center text-muted transition-colors hover:bg-surface-2 hover:text-ink pointer-coarse:before:absolute pointer-coarse:before:-inset-2"
+    >
+      <Icon name="x" size={14} />
+    </button>
+  );
+}
+
 type ButtonVariant = "primary" | "ghost" | "danger" | "ghost-danger";
 
-/** One chrome for every button-shaped control, filled or not. `fill-sweep` (globals.css)
- *  paints the hover wipe; the label has to ride above it, hence `ButtonLabel`. */
+/** One chrome for every button-shaped control, filled or not. `fill-hover` (globals.css)
+ *  changes its colour on hover. */
 const BUTTON_CHROME =
-  "fill-sweep button-size inline-flex items-center justify-center gap-2 text-body font-semibold transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.98]";
+  "fill-hover button-size inline-flex items-center justify-center gap-2 text-body font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-out active:scale-[0.98]";
 
 const BUTTON_VARIANT: Record<ButtonVariant, string> = {
   primary: "bg-accent text-on-accent",
@@ -312,12 +323,15 @@ const BUTTON_VARIANT: Record<ButtonVariant, string> = {
 };
 
 /** The shared button chrome for an element that cannot be `Button` or `ButtonLink`, such as a
- *  `data:` download anchor. Wrap its text in `relative z-10` so it rides above the hover sweep. */
+ *  `data:` download anchor. */
 export const buttonClass = (variant: ButtonVariant = "ghost") => cn(BUTTON_CHROME, BUTTON_VARIANT[variant]);
 
-function ButtonLabel({ children }: { children: React.ReactNode }) {
-  return <span className="relative z-10 inline-flex items-center gap-2">{children}</span>;
-}
+/** A choice among a few boxes (a filter, a rating, an example): filled when chosen, and hover
+ *  previews that fill. */
+export const choiceClass = (on: boolean) =>
+  on
+    ? "border-accent bg-accent-soft text-accent-on-soft"
+    : "fill-hover border-line bg-surface text-muted [--on-fill-hover:var(--accent-on-soft)] [--fill-hover:var(--accent-soft)]";
 
 export function Button({
   variant = "ghost",
@@ -330,12 +344,12 @@ export function Button({
       className={cn(BUTTON_CHROME, "disabled:pointer-events-none disabled:opacity-50", BUTTON_VARIANT[variant], className)}
       {...props}
     >
-      <ButtonLabel>{children}</ButtonLabel>
+      {children}
     </button>
   );
 }
 
-/** Link that reads as a Button — same chrome, same hover sweep. Next's <Link>
+/** Link that reads as a Button — same chrome, same hover. Next's <Link>
  *  cannot be produced by <Button>, which renders a real <button>. */
 export function ButtonLink({
   variant = "ghost",
@@ -346,8 +360,21 @@ export function ButtonLink({
 }: Omit<React.ComponentProps<typeof Link>, "href"> & { href: string; variant?: ButtonVariant }) {
   return (
     <Link href={href} className={cn(BUTTON_CHROME, BUTTON_VARIANT[variant], className)} {...props}>
-      <ButtonLabel>{children}</ButtonLabel>
+      {children}
     </Link>
+  );
+}
+
+/** The way back to the parent page, above the title of every sub page: a box the size of the header's
+ *  own actions, so it reads as a control. Named after the page it opens. */
+export function BackLink({ href, className, children }: { href: string; className?: string; children: React.ReactNode }) {
+  return (
+    <div className={cn("page-actions print:hidden", className)}>
+      <ButtonLink href={href} className="text-caption">
+        <Icon name="caret-left" size={14} />
+        {children}
+      </ButtonLink>
+    </div>
   );
 }
 
@@ -445,7 +472,7 @@ export function KpiCard({
     </>
   );
   const base = "group relative flex min-h-[96px] w-full flex-col gap-0.5 overflow-hidden border border-line bg-surface px-5 py-4 text-left";
-  // lp-cell: the landing's hover wash, so tiles also work inside a .mesh.
+  // lp-cell: the orange hover for tiles, which also works inside a .mesh. Rows use the grey .row-hover.
   const interactive = "lp-cell cursor-pointer";
 
   if (href) {
@@ -500,6 +527,7 @@ export function DataTable<T extends Record<string, unknown>>({
   emptyState,
   pageSize,
   onRowClick,
+  rowOpens = () => true,
   loading = false,
   toolbar,
   minWidth,
@@ -512,6 +540,8 @@ export function DataTable<T extends Record<string, unknown>>({
   /** Paginate past this many rows. Omit for a short, known-small list. */
   pageSize?: number;
   onRowClick?: (row: T) => void;
+  /** False for a row with nothing to open: it gets no hover and no click. */
+  rowOpens?: (row: T) => boolean;
   /** Renders TableSkeleton sized to the real column count. */
   loading?: boolean;
   /** Filter/search row rendered above the header inside the table chrome. */
@@ -543,7 +573,7 @@ export function DataTable<T extends Record<string, unknown>>({
   if (loading) {
     const skeleton = <TableSkeleton rows={pageSize ? Math.min(pageSize, 10) : 8} cols={columns.length} />;
     return toolbar ? (
-      <div className="border border-line" aria-busy="true">
+      <div className="border border-line bg-surface" aria-busy="true">
         {toolbarRow}
         <div className="[&>div]:rounded-none [&>div]:border-0">{skeleton}</div>
       </div>
@@ -552,7 +582,7 @@ export function DataTable<T extends Record<string, unknown>>({
 
   if (rows.length === 0 && emptyState) {
     return toolbar ? (
-      <div className="border border-line">
+      <div className="border border-line bg-surface">
         {toolbarRow}
         <div className="bg-surface px-4 py-6">{emptyState}</div>
       </div>
@@ -573,12 +603,14 @@ export function DataTable<T extends Record<string, unknown>>({
   }
 
   return (
-    <div className="border border-line">
+    <div className="border border-line bg-surface">
       {toolbarRow}
-      <div className="overflow-x-auto">
+      {/* A container, so a column can hide by the table's own width (`@xl:`): the rail makes the window's
+          width say little about the space a table has. */}
+      <div className="@container overflow-x-auto">
       {/* A floor per column, so a wide table scrolls inside its wrapper on a phone instead of
           crushing headers to three letters ("Fac", "Aut") with the last column clipped. */}
-      <table className="w-full table-fixed text-body" style={{ minWidth: minWidth ?? columns.length * 110 }}>
+      <table className="w-full table-fixed text-body print:min-w-0!" style={{ minWidth: `calc(${minWidth ?? columns.length * 110} * var(--u))` }}>
         <thead>
           <tr className="border-b border-line bg-surface-2">
             {columns.map((col) => (
@@ -597,7 +629,7 @@ export function DataTable<T extends Record<string, unknown>>({
                     onClick={() => toggleSort(col.key)}
                     // Preflight resets text-transform on buttons, so sortable headers rendered in mixed case
                     // next to uppercase plain ones. 44 px tall on touch screens.
-                    className={cn("inline-flex min-h-11 items-center gap-1 whitespace-nowrap uppercase tracking-[inherit] hover:text-ink sm:min-h-6", col.align === "right" && "flex-row-reverse")}
+                    className={cn("inline-flex min-h-6 items-center gap-1 whitespace-nowrap uppercase tracking-[inherit] print:whitespace-normal hover:text-ink", col.align === "right" && "flex-row-reverse")}
                   >
                     {col.label}
                     {/* Review item 7: an up-caret on an unsorted column reads as
@@ -617,13 +649,16 @@ export function DataTable<T extends Record<string, unknown>>({
           </tr>
         </thead>
         <tbody>
-          {visible.map((row) => (
+          {visible.map((row) => {
+            const open = onRowClick && rowOpens(row) ? onRowClick : undefined;
+            return (
             <tr
               key={keyFn(row)}
-              onClick={onRowClick ? () => onRowClick(row) : undefined}
+              // A link or button in the row does its own job; only the rest of the row opens it.
+              onClick={open && ((e) => { if (!(e.target as Element).closest("a, button")) open(row); })}
               className={cn(
                 "border-b border-line/60 bg-surface last:border-0",
-                onRowClick && "cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--accent)_5%,var(--surface))]",
+                open && "row-hover cursor-pointer",
               )}
             >
               {columns.map((col) => (
@@ -632,7 +667,8 @@ export function DataTable<T extends Record<string, unknown>>({
                 </td>
               ))}
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
       </div>
@@ -657,7 +693,7 @@ export function DataTable<T extends Record<string, unknown>>({
  *  null where there is no page that way (the button shows, disabled). */
 type PagerStep = string | (() => void) | null;
 
-const PAGER_BUTTON = "h-11 px-2.5 text-caption sm:h-7";
+const PAGER_BUTTON = "h-7 px-2.5 text-caption";
 
 function PagerButton({ step, children }: { step: PagerStep; children: string }) {
   return typeof step === "string" ? (
@@ -729,7 +765,7 @@ export function FilterTabs({
         value={active}
         onChange={(e) => onChange(e.target.value)}
         className={cn(
-          "h-11 max-w-full border px-3 text-caption font-semibold outline-none focus-visible:border-accent sm:h-9",
+          "h-9 max-w-full border px-3 text-caption font-semibold outline-none focus-visible:border-accent",
           // Filled while it narrows the list, like a chosen tab; the first option is "everything".
           active !== tabs[0]?.key ? "border-accent bg-accent-soft text-accent-on-soft" : "border-line bg-surface text-ink",
         )}
@@ -759,17 +795,14 @@ export function FilterTabs({
             className={cn(
               // Inset focus ring: the scrolling wrapper clipped an outside outline to a thin line.
               // 44 px on touch screens, 32 px from sm up.
-              "-ml-px -mt-px flex h-11 shrink-0 items-center gap-1.5 border px-3 text-caption font-semibold transition-colors focus-visible:outline-offset-[-2px] sm:h-8",
+              "-ml-px -mt-px flex h-8 shrink-0 items-center gap-1.5 border px-3 text-caption font-semibold transition-colors focus-visible:outline-offset-[-2px]",
               // The chosen filter is a filled box, the way a chosen class or session is elsewhere,
               // not a hairline on its top edge. z-10 puts its accent border over the neighbours'.
-              // Hover sweeps the chosen fill in from the left (the button sweep, after the reference
-              // site's pixel fill), so the box previews the state a click gives it.
-              on
-                ? "relative z-10 border-accent bg-accent-soft text-accent-on-soft"
-                : "fill-sweep border-line bg-surface text-muted [--on-sweep:var(--accent-on-soft)] [--sweep:var(--accent-soft)]",
+              choiceClass(on),
+              on && "relative z-10",
             )}
           >
-            <span className="relative z-10 inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5">
               {tab.label}
               {tab.count !== undefined && (
                 <span className={cn("tabular px-1.5 text-label", on ? "bg-surface text-accent" : "bg-surface-2 text-muted")}>
@@ -844,12 +877,12 @@ export function EvidenceLineage({ sources }: { sources?: BriefSource[] }) {
   if (total === 0) return null;
 
   return (
-    <div className="rounded-lg border border-line bg-surface-2 text-caption">
+    <div className="rounded-lg border border-line bg-surface text-caption">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex min-h-11 w-full items-center justify-between px-3 py-2 font-semibold text-muted hover:text-ink"
+        className="row-hover flex min-h-11 w-full items-center justify-between px-3 py-2 font-semibold text-muted"
       >
         <span>Evidence lineage, {total} item{total !== 1 ? "s" : ""}</span>
         <Icon name="caret-down" size={14} className={cn("transition-transform", open && "rotate-180")} />
@@ -944,7 +977,7 @@ export function RefusalCard({
   return (
     <div
       role="alert"
-      className="rounded-xl border border-danger/30 bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] p-4 space-y-3"
+      className="rounded-xl border border-danger/30 bg-[color-mix(in_srgb,var(--danger)_8%,var(--surface))] p-4 space-y-3"
     >
       <div className="flex items-start gap-2.5">
         <Icon name="warning" className="mt-0.5 size-4 shrink-0 text-danger" />
@@ -982,35 +1015,110 @@ export function RefusalCard({
 
 // ─── EmptyState (Task 4) ─────────────────────────────────────────────────────
 
-/** Icon + message + optional CTA for empty list / no results states. */
-/** Standard page header — title, lede, right-aligned actions.
- *  One h1 voice across the app: display (28px) for workspaces, title (20px)
+/** The "i" at the top right of a page: what the page is for, one click away instead of above the content.
+ *  The panel opens over the page, under the nearest positioned parent. Printing always shows it, because
+ *  the audit pack's says what the document is not. */
+export function InfoButton({ label, className, children }: { label: string; className?: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => { if (!wrap.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      button.current?.focus();
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return (
+    // Tabbing out closes it too, or it would cover what the focus moved to.
+    <div ref={wrap} className="shrink-0" onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
+      <button
+        ref={button}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-label={label}
+        aria-expanded={open}
+        aria-controls={panelId}
+        // A square of the same height as the buttons beside it, with their hover.
+        className={cn(
+          BUTTON_CHROME, "aspect-square border bg-surface px-0 text-ink print:hidden", open ? "border-ink" : "border-line",
+        )}
+      >
+        <span aria-hidden="true">i</span>
+      </button>
+      <div
+        id={panelId}
+        tabIndex={-1}
+        className={cn(
+          "absolute top-full z-30 mt-2 w-[min(24rem,calc(100vw-2.5rem))] border border-line bg-surface p-4 text-body leading-relaxed text-ink shadow-[0_8px_24px_rgb(0_0_0/0.14)] outline-none text-pretty",
+          "print:static print:block print:w-auto print:border-0 print:p-0 print:shadow-none",
+          !open && "hidden",
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** The sidebar icon of the section the open page belongs to; the shell sets it from its own nav list. */
+export const PageIconContext = createContext<IconName | null>(null);
+
+/** Sits left of a page title and grows with it. */
+export function PageIcon() {
+  const name = useContext(PageIconContext);
+  return name && <Icon name={name} className="size-[0.9em] shrink-0 text-accent print:hidden" />;
+}
+
+/** Standard page header: title, record facts, right-aligned actions, and what the page is for behind an "i".
+ *  One h1 voice across the app: hero for workspaces, title
  *  via `compact` for detail views. Use this instead of hand-rolled headers
  *  so typography can't drift page-to-page. */
 export function PageHeader({
   title,
   lede,
+  info,
   actions,
   compact,
+  card,
   className,
 }: {
   title: React.ReactNode;
+  /** Facts about the record on this page (its tag, age, site). What a page is for goes in `info`. */
   lede?: React.ReactNode;
+  info?: string;
   actions?: React.ReactNode;
   compact?: boolean;
+  /** A record page's title, facts and badges sit in a white card of their own. */
+  card?: boolean;
   className?: string;
 }) {
   return (
-    <header className={cn("flex flex-wrap items-end justify-between gap-4", className)}>
-      <div className="min-w-0">
-        <h1 className={cn("display text-balance text-ink", compact ? "text-title" : "text-display sm:text-hero")}>
-          {title}
+    <header className={cn("page-actions flex flex-wrap items-center gap-x-2 gap-y-4", compact && "is-compact", card && "border border-line bg-surface px-4 py-5 sm:px-5", className)}>
+      <div className="min-w-0 flex-1">
+        <h1 className={cn("display flex items-center text-ink", compact ? "gap-2 text-heading" : "gap-3 text-hero")}>
+          <PageIcon />
+          <span className="min-w-0 text-balance">{title}</span>
         </h1>
-        {/* About 70 characters a line. Not 70ch: a `ch` is the width of "0", wider than DM Sans'
-            average letter, so 70ch measured about 100 characters. max-w-5xl ran nearly edge to edge. */}
         {lede && <p className={cn("max-w-[34rem] text-muted text-pretty", compact ? "mt-1.5 text-body" : "mt-3 text-subtitle")}>{lede}</p>}
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+      {/* Top right on every page, as on the Copilot. On a phone the actions drop to their own row below. */}
+      {info && (
+        <div className="relative sm:order-last print:static print:order-last print:w-full">
+          <InfoButton label={typeof title === "string" ? `About ${title}` : "About this page"} className="right-0">{info}</InfoButton>
+        </div>
+      )}
+      {actions && <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">{actions}</div>}
     </header>
   );
 }
@@ -1035,12 +1143,13 @@ export function NotFoundState({
       </Tag>
       <p className="-mt-2 max-w-md text-body text-muted">It may have been removed, or your account cannot see it.</p>
       <ButtonLink href={back.href} variant="primary">
-        {back.label} <span aria-hidden="true">›</span>
+        {back.label}<LinkArrow />
       </ButtonLink>
     </div>
   );
 }
 
+/** Message + optional CTA for empty list / no results states. */
 export function EmptyState({
   message,
   action,
@@ -1054,7 +1163,7 @@ export function EmptyState({
       <p className="max-w-md font-display text-title font-medium leading-snug text-pretty text-ink">{message}</p>
       {action && ("href" in action ? (
         <ButtonLink href={action.href} variant="primary">
-          {action.label} <span aria-hidden="true">›</span>
+          {action.label}<LinkArrow />
         </ButtonLink>
       ) : (
         <Button variant="ghost" onClick={action.onClick}>

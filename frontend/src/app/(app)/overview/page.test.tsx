@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getComplianceDashboard, getEventSummary, getEvents, getPendingConflictTotal, getPendingQuarantineTotal, getPlantState, getSlaReport } from "@/lib/api";
 import ManagementPage from "./page";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+
 vi.mock("@/lib/auth", () => ({
   getMe: vi.fn().mockResolvedValue({ user_id: "u1", role: "engineer", site_id: "SITE_001" }),
 }));
@@ -62,6 +64,8 @@ describe("ManagementPage", () => {
     await waitFor(() =>
       expect(screen.getByRole("link", { name: /plant state.*shutdown/i })).toHaveAttribute("href", "/overview/plant-state"),
     );
+    // A box like the button beside it, never a tinted tag with a dot.
+    expect(screen.getByRole("link", { name: "Plant state: Shutdown" })).toHaveClass("bg-surface", "border-line");
 
     // KPI deep links (spec §4).
     expect(screen.getByRole("link", { name: /unresolved conflicts/i })).toHaveAttribute("href", "/governance/conflicts");
@@ -70,11 +74,8 @@ describe("ManagementPage", () => {
 
     // Overdue items as one queue, most overdue first (the quarantine item is a day older), then gaps.
     const attention = screen.getByTestId("overview-needs-attention");
-    expect([...attention.querySelectorAll("li")].map((li) => li.querySelector("[title]")?.getAttribute("title"))).toEqual([
-      "Overdue quarantine, Field note",
-      "Overdue conflict, Technical",
-      "2 critical compliance gaps",
-    ]);
+    expect([...attention.querySelectorAll("tbody a")].map((link) => link.textContent)).toEqual(["Field Note", "Technical", "2 critical compliance gaps"]);
+    expect([...attention.querySelectorAll("tbody tr")].map((row) => row.children[1].textContent)).toEqual(["Quarantine", "Conflict", "Compliance"]);
     // Every overdue item is on screen, so there is no "View all".
     expect(screen.queryByRole("link", { name: /view all \d/i })).toBeNull();
 
@@ -149,7 +150,7 @@ describe("ManagementPage", () => {
 
     await waitFor(() => expect(screen.getByRole("link", { name: "View all 43" })).toHaveAttribute("href", "/governance/sla"));
     // The conflict row names the parameter in dispute, not only the review track.
-    expect(screen.getByTestId("overview-needs-attention")).toHaveTextContent("Overdue conflict, Design pressure");
+    expect(screen.getByTestId("overview-needs-attention")).toHaveTextContent("Design Pressure");
   });
 
   it("shows the plant state as unavailable when it cannot be read", async () => {
@@ -157,5 +158,12 @@ describe("ManagementPage", () => {
     render(<ManagementPage />);
 
     await waitFor(() => expect(screen.getByRole("link", { name: /plant state.*unavailable/i })).toBeInTheDocument());
+  });
+
+  it("fills the plant state box red in an emergency", async () => {
+    vi.mocked(getPlantState).mockResolvedValueOnce({ data: { site_id: "SITE_001", state: "emergency" }, source: "live" } as Awaited<ReturnType<typeof getPlantState>>);
+    render(<ManagementPage />);
+
+    await waitFor(() => expect(screen.getByRole("link", { name: "Plant state: Emergency" })).toHaveClass("bg-danger"));
   });
 });

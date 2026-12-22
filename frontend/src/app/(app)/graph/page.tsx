@@ -2,7 +2,7 @@
 
 import { Suspense, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Button, PageHeader } from "@/components/ui";
+import { Button, choiceClass, PageHeader } from "@/components/ui";
 import { GraphCanvas } from "@/components/knowledge-graph";
 import { getKnowledgeGraph, isNotFound } from "@/lib/api";
 import { useFetch, type FetchState } from "@/lib/use-fetch";
@@ -84,7 +84,7 @@ function GraphWorkspace() {
 
   return (
     <div data-testid="graph-workspace" className="mx-auto max-w-[1400px]">
-      <PageHeader className="mb-6" title="Temporal Asset Graph" lede="See an asset in its surroundings: the unit it belongs to, its documents, the people and organisations they name, other equipment that shares them, and recent events. Pick a date to see what was known at that moment." />
+      <PageHeader className="mb-6" title="Temporal Asset Graph" info="See an asset in its surroundings: the unit it belongs to, its documents, the people and organisations they name, other equipment that shares them, and recent events. Pick a date to see what was known at that moment." />
 
       <section data-testid="graph-summary" className="grid overflow-hidden rounded-xl border border-line bg-surface shadow-sm sm:grid-cols-3">
         <div className="border-b border-line p-4 sm:border-b-0 sm:border-r">
@@ -108,7 +108,7 @@ function GraphWorkspace() {
       </section>
 
       {/* Controls: one column until xl, where the three fit side by side without squeezing the input. */}
-      <section data-testid="graph-controls" className="mt-4 grid gap-4 rounded-xl border border-line bg-surface p-4 shadow-sm xl:grid-cols-[minmax(16rem,1fr)_auto_auto] xl:items-end">
+      <section data-testid="graph-controls" className="mt-4 grid gap-4 rounded-xl border border-line bg-surface p-4 shadow-sm xl:grid-cols-[minmax(14rem,1fr)_auto_auto] xl:items-end">
         <div className="min-w-0">
           <label htmlFor="asset-id" className="text-label font-medium text-muted">
             Asset ID
@@ -125,9 +125,9 @@ function GraphWorkspace() {
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               placeholder="e.g. P-1101A"
-              className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-body outline-none focus-visible:border-accent sm:max-w-xs"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-body outline-none focus-visible:border-accent sm:max-w-xs"
             />
-            <Button type="submit" variant="primary" className="h-11 px-4">
+            <Button type="submit" variant="primary" className="px-4">
               View
             </Button>
           </form>
@@ -143,13 +143,11 @@ function GraphWorkspace() {
                 aria-pressed={assetId === id}
                 onClick={() => handleLoadGraph(id)}
                 className={cn(
-                  "min-h-11 border px-3 text-caption font-medium transition-colors",
-                  assetId === id
-                    ? "border-accent bg-accent-soft text-accent-on-soft"
-                    : "fill-sweep border-line bg-surface text-muted [--on-sweep:var(--accent-on-soft)] [--sweep:var(--accent-soft)]"
+                  "min-h-9 border px-3 text-caption font-medium transition-colors",
+                  choiceClass(assetId === id),
                 )}
               >
-                <span className="relative z-10">{id}</span>
+                {id}
               </button>
             ))}
           </div>
@@ -166,10 +164,10 @@ function GraphWorkspace() {
               value={asOf}
               onChange={(e) => setParams({ as_of: e.target.value })}
               max={today}
-              className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-caption outline-none focus-visible:border-accent sm:max-w-xs xl:w-44"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-caption outline-none focus-visible:border-accent sm:max-w-xs xl:w-38"
             />
             {asOf && (
-              <Button onClick={() => setParams({ as_of: "" })} className="h-11" aria-label="Clear time travel date">
+              <Button onClick={() => setParams({ as_of: "" })} aria-label="Clear time travel date">
                 Clear
               </Button>
             )}
@@ -178,6 +176,7 @@ function GraphWorkspace() {
       </section>
 
       <div data-testid="graph-layout" className="mt-4 min-w-0">
+        <section aria-label="Graph" className="border border-line bg-surface p-3 sm:p-4">
         {assetId ? (
           <GraphCanvas state={canvasState} assetId={assetId} height="min(640px, 75dvh)" />
         ) : (
@@ -185,9 +184,10 @@ function GraphWorkspace() {
             <p className="max-w-sm text-body text-muted">Enter an asset ID, or pick a quick view, to load its graph.</p>
           </div>
         )}
-        {assetId && <p className="mt-2 text-label text-muted">Select a node, or focus it and press Enter, to see its details; Escape closes them. Scroll to zoom and drag to pan; Fit, Rearrange and Full screen are in the corner.</p>}
+        {assetId && <p className="mt-3 text-label text-muted">Select a node, or focus it and press Enter, to see its details; Escape closes them. Scroll to zoom and drag to pan; Fit, Rearrange and Full screen are in the corner.</p>}
+        </section>
 
-        <aside data-testid="graph-context" className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+        <aside data-testid="graph-context" className="mt-4 grid items-start gap-4 2xl:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
           <section className="rounded-xl border border-line bg-surface p-4 shadow-sm">
             <h2 className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Authority &amp; verification</h2>
             <div className="mt-3"><GraphLegend /></div>

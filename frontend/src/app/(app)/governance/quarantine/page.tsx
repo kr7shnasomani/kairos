@@ -1,12 +1,11 @@
 "use client";
 
-import Link from "next/link";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { QuarantineItem } from "@/lib/types";
 import { getQuarantine } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { Button, DataTable, EmptyState, FilterTabs, PageHeader } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, PageHeader, BackLink } from "@/components/ui";
 import { useRole, PROMOTE_ROLES, visibleTo } from "@/components/use-role";
 import { QueuePills } from "@/components/stat-pills";
 import { ItemPanel } from "./_components/item-panel";
@@ -14,7 +13,6 @@ import { ActionModals, type ActionMode } from "./_components/actions";
 import { buildColumns, typeKey, type QuarantineRow } from "./_components/columns";
 import { plainError } from "@/lib/utils";
 
-import { Icon } from "@/components/icon";
 const TYPE_TABS: Array<[key: string, name: string]> = [
   ["field_observation", "Field obs."],
   ["voice_note", "Voice"],
@@ -122,15 +120,12 @@ function QuarantineWorkspace() {
 
   return (
     <div data-testid="quarantine-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/governance" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Governance
-      </Link>
+      <BackLink href="/governance">Governance</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Quarantine"
-        lede="Unverified field inputs awaiting human review. Promotion to the canonical graph is a one-way gate: nothing is auto-promoted, ever."
+        info="Unverified field inputs awaiting human review. Promotion to the canonical graph is a one-way gate: nothing is auto-promoted, ever."
       />
 
       <section data-testid="quarantine-summary" className="mt-5">

@@ -67,13 +67,12 @@ export const COLUMNS: TableColumn<SlaRow>[] = [
   {
     key: "id",
     label: "Item",
-    className: "w-[32%]",
+    className: "w-[29%]",
     render: (r) => (
       <Link
         href={r.href}
-        onClick={(e) => e.stopPropagation()}
         title={r.id}
-        className="block truncate text-caption font-semibold text-link hover:underline"
+        className="block truncate text-caption font-semibold text-link"
       >
         {r.subject ?? r.id.slice(0, 8)}
       </Link>
@@ -82,7 +81,7 @@ export const COLUMNS: TableColumn<SlaRow>[] = [
   {
     key: "days_overdue",
     label: "Overdue",
-    className: "w-[10%]",
+    className: "w-[13%]",
     sortValue: (r) => r.days_overdue,
     render: (r) => (
       <span title={`Due ${fmtRelTime(r.deadline)}`} className={`tabular whitespace-nowrap font-semibold ${r.days_overdue >= 1 ? "text-danger" : "text-caution"}`}>

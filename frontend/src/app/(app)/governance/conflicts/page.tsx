@@ -1,20 +1,20 @@
 "use client";
 
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { getConflictTotal, getConflicts, getMocList, resolveConflict } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { plainError } from "@/lib/utils";
-import { Button, DataTable, EmptyState, FilterTabs, Modal, PageHeader } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, Modal, PageHeader, BackLink } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
 import { buildColumns, winningLabel, type ConflictRow } from "./_components/columns";
 
-import { Icon } from "@/components/icon";
 
 /** The Undecided tab is open plus pending MoC, so it asks for both undecided statuses. */
 const STATUS_QUERY: Record<string, string | undefined> = { open: "open,pending_moc", resolved: "resolved", all: undefined };
 
 export default function ConflictsPage() {
+  const router = useRouter();
   const [statusFilter, setStatusFilter] = useState("open");
   const [trackFilter, setTrackFilter] = useState("all");
   // The list is filtered by the server, so a status tab is never cut short by a page limit.
@@ -89,15 +89,12 @@ export default function ConflictsPage() {
 
   return (
     <div data-testid="conflicts-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/governance" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Governance
-      </Link>
+      <BackLink href="/governance">Governance</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Conflicts"
-        lede="Contradictions between sources, split by track. Administrative conflicts resolve here; engineering conflicts are safety-critical and route through Management of Change."
+        info="Contradictions between sources, split by track. Administrative conflicts resolve here; engineering conflicts are safety-critical and route through Management of Change."
       />
 
       <section data-testid="conflicts-summary" className="mt-5">
@@ -158,6 +155,7 @@ export default function ConflictsPage() {
             // The default floor counts the columns a phone hides, so the table still scrolled sideways.
             minWidth={340}
             pageSize={25}
+            onRowClick={(r) => router.push(`/governance/conflicts/${encodeURIComponent(r.conflict_id)}`)}
             loading={loading}
             emptyState={<EmptyState message={hasFilters && items.length > 0 ? "No conflicts match the current filters." : "No conflicts. Knowledge is consistent."} />}
           />

@@ -5,6 +5,7 @@ import { PageHeader, StatusBadge } from "@/components/ui";
 import { label } from "@/lib/labels";
 import { retirementTiming } from "./_lib/format";
 import { breakAfterAt } from "./_lib/break-after-at";
+import { LinkArrow } from "@/components/icon";
 
 function progressBar(done: number, total: number) {
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
@@ -69,7 +70,7 @@ export default async function OffboardingPage() {
     <div data-testid="offboarding-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Expert Handovers"
-        lede="Capture what a departing expert knows before they leave. Each programme turns the plant's own failure history into short question sessions by equipment family, and the answers go to the review queue to be verified before they become governed knowledge."
+        info="Capture what a departing expert knows before they leave. Each programme turns the plant's own failure history into short question sessions by equipment family, and the answers go to the review queue to be verified before they become governed knowledge."
       />
 
       <div data-testid="offboarding-summary" className="mt-6 grid overflow-hidden rounded-xl border border-line bg-surface shadow-sm sm:grid-cols-2 lg:grid-cols-[minmax(0,1.25fr)_repeat(3,minmax(130px,0.55fr))]">
@@ -107,7 +108,7 @@ export default async function OffboardingPage() {
                 key={p.id}
                 data-testid={`offboarding-programme-${p.id}`}
                 href={`/offboarding/${p.id}`}
-                className="lp-card group flex min-w-0 flex-col border border-line bg-surface p-5"
+                className="lp-cell flex min-w-0 flex-col border border-line bg-surface p-5"
               >
                 <div className="flex items-start gap-3">
                   <div className="min-w-0 flex-1">
@@ -117,7 +118,7 @@ export default async function OffboardingPage() {
                   <StatusBadge tone={programmeTone(p.status)}>{label(p.status)}</StatusBadge>
                 </div>
                 {progressBar(done, total)}
-                <span className="mt-4 text-caption font-semibold text-accent group-hover:underline">Open handover ›</span>
+                <span className="mt-4 text-caption font-semibold text-accent">Open handover<LinkArrow /></span>
               </Link>
             );
           })}

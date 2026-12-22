@@ -78,7 +78,7 @@ function Portfolio() {
   const header = (
     <PageHeader
       title="Engineering Portfolio"
-      lede="Documents and maintenance history for each equipment class, in one place. Use it to judge a replacement or a vendor against the record the plant already holds."
+      info="Documents and maintenance history for each equipment class, in one place. Use it to judge a replacement or a vendor against the record the plant already holds."
     />
   );
 
@@ -186,8 +186,8 @@ function ClassButton({ label, count, unit = "asset", active, onClick }: { label:
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "flex min-h-11 shrink-0 items-center justify-between gap-3 whitespace-nowrap rounded-lg px-3 text-left text-caption font-semibold transition-colors lg:whitespace-normal",
-        active ? "bg-accent-soft text-accent-on-soft" : "text-muted hover:bg-surface-2 hover:text-ink",
+        "flex min-h-9 shrink-0 items-center justify-between gap-3 whitespace-nowrap rounded-lg px-3 text-left text-caption font-semibold transition-colors lg:whitespace-normal",
+        active ? "bg-accent-soft text-accent-on-soft" : "row-hover text-muted",
       )}
     >
       <span>{label}</span>

@@ -1,8 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { EmptyState, PageHeader, StatusBadge, Button } from "@/components/ui";
-import { Icon } from "@/components/icon";
+import { EmptyState, PageHeader, StatusBadge, Button, BackLink } from "@/components/ui";
 import { getCrossSitePatterns } from "@/lib/api";
 import { label, plural } from "@/lib/labels";
 import type { CrossSitePattern } from "@/lib/types";
@@ -31,9 +29,9 @@ function PatternCard({ pattern, siteNames }: { pattern: CrossSitePattern; siteNa
         {/* Fixed columns, so every card's numbers line up whatever its site names. */}
         <colgroup>
           <col />
-          <col className="w-[16%] sm:w-[22%]" />
-          <col className="w-[20%] sm:w-[24%]" />
-          <col className="w-[22%]" />
+          <col className="w-[16%] sm:w-[20%]" />
+          <col className="w-[20%] sm:w-[22%]" />
+          <col className="w-[20%]" />
         </colgroup>
         <thead>
           <tr className="text-left text-label text-muted">
@@ -67,15 +65,12 @@ export default function CrossSiteAlertsPage() {
 
   return (
     <div data-testid="cross-site-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/overview" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Overview
-      </Link>
+      <BackLink href="/overview">Overview</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Cross-Site Pattern Alerts"
-        lede="Failure patterns that repeat on the same equipment class at more than one site, so a problem seen at one plant can warn the others. Only counts and failure codes cross a site boundary, never names or work order text."
+        info="Failure patterns that repeat on the same equipment class at more than one site, so a problem seen at one plant can warn the others. Only counts and failure codes cross a site boundary, never names or work order text."
       />
 
       {state.status === "loading" && (
@@ -103,7 +98,7 @@ export default function CrossSiteAlertsPage() {
 
       {state.status === "live" && state.data.patterns.length > 0 && (
         <>
-          <p className="mt-6 text-caption text-muted">
+          <p className="mt-6 border border-line bg-surface px-4 py-3 text-caption text-muted sm:px-5">
             {plural(state.data.patterns.length, "pattern")} across {plural(state.data.sites.length, "site")} from work orders
             in the last {state.data.window_days} days. A pattern needs at least {state.data.min_events} work orders in one
             failure family at one site.

@@ -126,12 +126,23 @@ describe("LoginPage", () => {
     expect(screen.getByRole("button", { name: /^sign in/i })).toBeDisabled();
   });
 
-  it("says when the visitor is already signed in, without redirecting", async () => {
+  it("takes a visitor who is already signed in straight in, without showing the form", () => {
     token.value = "a-token";
     render(<LoginPage />);
+    expect(mocks.replace).toHaveBeenCalledWith("/overview");
+    expect(screen.queryByRole("heading", { name: "Sign In" })).toBeNull();
 
-    expect(await screen.findByText("You are already signed in.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/overview");
+    cleanup();
+    search.value = "next=%2Fgovernance%2Fsla";
+    render(<LoginPage />);
+    expect(mocks.replace).toHaveBeenLastCalledWith("/governance/sla");
+  });
+
+  it("shows the form after an expiry even if a token is still stored, so the two pages cannot loop", () => {
+    token.value = "a-token";
+    search.value = "expired=1";
+    render(<LoginPage />);
     expect(mocks.replace).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Sign In" })).toBeInTheDocument();
   });
 });

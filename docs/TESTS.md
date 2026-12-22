@@ -25,7 +25,7 @@ None of these needs a running stack or a secret, and none writes to a store. `ma
 Run them only with an `.env` that points at throwaway stores.
 
 They need the stack running, and the test accounts from `make seed` (passwords: `KAIROS_SEED_PASSWORD_*` in `.env`). When a session ends, `tests/conftest.py` deletes what the
-tests created, with `scripts/purge_test_data.py`. `KAIROS_SKIP_TEST_CLEANUP=1` turns that off, and the unit tests always set it.
+tests created, with `scripts/purge_test_data.py`. `KAIROS_SKIP_TEST_CLEANUP=1` turns that off. The local API container and the unit tests set it, so after `make test-api` the records stay until `make purge-test-data`.
 
 ## Run one backend file
 

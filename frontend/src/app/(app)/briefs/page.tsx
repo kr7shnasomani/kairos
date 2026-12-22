@@ -9,7 +9,7 @@ export default async function BriefsPage() {
     <div className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Briefs"
-        lede="Knowledge pushed to you at the moment you need it, before you think to ask: permits that need a signature, alarms, and work orders with the manual, bulletin and history behind them. Routine briefs are paced so you are never flooded."
+        info="Knowledge pushed to you at the moment you need it, before you think to ask: permits that need a signature, alarms, and work orders with the manual, bulletin and history behind them. Routine briefs are paced so you are never flooded."
       />
 
       <div className="mt-6">

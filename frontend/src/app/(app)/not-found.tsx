@@ -1,4 +1,5 @@
 import { ButtonLink } from "@/components/ui";
+import { LinkArrow } from "@/components/icon";
 
 // notFound() from a workspace page (an asset, brief or document id that does not exist): rendered
 // inside the shell, so a div rather than a second <main>, in the same frame as the other pages.
@@ -11,7 +12,7 @@ export default function AppNotFound() {
           That page or record doesn&rsquo;t exist, or your account cannot see it. The link may be out of date.
         </p>
         <ButtonLink href="/overview" variant="primary">
-          Back to the workspace <span aria-hidden="true">›</span>
+          Back to the workspace<LinkArrow />
         </ButtonLink>
       </div>
     </div>

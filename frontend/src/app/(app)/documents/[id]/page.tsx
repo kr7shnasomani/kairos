@@ -4,7 +4,8 @@ import { notFound } from "next/navigation";
 import { getDocument, getDocumentStatus, isForbidden, isNotFound } from "@/lib/api";
 import { authorityLabel, relativeTime } from "@/lib/utils";
 import { label } from "@/lib/labels";
-import { AuthorityBadge, SourceChip, StatusBadge, Timeline, type TimelineEvent, PageHeader, Timestamp } from "@/components/ui";
+import { AuthorityBadge, SourceChip, StatusBadge, Timeline, type TimelineEvent, PageHeader, Timestamp, BackLink } from "@/components/ui";
+import { Panel } from "@/components/ui-card";
 import { statusTone } from "@/lib/status-tone";
 import { BlastRadiusPanel, SupersedeAction } from "@/components/lazy";
 import { ExtractFormAction } from "./extract-form-action";
@@ -14,8 +15,8 @@ import { OcrReviewActions } from "./ocr-review-actions";
 import { ViewFileLink } from "@/components/view-file-link";
 import { RedactedExport } from "./redacted-export";
 import type { VaultDocument } from "@/lib/types";
+import { LinkArrow } from "@/components/icon";
 
-import { Icon } from "@/components/icon";
 function fmtSize(bytes?: number): string {
   if (!bytes) return "—";
   if (bytes < 1024) return `${bytes} B`;
@@ -76,24 +77,22 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
 
   return (
     <div data-testid="document-detail-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/documents" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Documents
-      </Link>
+      <BackLink href="/documents">Documents</BackLink>
 
-      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <AuthorityBadge level={d.authority_level} />
-        {/* Every state by its own name: disputed and archived used to show a green "Active". */}
-        <StatusBadge tone={statusTone(d.status)}>{label(d.status)}</StatusBadge>
-        {d.handwriting_suspect && (
-          <StatusBadge tone="caution">Handwriting suspect, read from image</StatusBadge>
-        )}
-      </div>
       <PageHeader
         compact
-        className="mt-1"
+        card
+        className="mt-4"
         title={<span className="tabular">{d.document_id}</span>}
         lede={d.file_name}
+        actions={<>
+          <AuthorityBadge level={d.authority_level} />
+          {/* Every state by its own name: disputed and archived used to show a green "Active". */}
+          <StatusBadge tone={statusTone(d.status)}>{label(d.status)}</StatusBadge>
+          {d.handwriting_suspect && (
+            <StatusBadge tone="caution">Handwriting suspect, read from image</StatusBadge>
+          )}
+        </>}
       />
 
       <div data-testid="document-detail-summary" className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -141,7 +140,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
             href={`/documents/${encodeURIComponent(d.document_id)}/topology`}
             className="inline-flex min-h-11 items-center text-caption font-medium text-link hover:underline sm:min-h-0"
           >
-            View topology →
+            View topology<LinkArrow />
           </Link>
         </div>
       )}
@@ -160,31 +159,25 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
 
       <div data-testid="document-detail-layout" className="mt-6 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div data-testid="document-evidence" className="min-w-0 space-y-6">
-      <section>
-        <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Provenance</h2>
-        <div className="mt-2.5 space-y-2 rounded-xl border border-line bg-surface p-4 text-caption">
+      <Panel title="Provenance">
+        <div className="space-y-2 p-4 text-caption sm:px-5">
           <Row label="Authority">{authorityLabel(d.authority_level)}</Row>
           {d.sha256_hash && <Row label="SHA-256"><span className="tabular break-all text-muted">{d.sha256_hash}</span></Row>}
           <Row label="Vault">
             {d.vault_url
-              ? <ViewFileLink documentId={d.document_id} label="Open file ↗" className="inline-flex min-h-11 items-center font-medium text-link hover:underline disabled:opacity-60 sm:min-h-6" />
+              ? <ViewFileLink documentId={d.document_id} label="Open file" className="inline-flex min-h-11 items-center font-medium text-link hover:underline aria-disabled:opacity-60 sm:min-h-6" />
               : <span className="text-muted">Authenticated vault URL (available live)</span>}
           </Row>
         </div>
-      </section>
+      </Panel>
 
       <ExtractionPanel documentId={d.document_id} />
 
       {/* Version chain */}
       {versions && (
-        <section>
-          <h2 className="mb-3 text-xs font-bold uppercase tracking-[0.1em] text-muted">
-            Version chain
-          </h2>
-          <Timeline
-            events={buildVersionChain(versions.old, versions.newer)}
-          />
-          <div className="mt-3 rounded-xl border border-line bg-surface p-4 text-caption">
+        <Panel title="Version chain">
+          <div className="p-4 sm:px-5"><Timeline events={buildVersionChain(versions.old, versions.newer)} /></div>
+          <div className="border-t border-line p-4 text-caption sm:px-5">
             <p className="font-semibold text-muted mb-2">Metadata comparison</p>
             <div className="grid grid-cols-2 gap-4">
               {([
@@ -203,7 +196,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
               ))}
             </div>
           </div>
-        </section>
+        </Panel>
       )}
 
       <BlastRadiusPanel documentId={d.document_id} />

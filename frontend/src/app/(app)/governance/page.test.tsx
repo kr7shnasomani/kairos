@@ -68,12 +68,12 @@ describe("GovernancePage", () => {
     const ctas = surfaces.map((surface) => surface.lastElementChild?.textContent?.trim());
 
     expect(ctas).toEqual([
-      "Review 2 open conflicts ›",
-      "Review 2 pending inputs ›",
-      "Review 2 pending changes ›",
-      "Inspect 2 overdue decisions ›",
-      "Inspect the breaker ›",
-      "Review model validation ›",
+      "Review 2 open conflicts",
+      "Review 2 pending inputs",
+      "Review 2 pending changes",
+      "Inspect 2 overdue decisions",
+      "Inspect the breaker",
+      "Review model validation",
     ]);
     expect(new Set(ctas).size).toBe(surfaces.length);
     for (const surface of surfaces) {

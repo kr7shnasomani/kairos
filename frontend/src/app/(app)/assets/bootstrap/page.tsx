@@ -15,12 +15,12 @@ import {
 } from "@/lib/api";
 import { getMe } from "@/lib/auth";
 import { useFetch } from "@/lib/use-fetch";
-import { Button, StatusBadge, EmptyState, PageHeader } from "@/components/ui";
+import { Button, StatusBadge, EmptyState, PageHeader, BackLink } from "@/components/ui";
 import { Skeleton } from "@/components/skeleton";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { MDM_ROLES } from "../identity-action";
 
-import { Icon } from "@/components/icon";
+import { Icon, LinkArrow } from "@/components/icon";
 // Both queues are live: provisional records are `assets` rows with no confirmed identity, and alias
 // candidates are the extraction pipeline's unconfirmed `asset_alias_map` proposals. This page used to
 // render three hardcoded provisional assets and two aliases whose Confirm/Reject changed nothing.
@@ -90,15 +90,12 @@ export default function BootstrapPage() {
 
   return (
     <div data-testid="identity-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/assets" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Assets
-      </Link>
+      <BackLink href="/assets">Assets</BackLink>
 
       <PageHeader
         className="mt-4"
         title="Asset Identity Confirmation"
-        lede="Equipment found in documents and work orders arrives as a provisional record. Check each one against the registry and approve only the identities that really are an existing canonical asset, so the same pump never ends up under two names."
+        info="Equipment found in documents and work orders arrives as a provisional record. Check each one against the registry and approve only the identities that really are an existing canonical asset, so the same pump never ends up under two names."
       />
 
       {/* Only for the people who confirm: above the role notice it read as a task for everyone. */}
@@ -122,7 +119,7 @@ export default function BootstrapPage() {
 
       {canConfirm && (
         <div className="mt-6 space-y-6">
-          {error && <p role="alert" className="rounded-lg border border-line px-4 py-3 text-body text-danger">{error}</p>}
+          {error && <p role="alert" className="rounded-lg border border-line bg-surface px-4 py-3 text-body text-danger">{error}</p>}
 
           <section data-testid="provisional-queue" className="overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-4 sm:px-5">
@@ -152,7 +149,7 @@ export default function BootstrapPage() {
                 <div
                   key={p.asset_id}
                   data-testid={`provisional-${p.asset_id}`}
-                  className="grid gap-3 px-4 py-4 transition-colors hover:bg-surface-2 md:grid-cols-[minmax(0,1fr)_minmax(150px,0.55fr)_auto] md:items-center sm:px-5"
+                  className="grid gap-3 px-4 py-4 md:grid-cols-[minmax(0,1fr)_minmax(150px,0.55fr)_auto] md:items-center sm:px-5"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -166,7 +163,7 @@ export default function BootstrapPage() {
                     <p className="mt-0.5 truncate">Source: {(p.eam_source || "manual").replaceAll("_", " ")}</p>
                   </div>
                   <>
-                    <Button className="h-11 w-full md:h-9 md:w-auto" variant="primary" disabled={busy === p.asset_id || !me} onClick={() => confirm(p)}>
+                    <Button className="w-full md:w-auto" variant="primary" disabled={busy === p.asset_id || !me} onClick={() => confirm(p)}>
                       {busy === p.asset_id ? "Confirming…" : "Confirm identity"}
                     </Button>
                   </>
@@ -202,14 +199,14 @@ export default function BootstrapPage() {
               {aliasItems.map((a) => {
                 const key = `alias:${a.alias}`;
                 return (
-                  <div key={a.alias} className="grid gap-3 px-4 py-4 transition-colors hover:bg-surface-2 md:grid-cols-[minmax(0,1fr)_auto] md:items-center sm:px-5">
+                  <div key={a.alias} className="grid gap-3 px-4 py-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center sm:px-5">
                     {/* Fixed arrow and badge columns, so every row's columns line up. */}
                     <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_1.5rem_minmax(0,1fr)_6.5rem] sm:items-center">
                       <div className="min-w-0">
                         <p className="text-label text-muted">Observed tag</p>
                         <p title={a.alias} className="mt-0.5 truncate text-caption font-semibold text-ink">{a.alias}</p>
                       </div>
-                      <span className="hidden text-muted sm:block" aria-hidden="true">→</span>
+                      <span className="hidden text-muted sm:block"><LinkArrow /></span>
                       <div className="min-w-0">
                         <p className="text-label text-muted">Canonical asset</p>
                         <Link href={`/assets/${encodeURIComponent(a.canonical_asset_id)}`} title={a.canonical_asset_id} className="tabular mt-0.5 block truncate text-caption font-semibold text-link hover:underline">{a.canonical_asset_id}</Link>
@@ -220,8 +217,8 @@ export default function BootstrapPage() {
                     </div>
                     <>
                       <div className="grid grid-cols-2 gap-2 md:flex">
-                        <Button variant="ghost" className="h-11 md:h-9" disabled={busy === key} aria-label={`Confirm alias ${a.alias}`} onClick={() => decideAlias(a, true)}>Confirm</Button>
-                        <Button variant="ghost-danger" className="h-11 md:h-9" disabled={busy === key} aria-label={`Reject alias ${a.alias}`} onClick={() => decideAlias(a, false)}>Reject</Button>
+                        <Button variant="ghost" disabled={busy === key} aria-label={`Confirm alias ${a.alias}`} onClick={() => decideAlias(a, true)}>Confirm</Button>
+                        <Button variant="ghost-danger" disabled={busy === key} aria-label={`Reject alias ${a.alias}`} onClick={() => decideAlias(a, false)}>Reject</Button>
                       </div>
                     </>
                   </div>

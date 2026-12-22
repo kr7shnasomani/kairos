@@ -14,8 +14,8 @@ name: kairos
 #                 hosted on Amplify. `--profile prod` adds kairos-caddy, HTTPS on 80/443.)
 #
 # Cloud services (NOT containers): Aurora DSQL (tables), Amazon S3 (files), Amazon Cognito (sign-in).
-# Only two edge ports are published: frontend 3000, and API 8000 on 127.0.0.1 (loopback only,
-# so a server never exposes it directly). Every datastore stays internal. Dev exposes the rest
+# Only two edge ports are published: frontend 3000 and API 8000, both on 127.0.0.1 (loopback only,
+# so a server never exposes them directly). Every datastore stays internal. Dev exposes the rest
 # via the override file.
 # =============================================================================
 
@@ -74,7 +74,7 @@ services:
     image: kairos-frontend:local
     container_name: kairos-frontend
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"   # loopback only, like the API: not reachable from the network
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       # The dev container (docker-compose.override.yml, target dev) reads these at runtime; the

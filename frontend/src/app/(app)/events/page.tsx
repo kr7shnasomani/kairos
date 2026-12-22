@@ -64,7 +64,7 @@ const eventHref = (id: string) => `/events/${encodeURIComponent(id)}`;
 // below xl the description does and the time is relative (the exact UTC time is its tooltip).
 const COLUMNS: TableColumn<EventRow>[] = [
   {
-    key: "occurred_at", label: "Occurred", className: "w-[5.5rem] xl:w-[12rem]",
+    key: "occurred_at", label: "Occurred", className: "w-25 xl:w-48",
     render: (r) => (
       <>
         <span className="tabular whitespace-nowrap text-caption text-muted xl:hidden" title={r.occurred_at}>{relativeTime(r.occurred_at)}</span>
@@ -73,7 +73,7 @@ const COLUMNS: TableColumn<EventRow>[] = [
     ),
   },
   {
-    key: "priority", label: "Priority", className: "w-[6rem]",
+    key: "priority", label: "Priority", className: "w-24",
     render: (r) => <StatusBadge tone={statusTone(r.priority)}>{label(r.priority)}</StatusBadge>,
   },
   {
@@ -81,7 +81,7 @@ const COLUMNS: TableColumn<EventRow>[] = [
     render: (r) => (
       <>
         {/* A real link, so every row (a handover has no asset link) opens from the keyboard. */}
-        <Link href={eventHref(r.event_id)} onClick={(e) => e.stopPropagation()} title={label(r.event_type)} className="block truncate font-semibold text-ink hover:underline">
+        <Link href={eventHref(r.event_id)} title={label(r.event_type)} className="block truncate font-semibold text-ink">
           {label(r.event_type)}
         </Link>
         <span className="block truncate text-caption text-muted md:hidden">{[r.asset_id, describeEvent(r)].filter(Boolean).join(", ")}</span>
@@ -90,9 +90,9 @@ const COLUMNS: TableColumn<EventRow>[] = [
     ),
   },
   {
-    key: "asset_id", label: "Asset", className: "hidden w-[9rem] md:table-cell",
+    key: "asset_id", label: "Asset", className: "hidden w-36 md:table-cell",
     render: (r) => r.asset_id
-      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} onClick={(event) => event.stopPropagation()} className="tabular whitespace-nowrap text-caption font-medium text-link">{r.asset_id}</Link>
+      ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular whitespace-nowrap text-caption font-medium text-link">{r.asset_id}</Link>
       : <span className="text-muted">None</span>,
   },
   {
@@ -100,7 +100,7 @@ const COLUMNS: TableColumn<EventRow>[] = [
     render: (r) => <span className="block truncate text-muted" title={describeEvent(r)}>{describeEvent(r)}</span>,
   },
   {
-    key: "acknowledged", label: "Status", className: "hidden w-[8rem] md:table-cell",
+    key: "acknowledged", label: "Status", className: "hidden w-32 md:table-cell",
     render: (r) => <StatusBadge tone={r.acknowledged ? "verified" : "neutral"}>{r.acknowledged ? "Acknowledged" : "Pending"}</StatusBadge>,
   },
 ];
@@ -189,8 +189,8 @@ function EventsView() {
     <div data-testid="events-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Operational Events"
-        lede="The live feed of work orders, alarms, permits, tag-outs, inspections and shift handovers from the plant's systems. Each event can trigger a brief, and together they form the operating history shown on every asset."
-        actions={canEmit && <Button variant="primary" className="h-11 sm:h-9" onClick={() => setShowEmitter((open) => !open)}>{showEmitter ? "Close emitter" : "Emit event"}</Button>}
+        info="The live feed of work orders, alarms, permits, tag-outs, inspections and shift handovers from the plant's systems. Each event can trigger a brief, and together they form the operating history shown on every asset."
+        actions={canEmit && <Button variant="primary" onClick={() => setShowEmitter((open) => !open)}>{showEmitter ? "Close emitter" : "Emit event"}</Button>}
       />
 
       {canEmit && showEmitter && <EmitPanel siteId={siteId} userId={userId} demo={role === "demo"} onEmitted={retry} />}
@@ -216,11 +216,11 @@ function EventsView() {
               active={typeFilter}
               onChange={(t) => setParams({ type: t })}
             />
-            <label className="flex h-11 min-w-[290px] flex-1 items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent sm:h-9 sm:max-w-[340px]">
+            <label className="flex h-9 min-w-[290px] flex-1 items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent sm:max-w-[340px]">
               <Icon name="magnifying-glass" size={16} className="shrink-0 text-muted" />
               <input type="text" aria-label="Search events" placeholder="Search description, asset or ID" value={search} onChange={(e) => setSearch(e.target.value)} className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-muted" />
               {search && (
-                <button type="button" aria-label="Clear search" onClick={() => { setSearch(""); setParams({ q: "" }); }} className="-mr-1 grid size-7 shrink-0 place-items-center rounded text-muted hover:text-ink">
+                <button type="button" aria-label="Clear search" onClick={() => { setSearch(""); setParams({ q: "" }); }} className="-mr-1 grid size-7 shrink-0 place-items-center rounded text-muted hover:bg-surface-2 hover:text-ink">
                   <Icon name="x" size={14} />
                 </button>
               )}
@@ -254,15 +254,17 @@ function EventsView() {
           </ChartContainer>
 
           <section data-testid="events-table" className="mt-4">
-            <p className="tabular mb-2 min-h-5 text-caption font-medium text-muted">
-              {list.status === "live" && facets && (hasFilters ? `${matched} of ${facets.total} events` : `${facets.total} events`)}
-            </p>
             <DataTable<EventRow>
               columns={COLUMNS}
               rows={events}
               keyFn={(r) => r.event_id}
               loading={list.status === "loading"}
               minWidth={340}
+              toolbar={
+                <p className="tabular min-h-5 text-caption font-medium text-muted">
+                  {list.status === "live" && facets && (hasFilters ? `${matched} of ${facets.total} events` : `${facets.total} events`)}
+                </p>
+              }
               onRowClick={(r) => router.push(eventHref(r.event_id))}
               emptyState={<EmptyState message={hasFilters ? "No events match these filters." : canEmit ? "No events yet. Emit one to see the flow end to end." : "No operational events recorded."} />}
             />

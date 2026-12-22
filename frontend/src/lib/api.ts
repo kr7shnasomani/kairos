@@ -1051,15 +1051,19 @@ export async function getDocument(documentId: string): Promise<Fetched<VaultDocu
 
 /** Short-lived signed URL to open a vault artifact in the browser (the stored
  *  vault_url is the auth-only endpoint that a plain link can't open). */
-/** `inline`: open in the browser when the server judges the type safe (PDF, raster images);
- *  otherwise, and by default, the signed URL downloads. */
-export async function getArtifactUrl(documentId: string, inline = false): Promise<string | null> {
+/** `inline`: a link the browser shows, when the server judges the type safe (PDF, image, text);
+ *  `shownAs` is then that type. Otherwise, and by default, the link downloads. */
+export async function getArtifactLink(
+  documentId: string, inline = false,
+): Promise<{ url: string; name: string; shownAs: string | null } | null> {
   try {
-    const data = await getJson<{ signed_url?: string }>(
+    const data = await getJson<{ signed_url?: string; file_name?: string; shown_as?: string | null }>(
       `/documents/${encodeURIComponent(documentId)}/artifact-url${inline ? "?inline=true" : ""}`, 8000,
     );
-    // Handed to window.open: only ever an http(s) link, never a javascript: or data: URL.
-    return data.signed_url && /^https?:\/\//i.test(data.signed_url) ? data.signed_url : null;
+    // Handed to window.open and a frame: only ever an http(s) link, never a javascript: or data: URL.
+    return data.signed_url && /^https?:\/\//i.test(data.signed_url)
+      ? { url: data.signed_url, name: data.file_name ?? documentId, shownAs: data.shown_as ?? null }
+      : null;
   } catch {
     return null;
   }
@@ -2117,7 +2121,13 @@ export async function getKnowledgeGraph(
       asset_id: raw.asset_id,
       requested_id: raw.requested_id ?? assetId,
       as_of: raw.as_of,
-      nodes: raw.nodes.map((n) => ({ ...n, label: n.kind === "Document" ? readableNodeLabel(n.label) : n.label })),
+      nodes: raw.nodes.map((n) => ({
+        ...n,
+        // An event reads as it does everywhere else: the server's own wording was "Ptw generated".
+        label: n.kind === "Document" ? readableNodeLabel(n.label)
+          : n.kind === "Event" && typeof n.properties.event_type === "string" ? label(n.properties.event_type)
+          : n.label,
+      })),
       edges: raw.edges,
       excluded_test_documents: raw.excluded_test_documents ?? 0,
     },

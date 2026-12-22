@@ -32,9 +32,9 @@ redis==6.4.0
 # The query builder in front of the tables (api/cloud.py).
 postgrest==2.34.1
 # Aurora DSQL (api/dsql.py). asyncpg and not psycopg: psycopg 3.2 (libpq 17.6) hung on some DSQL reply sizes.
-# botocore signs the short-lived password.
+# botocore signs the short-lived password. Its `crt` extra renews an `aws login` sign-in on a laptop; the live API leaves it out.
 asyncpg==0.32.0
-botocore==1.44.19
+botocore[crt]==1.44.19
 # Checks Cognito's tokens (api/cognito.py).
 pyjwt[crypto]==2.15.1
 

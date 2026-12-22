@@ -66,7 +66,7 @@ describe("ModelGatePage", () => {
     expect(within(screen.getByTestId("model-gate-history")).getAllByText("Failed")).toHaveLength(1);
     // The enforcement mode is stated, never implied.
     expect(screen.getByText("A failed run is reported, not enforced.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run gate now" })).toHaveClass("min-h-11");
+    expect(screen.getByRole("button", { name: "Run gate now" })).toHaveClass("button-size");
     expect(screen.queryByText("Demo data")).not.toBeInTheDocument();
   });
 

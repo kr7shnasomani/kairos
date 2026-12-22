@@ -91,7 +91,7 @@ export function Composer({
                 onAsOfChange("");
                 setShowAsOf(false);
               }}
-              className="min-h-11 px-2 text-muted transition-colors hover:text-ink"
+              className="min-h-11 px-2 text-muted transition-colors hover:bg-surface-2 hover:text-ink"
               aria-label="Clear time travel date"
             >
               Clear

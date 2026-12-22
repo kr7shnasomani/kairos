@@ -9,9 +9,8 @@ import { getAuditPack } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { fmtPct } from "@/lib/format";
 import { frameworkLabel } from "@/lib/labels";
-import { Button, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
-import { Icon } from "@/components/icon";
 
 // `key` must match the framework value stored on Neo4j regulation nodes (underscored). Only frameworks
 // actually seeded in the graph are listed (GET /compliance/frameworks → configured_frameworks).
@@ -81,12 +80,12 @@ function EvidenceList({ row }: { row: ClauseRow }) {
 function buildColumns(framework: string): TableColumn<ClauseRow>[] {
   return [
     {
-      key: "clause_id", label: "Clause", sortable: true, className: "w-[130px]",
+      key: "clause_id", label: "Clause", sortable: true, className: "w-[14%]",
       // Wraps: "OISD-117 §4.1.1" was nowrap and read "OISD-117 §" on a phone and "§4.1." in print.
       render: (r) => <span className="tabular font-semibold text-ink">{framework} §{r.clause_id}</span>,
     },
     {
-      key: "requirement_text", label: "Requirement", className: "w-[32%]",
+      key: "requirement_text", label: "Requirement",
       render: (r) => (
         <span className="block min-w-0">
           <span className="block text-caption text-ink">{r.requirement_text ?? "Not recorded"}</span>
@@ -95,18 +94,18 @@ function buildColumns(framework: string): TableColumn<ClauseRow>[] {
       ),
     },
     {
-      key: "evidence", label: "Evidence", sortValue: (r) => (r.applicable_assets ? (r.assets_verified ?? 0) / r.applicable_assets : -1),
+      key: "evidence", label: "Evidence", className: "w-[16%]", sortValue: (r) => (r.applicable_assets ? (r.assets_verified ?? 0) / r.applicable_assets : -1),
       render: (r) => <EvidenceList row={r} />,
     },
     {
-      key: "confidence", label: "Lowest confidence", className: "w-[160px]", sortValue: (r) => minConfidence(r) ?? -1,
+      key: "confidence", label: "Lowest confidence", className: "w-[23%]", sortValue: (r) => minConfidence(r) ?? -1,
       render: (r) => {
         const min = minConfidence(r);
         return <span className="tabular text-caption text-muted">{min == null ? "None" : fmtPct(min)}</span>;
       },
     },
     {
-      key: "clearance_blocked", label: "Status", className: "w-[190px]", sortValue: (r) => (r.clearance_blocked ? 0 : 1),
+      key: "clearance_blocked", label: "Status", className: "w-[21%]", sortValue: (r) => (r.clearance_blocked ? 0 : 1),
       // Never "Cleared": the pack is a draft and clearance is a human attestation.
       render: (r) => (
         <span className="block">
@@ -147,16 +146,13 @@ function AuditPack() {
   return (
     <div data-testid="audit-pack-workspace" className="mx-auto max-w-[1400px] print:max-w-none">
       <div className="print:hidden">
-        <Link href="/compliance" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-          <Icon name="caret-left" size={15} />
-          Compliance
-        </Link>
+        <BackLink href="/compliance">Compliance</BackLink>
       </div>
 
       <PageHeader
         className="mt-4"
         title="Audit Pack Assembly"
-        lede="Evidence organised by regulatory clause, to prepare for an audit rather than to clear one. A clause is ready for sign-off only when every asset it applies to has verified evidence."
+        info="Evidence organised by regulatory clause, to prepare for an audit rather than to clear one. A clause is ready for sign-off only when every asset it applies to has verified evidence."
         actions={
           !failed && pack ? (
             <Button variant="ghost" onClick={() => window.print()} className="print:hidden">
@@ -187,7 +183,7 @@ function AuditPack() {
           onChange={(k) => router.replace(`${pathname}?framework=${encodeURIComponent(k)}`, { scroll: false })}
         />
         {pack && (
-          <span className="text-label text-muted">
+          <span className="border border-line bg-surface px-3 py-2 text-label text-muted">
             <StatusBadge tone="neutral">{pack.status === "draft" ? "Draft" : pack.status ?? "Draft"}</StatusBadge>{" "}
             {pack.note ?? "Human sign-off required for all clearances."}
             {(pack.excluded_test_assets ?? 0) > 0 && ` ${pack.excluded_test_assets} test assets excluded.`}
@@ -208,6 +204,7 @@ function AuditPack() {
             rows={clauses}
             keyFn={(r) => r.clause_id}
             pageSize={25}
+            minWidth={800}
             loading={loading}
             emptyState={<EmptyState message={`No ${frameworkName} clauses are configured.`} />}
           />

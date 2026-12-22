@@ -35,7 +35,7 @@ function QuestionCard({
               INPUT_TEXT,
               answer === opt
                 ? "border-accent bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] font-semibold text-accent"
-                : "border-line bg-surface hover:border-[color-mix(in_srgb,var(--accent)_35%,var(--line))]",
+                : "lp-cell border-line bg-surface",
             )}
           >
             <input
@@ -111,7 +111,7 @@ export default function ElicitationPage() {
       compact
       className="mb-6"
       title="Knowledge Capture"
-      lede="A few short questions about this job, so what the person who did it knows stays with the plant. Your answers are reviewed by an engineer before anyone relies on them."
+      info="A few short questions about this job, so what the person who did it knows stays with the plant. Your answers are reviewed by an engineer before anyone relies on them."
     />
   );
 
@@ -270,11 +270,11 @@ export default function ElicitationPage() {
           {submitError && <p role="alert" className="mt-4 text-caption leading-relaxed text-danger">{submitError}</p>}
           <div className="mt-6 flex items-center gap-3">
             {step > 0 && (
-              <Button variant="ghost" onClick={() => goTo(Math.max(0, step - 1))} disabled={submitting} className="min-h-[52px] px-5 text-subtitle">
+              <Button variant="ghost" onClick={() => goTo(Math.max(0, step - 1))} disabled={submitting} className="min-h-[52px] px-5 text-subtitle sm:min-h-10">
                 Back
               </Button>
             )}
-            <Button variant="primary" onClick={advance} disabled={!currentAnswer.trim() || submitting} className="min-h-[52px] flex-1 text-subtitle">
+            <Button variant="primary" onClick={advance} disabled={!currentAnswer.trim() || submitting} className="min-h-[52px] flex-1 text-subtitle sm:min-h-10">
               {isLast ? (submitting ? "Submitting…" : "Submit responses") : "Next"}
             </Button>
           </div>

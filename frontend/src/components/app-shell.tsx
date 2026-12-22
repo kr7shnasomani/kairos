@@ -14,7 +14,7 @@ import { ADMIN_VIEW_ROLES, routeAllowed, roleHome } from "./use-role";
 import type { Role, User, GovernorEventState, GovernorState, PlantState } from "@/lib/types";
 import { capitalize, cn } from "@/lib/utils";
 import { ThemeToggle, toggleTheme } from "./theme-toggle";
-import { Button, Modal } from "./ui";
+import { Button, Modal, PageIconContext } from "./ui";
 import { RouteSkeleton } from "./route-skeleton";
 import { Icon as SharedIcon, isIconName, type IconName as SharedIconName } from "./icon";
 import { getSearchShortcut } from "@/lib/search-shortcut";
@@ -97,6 +97,17 @@ const NAV: { group: string; items: NavItem[] }[] = [
   },
 ];
 
+/** The icon beside a page's title: its section's, by the longest nav path that contains it. */
+export function pageIcon(pathname: string): SharedIconName | null {
+  if (pathname === "/settings") return "gear-six";
+  if (pathname === "/system-health") return "heartbeat";
+  if (pathname.startsWith("/field/elicitation")) return NAV_ICON.briefs; // opened from a brief, in no nav item
+  const item = NAV.flatMap((g) => g.items)
+    .filter((it) => pathname === it.href || pathname.startsWith(`${it.href}/`))
+    .sort((a, b) => b.href.length - a.href.length)[0];
+  return item ? NAV_ICON[item.icon] : null;
+}
+
 function GovernorPill({ userId }: { userId?: string }) {
   const [gov, setGov] = useState<GovernorEventState | null>(null);
   useEffect(() => {
@@ -168,7 +179,7 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
             onClick={actions.onSearch}
             aria-label="Search workspace"
             title={`Search (${shortcut})`}
-            className="rail-link flex h-9 min-w-0 flex-1 items-center gap-3 border border-line px-2.5 text-body text-muted transition-colors hover:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] hover:text-ink"
+            className="rail-link flex h-9 min-w-0 flex-1 items-center gap-3 border border-line px-2.5 text-body text-muted transition-colors hover:bg-surface-2 hover:text-ink"
           >
             <SharedIcon name="magnifying-glass" className="size-4 shrink-0" />
             <span className="flex-1 text-left">Search</span>
@@ -233,7 +244,7 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
           type="button"
           onClick={actions.onOpenUser}
           aria-label={`Open user menu, ${actions.accountInitials} ${actions.accountName} ${role.replace(/_/g, " ")}`}
-          className="rail-link flex min-w-0 flex-1 items-center gap-3 px-2 py-1 text-left transition-colors hover:text-ink"
+          className="rail-link flex min-w-0 flex-1 items-center gap-3 px-2 py-1 text-left transition-colors hover:bg-surface-2 hover:text-ink"
         >
           <span className="grid size-8 shrink-0 place-items-center rounded-full bg-surface-2 text-label font-bold text-ink">{actions.accountInitials}</span>
           <span className="min-w-0 flex-1 leading-tight">
@@ -558,7 +569,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="sticky top-0 z-30 h-16 shrink-0 border-b border-line bg-surface shadow-sm lg:hidden" aria-hidden="true" />
           {unreachable ? (
             <main id="main" className="grid min-w-0 flex-1 place-items-center px-5">
-              <div role="alert" className="max-w-md text-center">
+              <div role="alert" className="max-w-md border border-line bg-surface px-6 py-10 text-center">
                 <h1 ref={unreachableHeading} tabIndex={-1} className="text-title font-semibold text-ink outline-none">Server Unavailable</h1>
                 <p className="mt-2 text-body text-muted">
                   You are still signed in, but Kairos could not load your profile: the server did not answer, or answered with an error. Retry in a moment.
@@ -658,6 +669,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Shell owns page padding; /copilot opts out (full-bleed sticky composer).
             Every other route sits in the landing's frame: hairline rails either side
             of a centred column, visible once the viewport is wider than the column. */}
+        <PageIconContext.Provider value={pageIcon(pathname)}>
         <main id="main" className="flex min-w-0 flex-1 flex-col overflow-x-clip">
           {pathname === "/copilot" ? (
             <div key={pathname} className="app-route flex-1">{routeBlocked ? <RouteSkeleton pathname={pathname} /> : children}</div>
@@ -667,6 +679,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           )}
         </main>
+        </PageIconContext.Provider>
       </div>
 
       {/* No mobile bottom tab bar. `BottomTabs` was deleted on 2026-08-15 — it had been

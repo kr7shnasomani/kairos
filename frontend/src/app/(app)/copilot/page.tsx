@@ -1,14 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SUGGESTIONS, metaAnswer, type CopilotAnswer } from "@/lib/copilot";
 import { synthesize } from "@/lib/api";
 import { Answer, AnswerError, Thinking, SYNTHESIS_ENABLED } from "./_components/answer-card";
 import { Composer } from "./_components/composer";
-import { cn, parseLocalDate } from "@/lib/utils";
+import { parseLocalDate } from "@/lib/utils";
 
-import { Icon } from "@/components/icon";
-import { Button, KeepTags } from "@/components/ui";
+import { Icon, LinkArrow } from "@/components/icon";
+import { Button, InfoButton, KeepTags, PageIcon } from "@/components/ui";
 interface Turn {
   id: number;
   query: string;
@@ -23,62 +23,6 @@ interface Turn {
   streaming?: string;
 }
 
-function InfoPopover({ turnCount, asOf, onClose }: { turnCount: number; asOf: string; onClose: () => void }) {
-  const closeRef = useRef<HTMLButtonElement>(null);
-  // A dialog: Escape closes it, focus moves in, and the opener gets focus back on close.
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      opener?.focus();
-    };
-  }, [onClose]);
-  return (
-    <div className="fixed inset-0 z-50" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-labelledby="copilot-info-title"
-        className="absolute right-4 top-[60px] w-72 rounded-2xl border border-line bg-surface p-5 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Governed answers</p>
-          <button
-            ref={closeRef}
-            onClick={onClose}
-            aria-label="Close info"
-            // Negative margins keep the 44 px target without pushing the header 20 px down.
-            className="-mr-3 -mt-3 grid size-11 place-items-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-ink"
-          >
-            <Icon name="x" size={14} />
-          </button>
-        </div>
-        <h3 id="copilot-info-title" className="mt-1.5 text-title font-semibold">Evidence before prose</h3>
-        <p className="mt-2 text-caption leading-relaxed text-muted">
-          Kairos cites governed sources, exposes uncertainty, and refuses safety-critical answers when confidence is insufficient.
-        </p>
-        <div className="mt-4 space-y-3 border-t border-line pt-4">
-          <div>
-            <p className="text-micro font-semibold uppercase tracking-[0.1em] text-muted">Query scope</p>
-            <p className="mt-1 text-caption font-medium text-ink">
-              {asOf ? `Knowledge valid on ${asOf}` : "Current governed knowledge"}
-            </p>
-          </div>
-          <div>
-            <p className="text-micro font-semibold uppercase tracking-[0.1em] text-muted">Conversation</p>
-            <p className="mt-1 text-caption text-ink">
-              <span className="tabular">{turnCount}</span> {turnCount === 1 ? "question" : "questions"} in this session
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // sessionStorage, not localStorage: the conversation should survive navigating away and back
 // within a tab (the reported bug), but a closed tab or a fresh login is a clean slate rather
 // than the last presenter's questions still sitting there.
@@ -89,8 +33,6 @@ export default function CopilotPage() {
   const [hydrated, setHydrated] = useState(false);
   const [input, setInput] = useState("");
   const [asOf, setAsOf] = useState("");
-  const [infoOpen, setInfoOpen] = useState(false);
-  const closeInfo = useCallback(() => setInfoOpen(false), []);
   const endRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(0);
 
@@ -236,38 +178,35 @@ export default function CopilotPage() {
     <div data-testid="copilot-workspace" className="relative flex flex-col h-[calc(100dvh-64px)] lg:h-dvh w-full">
       {/* Its own row above the conversation, not floating over it: absolutely positioned, these
           two buttons covered the question and answer text whenever the conversation scrolled. */}
-      <div className="flex shrink-0 justify-end gap-2 px-4 pt-3 sm:px-6">
+      <div className="page-actions relative flex shrink-0 justify-end gap-2 px-4 pt-3 sm:px-6">
         {/* New chat: only meaningful once there is a conversation to leave behind */}
         {!empty && (
           <Button
             type="button"
             onClick={newChat}
             aria-label="Start a new chat"
-            className="h-11 gap-1.5 px-3 text-caption font-medium text-muted"
+            className="gap-1.5 px-3 text-caption font-medium text-muted"
           >
             <Icon name="plus" size={14} />
             New chat
           </Button>
         )}
-        <button
-          id="copilot-info-btn"
-          onClick={() => setInfoOpen((v) => !v)}
-          aria-label="About governed answers"
-          aria-expanded={infoOpen}
-          className={cn(
-            "grid size-11 place-items-center border text-muted transition-colors",
-            infoOpen
-              ? "border-accent bg-accent-soft text-accent-on-soft"
-              : "border-transparent hover:border-line hover:text-ink hover:bg-surface-2"
-          )}
-        >
-          <Icon name="info" size={18} />
-        </button>
+        <InfoButton label="About Copilot" className="right-4 sm:right-6">
+          <p>
+            Ask the knowledge base: every answer is built from governed source documents and shows its citations and confidence. On safety-critical parameters it refuses rather than guess.
+          </p>
+          <dl className="mt-4 space-y-3 border-t border-line pt-4 text-caption">
+            <div>
+              <dt className="font-semibold text-muted">Query scope</dt>
+              <dd className="mt-0.5">{asOf ? `Knowledge valid on ${asOf}` : "Current governed knowledge"}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold text-muted">Conversation</dt>
+              <dd className="mt-0.5"><span className="tabular">{turns.length}</span> {turns.length === 1 ? "question" : "questions"} in this session</dd>
+            </div>
+          </dl>
+        </InfoButton>
       </div>
-
-      {infoOpen && (
-        <InfoPopover turnCount={turns.length} asOf={asOf} onClose={closeInfo} />
-      )}
 
       {/* Conversation scrollable area */}
       <div data-testid="copilot-conversation" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -275,12 +214,9 @@ export default function CopilotPage() {
             // The landing's hero voice: display headline with an accent second line,
             // then the suggested questions as a numbered cell mesh.
             <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-10 sm:px-6">
-              <h1 className="display text-display text-balance text-ink sm:text-hero">Copilot</h1>
-              <p className="mt-4 max-w-xl text-subtitle leading-relaxed text-muted text-pretty">
-                Ask the knowledge base: every answer is built from governed source documents and shows its citations and confidence. On safety-critical parameters it refuses rather than guess.
-              </p>
+              <h1 className="display flex items-center gap-3 text-hero text-ink"><PageIcon />Copilot</h1>
               {!SYNTHESIS_ENABLED && (
-                <div className="mt-4 inline-flex items-center gap-1.5 self-start border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_8%,transparent)] px-3 py-1.5 text-caption text-caution">
+                <div className="mt-4 inline-flex items-center gap-1.5 self-start border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_8%,var(--surface))] px-3 py-1.5 text-caption text-caution">
                   <span className="size-1.5 shrink-0 bg-caution" aria-hidden="true" />
                   Showing source documents only. Written answers are switched off on this deployment.
                 </div>
@@ -290,14 +226,14 @@ export default function CopilotPage() {
                   <button
                     key={s}
                     onClick={() => ask(s)}
-                    className="lp-cell group flex items-start gap-3 bg-surface p-4 text-left text-body text-ink"
+                    className="lp-cell flex items-start gap-3 bg-surface p-4 text-left text-body text-ink"
                   >
                     <span className="tabular pt-0.5 text-label text-accent" aria-hidden="true">{String(i + 1).padStart(2, "0")}</span>
                     {/* Asset tags never break at their hyphen ("P-" / "1101A?"). */}
                     <span className="flex-1">
                       <KeepTags text={s} />
                     </span>
-                    <span className="text-muted transition-transform duration-150 ease-out group-hover:translate-x-0.5 group-hover:text-accent" aria-hidden="true">›</span>
+                    <span className="text-muted"><LinkArrow /></span>
                   </button>
                 ))}
               </div>
@@ -313,7 +249,7 @@ export default function CopilotPage() {
                         {t.query}
                       </div>
                       {t.asOf && (
-                        <p className="text-right text-label text-muted">
+                        <p className="ml-auto w-fit border border-line bg-surface px-2 py-0.5 text-label text-muted">
                           as of {parseLocalDate(t.asOf).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
                         </p>
                       )}
@@ -346,7 +282,7 @@ export default function CopilotPage() {
         {/* Composer — pinned to bottom */}
         {/* Same structure as the conversation (max-w-3xl with the padding inside it), so the
             composer's edges line up with the messages instead of sitting 24 px wider on each side. */}
-        <div className="shrink-0 border-t border-line bg-canvas pb-4 pt-3">
+        <div className="shrink-0 border-t border-line bg-surface pb-4 pt-3">
           <div className="mx-auto max-w-3xl px-4 sm:px-6">
             <Composer
               value={input}

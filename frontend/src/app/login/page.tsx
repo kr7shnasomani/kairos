@@ -3,13 +3,13 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useLayoutEffect, useRef, useState } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { getMe, login } from "@/lib/auth";
 import { getToken, leaveTo, safeNext } from "@/lib/api";
 
-import { Icon } from "@/components/icon";
-import { Button, ButtonLink } from "@/components/ui";
+import { Icon, LinkArrow } from "@/components/icon";
+import { Button } from "@/components/ui";
 import { roleHome } from "@/components/use-role";
 
 // The one-click demo signs in as the read-only `demo` user. Both values are baked into the bundle,
@@ -37,17 +37,17 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   // Which button started the sign-in, so "Signing in…" shows on the one that was pressed.
   const [busy, setBusy] = useState<"form" | "demo" | null>(null);
-  const [signedIn, setSignedIn] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
 
-  // Deliberately no "already signed in → skip to workspace" auto-redirect here: every visit to
-  // /login shows the sign-in form, even with a valid stored token, because a leftover session
-  // silently swapping the page mid-view is the wrong thing to happen while presenting. The page
-  // does say so, with a way in. Read after mount: the server render has no token to see.
-  useEffect(() => {
+  // Already signed in: straight in, before the form is painted. Not after an expiry, which could loop
+  // between the two pages.
+  useLayoutEffect(() => {
+    if (expired || !getToken()) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reading browser storage on mount is what effects are for
-    setSignedIn(!!getToken());
-  }, []);
+    setLeaving(true);
+    leaveTo(next ?? "/overview");
+  }, [expired, next]);
 
   // Real login → POST /auth/login. Stores tokens, then routes directly in.
   async function doLogin(em: string, pw: string, source: "form" | "demo") {
@@ -79,6 +79,8 @@ function LoginForm() {
   function tryDemo() {
     if (DEMO_EMAIL && DEMO_PASSWORD) void doLogin(DEMO_EMAIL, DEMO_PASSWORD, "demo");
   }
+
+  if (leaving) return <main className="min-h-dvh bg-canvas" />;
 
   return (
     // pt-20 keeps the card clear of the two corner controls on a short screen (they touched it).
@@ -150,12 +152,6 @@ function LoginForm() {
                 Your session ended. Sign in again to pick up where you were.
               </p>
             )}
-            {signedIn && !expired && (
-              <div role="status" className="mt-6 flex flex-wrap items-center justify-between gap-2 border border-line bg-canvas px-3 py-2 text-caption text-ink">
-                <span>You are already signed in.</span>
-                <ButtonLink href={next ?? "/overview"} className="min-h-9 px-3 text-caption">Continue</ButtonLink>
-              </div>
-            )}
             <form onSubmit={signIn} className="mt-8 flex flex-col gap-4">
               <label className="flex flex-col gap-1.5">
                 <span className="text-label font-semibold uppercase tracking-[0.08em] text-muted">Email</span>
@@ -203,7 +199,7 @@ function LoginForm() {
                 className="mt-1 min-h-11 w-full"
               >
                 {busy === "form" ? "Signing in…" : "Sign in"}
-                {busy !== "form" && <span aria-hidden="true">›</span>}
+                {busy !== "form" && <LinkArrow />}
               </Button>
               {DEMO_ENABLED && (
                 <div className="mt-2 border-t border-line pt-4">

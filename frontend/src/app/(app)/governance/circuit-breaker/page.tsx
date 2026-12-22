@@ -1,10 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { useMemo } from "react";
 import type { CircuitBreakerEntry } from "@/lib/types";
 import { getCircuitBreaker } from "@/lib/api";
-import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
 import { Card } from "@/components/ui-card";
 import { BarList } from "@/components/charts/bar-list";
 import { ChartSkeleton } from "@/components/skeleton";
@@ -13,7 +12,6 @@ import { fmtNum } from "@/lib/format";
 import { plainError, triggerLabel } from "@/lib/utils";
 
 
-import { Icon } from "@/components/icon";
 // DataTable needs an index signature; Pick over the interface provides one.
 type BreakerRow = Pick<CircuitBreakerEntry, keyof CircuitBreakerEntry>;
 
@@ -47,12 +45,9 @@ export default function CircuitBreakerPage() {
 
   return (
     <div data-testid="circuit-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/governance" className="inline-flex items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Governance
-      </Link>
+      <BackLink href="/governance">Governance</BackLink>
 
-      <PageHeader className="mt-4" title="Circuit Breaker" lede="Watches how often reviewers correct what was extracted for each asset class. A class whose corrections spike is held out of the graph until the rate settles." />
+      <PageHeader className="mt-4" title="Circuit Breaker" info="Watches how often reviewers correct what was extracted for each asset class. A class whose corrections spike is held out of the graph until the rate settles." />
 
       {state.status === "error" ? (
         // An error says only that: the empty-state copy ("every path is open") is a claim about data we do not have.

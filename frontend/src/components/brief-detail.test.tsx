@@ -52,7 +52,7 @@ describe("BriefDetail", () => {
     expect(screen.getByTestId("brief-context")).toHaveTextContent("Evidence");
     // Not sticky: pinned, it slid over the evidence cards as the page scrolled.
     expect(screen.getByTestId("brief-acknowledgment")).not.toHaveClass("lg:sticky");
-    expect(screen.getByLabelText("Engineer signature")).toHaveClass("min-h-11");
+    expect(screen.getByLabelText("Engineer signature")).toHaveClass("min-h-9");
   });
 
   // Regression guard for the dead-end this workstream fixed: a PTW brief that had been

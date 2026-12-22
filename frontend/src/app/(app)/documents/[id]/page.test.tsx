@@ -82,7 +82,7 @@ describe("DocumentDetailPage", () => {
     }));
     render(await DocumentDetailPage({ params: Promise.resolve({ id }) }));
 
-    const chain = screen.getByRole("heading", { name: "Version chain" }).parentElement!;
+    const chain = screen.getByRole("heading", { name: "Version chain" }).closest("section")!;
     expect(chain.textContent).toMatch(/DOC-OLD.*Superseded.*DOC-NEW.*Active/);
     expect(screen.queryAllByText(/^Superseded by/)).toHaveLength(id === "DOC-OLD" ? 1 : 0);
   });

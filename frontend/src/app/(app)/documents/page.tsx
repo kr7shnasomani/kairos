@@ -39,7 +39,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
     <div data-testid="documents-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Documents"
-        lede="The vault of every manual, bulletin, procedure, report and permit the system has read, each stored byte for byte with its authority level. Open one to see what was extracted from it, what relies on it, and its supersede history."
+        info="The vault of every manual, bulletin, procedure, report and permit the system has read, each stored byte for byte with its authority level. Open one to see what was extracted from it, what relies on it, and its supersede history."
         actions={
           <>
             <ButtonLink href="/documents/compare">Compare</ButtonLink>
@@ -49,11 +49,6 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
       />
 
       {/* The counts live on the filter tabs below; a pill strip above them repeated the same three numbers. */}
-      {!!data.excluded_test_documents && (
-        <p className="mt-4 text-caption text-muted">
-          {data.excluded_test_documents} automated test document{data.excluded_test_documents === 1 ? " is" : "s are"} hidden here (never deleted).
-        </p>
-      )}
 
       {/* Only an empty vault is "no documents". An empty filter keeps its tabs and says so, instead of
           calling a 497-document vault empty and offering to ingest. */}
@@ -77,6 +72,12 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
             />
           )}
         </>
+      )}
+
+      {!!data.excluded_test_documents && (
+        <p className="mt-4 border border-line bg-surface px-4 py-3 text-caption text-muted">
+          {data.excluded_test_documents} automated test document{data.excluded_test_documents === 1 ? " is" : "s are"} hidden here (never deleted).
+        </p>
       )}
     </div>
   );

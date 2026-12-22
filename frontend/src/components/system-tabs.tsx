@@ -42,7 +42,7 @@ export function SystemTabs() {
                   "inline-flex min-h-11 items-center whitespace-nowrap border-b-2 px-3 text-body transition-colors",
                   active
                     ? "border-accent font-medium text-ink"
-                    : "border-transparent text-muted hover:border-line hover:text-ink"
+                    : "border-transparent text-muted hover:text-ink"
                 )}
               >
                 {t.label}

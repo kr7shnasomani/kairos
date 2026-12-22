@@ -182,7 +182,7 @@ only through `trusted_topology`, which leaves out examples, replaced drawings an
 ### Large files
 
 AWS Lambda accepts requests up to about 4.5 MB of file, so the browser can send a file straight to storage with a one-time link (`uploads`). The API then reads it from `uploads/<user>/`, removes it there and stores the checked copy. This is on when the
-website is built with `NEXT_PUBLIC_STORAGE_URL`, as the live one is.
+website is built with `NEXT_PUBLIC_STORAGE_URL`, as the live one is. The file preview needs that address too: the page's security header allows only that storage to be shown inside the page.
 
 ## Interviews
 

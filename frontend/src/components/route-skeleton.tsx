@@ -25,11 +25,11 @@ type Block =
 
 interface Shape {
   back?: boolean; // the small "< Parent" link above the title
-  compact?: boolean; // a record's own header (title size, one-line lede)
-  titleCard?: boolean; // that header sits in a white card (Asset, Event, Handover)
+  compact?: boolean; // a record's own header (title size)
+  titleCard?: boolean; // that header sits in a white card
   tabs?: boolean; // the Health / Settings tabs
   actions?: number; // buttons right of the title
-  lede?: number; // lede lines, 2 by default
+  facts?: boolean; // the line of record facts under that title
   blocks: Block[];
 }
 
@@ -44,50 +44,50 @@ const REVIEW_QUEUE = (n: number, cols: number): Shape => ({ back: true, blocks: 
 
 // Most specific first: the first pattern that matches the whole path wins.
 export const ROUTES: Array<[RegExp, Shape]> = [
-  [/^\/overview$/, { actions: 1, lede: 3, blocks: [kpis(), { k: "chart", h: 190 }, split([card(5)], [card(5)], "even")] }],
-  [/^\/overview\/coverage$/, { back: true, lede: 3, blocks: [card(2), filters(0, true), table(6, 10)] }],
-  [/^\/overview\/cross-site$/, { back: true, lede: 3, blocks: [{ k: "grid", cols: 2, n: 6, lines: 3 }] }],
+  [/^\/overview$/, { actions: 1, blocks: [kpis(), { k: "chart", h: 190 }, split([card(5)], [card(5)], "even")] }],
+  [/^\/overview\/coverage$/, { back: true, blocks: [card(2), filters(0, true), table(6, 10)] }],
+  [/^\/overview\/cross-site$/, { back: true, blocks: [{ k: "grid", cols: 2, n: 6, lines: 3 }] }],
   [/^\/overview\/plant-state$/, { back: true, blocks: [split([card(2), { k: "grid", cols: 2, n: 4, lines: 2 }], [card(6)])] }],
-  [/^\/briefs$/, { lede: 3, blocks: [{ k: "briefs" }] }],
-  [/^\/briefs\/[^/]+$/, { back: true, compact: true, blocks: [split([card(2), card(4)], [card(4), card(3), card(3)])] }],
+  [/^\/briefs$/, { blocks: [{ k: "briefs" }] }],
+  [/^\/briefs\/[^/]+$/, { back: true, compact: true, facts: true, titleCard: true, blocks: [split([card(2), card(4)], [card(4), card(3), card(3)])] }],
   [/^\/copilot$/, { blocks: [{ k: "copilot" }] }],
-  [/^\/assets$/, { actions: 2, lede: 3, blocks: [card(2), filters(2, true), table(7, 12)] }],
-  [/^\/assets\/bootstrap$/, { back: true, lede: 3, blocks: [card(1), card(3), card(4)] }],
-  [/^\/assets\/register$/, { back: true, lede: 3, blocks: [{ k: "form", fields: 6, cols: 2 }, card(3)] }],
-  [/^\/assets\/[^/]+$/, { back: true, compact: true, titleCard: true, blocks: [kpis(3), split([card(8)], [card(5)], "even"), split([card(2)], [card(3)], "even")] }],
+  [/^\/assets$/, { actions: 2, blocks: [card(2), filters(2, true), table(7, 12)] }],
+  [/^\/assets\/bootstrap$/, { back: true, blocks: [card(1), card(3), card(4)] }],
+  [/^\/assets\/register$/, { back: true, blocks: [{ k: "form", fields: 6, cols: 2 }, card(3)] }],
+  [/^\/assets\/[^/]+$/, { back: true, compact: true, facts: true, titleCard: true, blocks: [kpis(3), split([card(8)], [card(5)], "even"), split([card(2)], [card(3)], "even")] }],
   [/^\/events$/, { actions: 1, blocks: [filters(5, true), { k: "chart", h: 150 }, table(6, 8)] }],
-  [/^\/events\/[^/]+$/, { back: true, compact: true, titleCard: true, blocks: [split([card(2), card(8)], [card(6)])] }],
-  [/^\/field\/voice$/, { lede: 3, blocks: [split([card(5)], [card(5)])] }],
+  [/^\/events\/[^/]+$/, { back: true, compact: true, facts: true, titleCard: true, blocks: [split([card(2), card(8)], [card(6)])] }],
+  [/^\/field\/voice$/, { blocks: [split([card(5)], [card(5)])] }],
   [/^\/field\/voice\/[^/]+$/, { compact: true, blocks: [split([card(4)], [card(5)])] }],
   [/^\/field\/deviation$/, { blocks: [split([{ k: "form", fields: 3 }], [card(6)])] }],
   [/^\/field\/elicitation\/[^/]+$/, { compact: true, blocks: [card(4), card(4)] }],
-  [/^\/rca$/, { lede: 3, blocks: [{ k: "form", fields: 3, cols: 3 }, filters(3)] }],
-  [/^\/graph$/, { lede: 3, blocks: [kpis(3), { k: "form", fields: 2, cols: 2 }, { k: "canvas", h: 480 }] }],
-  [/^\/compliance$/, { lede: 3, blocks: [kpis(3), split([{ k: "chart", h: 150 }], [{ k: "chart", h: 150 }], "even"), filters(4), table(6, 8)] }],
-  [/^\/compliance\/nonconformance$/, { back: true, lede: 3, blocks: [pills(3), filters(4), table(6, 8)] }],
-  [/^\/compliance\/audit-pack$/, { back: true, actions: 1, lede: 3, blocks: [pills(3), filters(2), table(6, 6)] }],
-  [/^\/governance$/, { lede: 3, blocks: [kpis(), { k: "grid", cols: 3, n: 8, lines: 3 }] }],
+  [/^\/rca$/, { blocks: [{ k: "form", fields: 3, cols: 3 }] }],
+  [/^\/graph$/, { blocks: [kpis(3), { k: "form", fields: 2, cols: 2 }, { k: "canvas", h: 480 }] }],
+  [/^\/compliance$/, { blocks: [kpis(3), split([{ k: "chart", h: 150 }], [{ k: "chart", h: 150 }], "even"), filters(4), table(6, 8)] }],
+  [/^\/compliance\/nonconformance$/, { back: true, blocks: [pills(3), filters(4), table(6, 8)] }],
+  [/^\/compliance\/audit-pack$/, { back: true, actions: 1, blocks: [pills(3), filters(2), table(6, 6)] }],
+  [/^\/governance$/, { blocks: [kpis(), { k: "grid", cols: 3, n: 8, lines: 3 }] }],
   [/^\/governance\/conflicts$/, REVIEW_QUEUE(4, 8)],
-  [/^\/governance\/conflicts\/[^/]+$/, { back: true, compact: true, blocks: [split([{ k: "grid", cols: 2, n: 2, lines: 3 }, { k: "canvas", h: 300 }], [{ k: "form", fields: 1 }])] }],
+  [/^\/governance\/conflicts\/[^/]+$/, { back: true, compact: true, facts: true, titleCard: true, blocks: [split([{ k: "grid", cols: 2, n: 2, lines: 3 }, { k: "canvas", h: 300 }], [{ k: "form", fields: 1 }])] }],
   [/^\/governance\/moc$/, REVIEW_QUEUE(3, 6)],
-  [/^\/governance\/moc\/[^/]+$/, { back: true, compact: true, blocks: [split([{ k: "grid", cols: 2, n: 2, lines: 3 }, card(2), card(2)], [{ k: "form", fields: 1 }, card(1)])] }],
+  [/^\/governance\/moc\/[^/]+$/, { back: true, compact: true, facts: true, titleCard: true, blocks: [split([{ k: "grid", cols: 2, n: 2, lines: 3 }, card(2), card(2)], [{ k: "form", fields: 1 }, card(1)])] }],
   [/^\/governance\/quarantine$/, REVIEW_QUEUE(4, 7)],
-  [/^\/governance\/sla$/, { back: true, lede: 3, blocks: [kpis(), split([{ k: "chart", h: 150 }], [{ k: "chart", h: 150 }], "even"), { k: "chart", h: 120 }] }],
+  [/^\/governance\/sla$/, { back: true, blocks: [kpis(), split([{ k: "chart", h: 150 }], [{ k: "chart", h: 150 }], "even"), { k: "chart", h: 120 }] }],
   [/^\/governance\/circuit-breaker$/, { back: true, blocks: [kpis(), { k: "chart", h: 120 }, card(3)] }],
   [/^\/governance\/model-gate$/, { back: true, actions: 1, blocks: [kpis(), card(2)] }],
-  [/^\/governance\/push-volume-gate$/, { back: true, actions: 1, lede: 3, blocks: [kpis(), table(5, 4)] }],
-  [/^\/governance\/timestamp-drift$/, { back: true, lede: 3, blocks: [kpis(), table(6, 4)] }],
+  [/^\/governance\/push-volume-gate$/, { back: true, actions: 1, blocks: [kpis(), table(5, 4)] }],
+  [/^\/governance\/timestamp-drift$/, { back: true, blocks: [kpis(), table(6, 4)] }],
   [/^\/audit$/, { actions: 1, blocks: [filters(1, true), table(5, 12)] }],
-  [/^\/documents$/, { actions: 2, lede: 3, blocks: [filters(3), table(6, 12)] }],
+  [/^\/documents$/, { actions: 2, blocks: [filters(3), table(6, 12)] }],
   [/^\/documents\/compare$/, { back: true, blocks: [{ k: "form", fields: 2, cols: 2 }, card(2)] }],
-  [/^\/documents\/ingest$/, { back: true, lede: 3, blocks: [split([{ k: "form", fields: 5, cols: 2 }], [card(5)])] }],
-  [/^\/documents\/[^/]+\/topology$/, { back: true, compact: true, blocks: [split([{ k: "canvas", h: 380 }], [card(6)]), table(3, 4)] }],
-  [/^\/documents\/[^/]+$/, { back: true, compact: true, blocks: [kpis(), split([card(2), card(6)], [card(2), card(2), card(2)])] }],
-  [/^\/projects$/, { lede: 3, blocks: [kpis(), split([card(4), card(6)], [card(12)], "aside")] }],
-  [/^\/offboarding$/, { lede: 3, blocks: [kpis(), { k: "grid", cols: 3, n: 4, lines: 3 }] }],
+  [/^\/documents\/ingest$/, { back: true, blocks: [split([{ k: "form", fields: 5, cols: 2 }], [card(5)])] }],
+  [/^\/documents\/[^/]+\/topology$/, { back: true, compact: true, titleCard: true, blocks: [split([{ k: "canvas", h: 380 }], [card(6)]), table(3, 4)] }],
+  [/^\/documents\/[^/]+$/, { back: true, compact: true, facts: true, titleCard: true, blocks: [kpis(), split([card(2), card(6)], [card(2), card(2), card(2)])] }],
+  [/^\/projects$/, { blocks: [kpis(), split([card(4), card(6)], [card(12)], "aside")] }],
+  [/^\/offboarding$/, { blocks: [kpis(), { k: "grid", cols: 3, n: 4, lines: 3 }] }],
   [/^\/offboarding\/[^/]+$/, { back: true, compact: true, titleCard: true, blocks: [split([card(5)], [card(4), card(4)], "aside")] }],
   [/^\/settings$/, { tabs: true, blocks: [split([card(4)], [], "even")] }],
-  [/^\/system-health$/, { tabs: true, actions: 1, lede: 3, blocks: [card(1), split([table(4, 10)], [table(2, 8)], "even")] }],
+  [/^\/system-health$/, { tabs: true, actions: 1, blocks: [card(1), split([table(4, 10)], [table(2, 8)], "even")] }],
 ];
 
 export const GENERIC: Shape = { blocks: [card(1), split([card(5)], [card(5)], "even"), card(4)] };
@@ -216,8 +216,6 @@ function CopilotOutline() {
     <div className="mx-auto flex min-h-[calc(100dvh-5rem)] max-w-2xl flex-col">
       <div className="flex flex-1 flex-col justify-center">
         <Skeleton className="h-9 w-40" />
-        <Skeleton className="mt-4 h-4 w-full" />
-        <Skeleton className="mt-2 h-4 w-2/3" />
         <div className="mt-6 grid border border-line bg-surface sm:grid-cols-2">
           {Array.from({ length: 4 }).map((_, i) => (
             <div key={i} className="border-line p-4 [&:nth-child(-n+2)]:border-b sm:odd:border-r">
@@ -232,7 +230,6 @@ function CopilotOutline() {
 }
 
 export function ShapeSkeleton({ shape }: { shape: Shape }) {
-  const ledeLines = shape.lede ?? 2;
   const header = (
     <>
       {shape.tabs && (
@@ -241,21 +238,16 @@ export function ShapeSkeleton({ shape }: { shape: Shape }) {
           <Skeleton className="h-4 w-14" />
         </div>
       )}
-      {shape.back && <Skeleton className="mb-4 h-4 w-24" />}
+      {shape.back && <Skeleton className="mb-4 h-7 w-28 sm:h-8" />}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0 flex-1">
           {shape.compact ? (
             <div className={cn(shape.titleCard && "border border-line bg-surface p-5")}>
               <Skeleton className="h-6 w-72 max-w-full" />
-              <Skeleton className="mt-2 h-4 w-full max-w-[34rem]" />
+              {shape.facts && <Skeleton className="mt-2 h-4 w-full max-w-[34rem]" />}
             </div>
           ) : (
-            <>
-              <Skeleton className="h-8 w-64 max-w-full sm:h-11" />
-              {Array.from({ length: ledeLines }).map((_, i) => (
-                <Skeleton key={i} className={cn("h-4 max-w-[34rem]", i === 0 ? "mt-4" : "mt-2", i === ledeLines - 1 ? "w-2/3" : "w-full")} />
-              ))}
-            </>
+            <Skeleton className="h-8 w-64 max-w-full sm:h-11" />
           )}
         </div>
         {!!shape.actions && (

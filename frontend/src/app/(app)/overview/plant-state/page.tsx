@@ -1,16 +1,14 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { PlantOperatingState, PlantState } from "@/lib/types";
 import { getPlantState, setPlantState } from "@/lib/api";
 import { getMe } from "@/lib/auth";
 import { ADMIN_VIEW_ROLES } from "@/components/use-role";
-import { Modal, StatusBadge, Button, PageHeader } from "@/components/ui";
+import { Modal, StatusBadge, Button, PageHeader, BackLink } from "@/components/ui";
 import { fmtRelTime } from "@/lib/format";
 import { STATE_META, STATES, toneToken } from "./_components/state-meta";
 
-import { Icon } from "@/components/icon";
 import { Skeleton, Spinner } from "@/components/skeleton";
 
 export default function PlantStatePage() {
@@ -65,12 +63,9 @@ export default function PlantStatePage() {
 
   return (
     <div data-testid="plant-state-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/overview" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink">
-        <Icon name="caret-left" size={15} />
-        Overview
-      </Link>
+      <BackLink href="/overview">Overview</BackLink>
 
-      <PageHeader className="mt-4" title="Plant Operating State" lede="Sets the operating state for this site, which decides which briefs reach its operators. Every change is logged, and only another change reverses it." />
+      <PageHeader className="mt-4" title="Plant Operating State" info="Sets the operating state for this site, which decides which briefs reach its operators. Every change is logged, and only another change reverses it." />
 
       <div data-testid="plant-state-layout" className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
         <div data-testid="plant-state-control" className="min-w-0 space-y-5">
@@ -85,7 +80,7 @@ export default function PlantStatePage() {
         <p className="text-label font-bold uppercase tracking-[0.1em] text-muted">Current state</p>
         {current ? (
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-            <StatusBadge dot tone={activeMeta!.tone}>{activeMeta!.label}</StatusBadge>
+            <StatusBadge tone={activeMeta!.tone}>{activeMeta!.label}</StatusBadge>
             <span className="text-body text-ink">{activeMeta!.desc}</span>
             <span className="ml-auto text-label text-muted">
               {current.set_by && current.set_at
@@ -134,7 +129,7 @@ export default function PlantStatePage() {
                       ? "cursor-default border-line bg-surface-2 opacity-50"
                       : isSelected
                       ? "border-accent bg-[color-mix(in_srgb,var(--accent)_8%,var(--surface))]"
-                      : "border-line bg-surface hover:border-[color-mix(in_srgb,var(--accent)_40%,var(--line))]",
+                      : "lp-cell border-line bg-surface",
                   ].join(" ")}
                 >
                   <div className="flex items-center gap-2">
@@ -198,10 +193,10 @@ export default function PlantStatePage() {
             mode. The transition is logged and visible to all site users. Are you sure?
           </p>
           <div className="mt-5 flex gap-2">
-            <Button variant="danger" disabled={busy} onClick={handleConfirm} className="max-sm:min-h-11">
+            <Button variant="danger" disabled={busy} onClick={handleConfirm}>
               {busy ? "Updating…" : `Confirm: ${STATE_META[selected].label}`}
             </Button>
-            <Button variant="ghost" onClick={() => setConfirming(false)} className="max-sm:min-h-11">Cancel</Button>
+            <Button variant="ghost" onClick={() => setConfirming(false)}>Cancel</Button>
           </div>
         </Modal>
       )}

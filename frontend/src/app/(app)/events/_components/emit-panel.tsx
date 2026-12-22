@@ -22,7 +22,7 @@ type Kind = (typeof EMIT_TYPES)[number]["key"];
 const manualId = (kind: string, demo: boolean) => `${kind}-${demo ? "DEMO-" : ""}MANUAL-${shortId()}`;
 const shortId = () => crypto.randomUUID().slice(0, 8).toUpperCase();
 
-const FIELD = "h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body lg:h-9";
+const FIELD = "h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-body";
 // A wrapping row, not a fixed grid: the panel shows two to four fields depending on the type.
 const CELL = "flex min-w-[160px] flex-1 flex-col gap-1 text-caption";
 
@@ -120,7 +120,7 @@ export function EmitPanel({ siteId, userId, demo = false, onEmitted }: { siteId:
             <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" className={FIELD} />
           </label>
         )}
-        <Button className="h-11 w-full shrink-0 sm:w-auto lg:h-9" variant="primary" onClick={emit} disabled={busy || !ready}>
+        <Button className="w-full shrink-0 sm:w-auto" variant="primary" onClick={emit} disabled={busy || !ready}>
           {busy ? "Emitting…" : "Emit"}
         </Button>
       </div>

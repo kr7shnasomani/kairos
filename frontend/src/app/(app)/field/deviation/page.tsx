@@ -57,7 +57,7 @@ export default function DeviationPage() {
       <PageHeader
         className="mb-6"
         title="Deviation Flag"
-        lede="Flag equipment whose physical state does not match its P&ID or procedure. The asset's briefs are held until an engineer reviews and resolves the flag."
+        info="Flag equipment whose physical state does not match its P&ID or procedure. The asset's briefs are held until an engineer reviews and resolves the flag."
       />
 
       <div data-testid="deviation-layout" className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
@@ -93,7 +93,7 @@ export default function DeviationPage() {
                 required
                 aria-required="true"
                 autoComplete="off"
-                className={`${INPUT} min-h-[52px]`}
+                className={`${INPUT} min-h-[52px] sm:min-h-10`}
               />
             </div>
 
@@ -129,7 +129,7 @@ export default function DeviationPage() {
                 onChange={(e) => setTopology(e.target.value)}
                 placeholder="e.g. suction valve, isolation boundary"
                 autoComplete="off"
-                className={`${INPUT} min-h-[52px]`}
+                className={`${INPUT} min-h-[52px] sm:min-h-10`}
               />
             </div>
 
@@ -140,7 +140,7 @@ export default function DeviationPage() {
             )}
 
             <div className="mt-2">
-              <Button type="submit" variant="danger" disabled={!ready || submitting} className="h-[52px] w-full text-subtitle">
+              <Button type="submit" variant="danger" disabled={!ready || submitting} className="h-[52px] w-full text-subtitle sm:h-10">
                 {submitting ? "Raising flag…" : ready ? "Raise deviation flag" : "Enter the asset and what you observed"}
               </Button>
               <p className="mt-2 text-center text-caption text-muted">

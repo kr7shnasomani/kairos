@@ -75,6 +75,8 @@ class Bucket:
         params = {"Bucket": self._name, "Key": path}
         if name := (options or {}).get("download"):
             params["ResponseContentDisposition"] = f'attachment; filename="{name}"'
+        if shown_as := (options or {}).get("content_type"):
+            params["ResponseContentType"] = shown_as
         return self._s3.generate_presigned_url("get_object", Params=params, ExpiresIn=expires_in)
 
     def create_signed_upload_url(self, path: str, size: int) -> dict:

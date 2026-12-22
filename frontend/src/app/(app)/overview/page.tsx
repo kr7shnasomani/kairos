@@ -3,11 +3,10 @@
 // Management overview — KPI strip (deep-linked), 14-day event trend, ranked
 // attention queue, live signals feed, system health. One useFetch drives
 // every zone: loading skeletons → live data → error + retry.
-import Link from "next/link";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 import { AXIS, ChartCard, GRID, TOOLTIP } from "@/components/charts";
-import { Button, ButtonLink, KpiCard, PageHeader, StatusBadge } from "@/components/ui";
+import { Button, ButtonLink, KpiCard, PageHeader } from "@/components/ui";
 import type { Fetched } from "@/lib/api";
 import { getComplianceDashboard, getEventSummary, getEvents, getHealthDetailed, getPendingConflictTotal, getPendingQuarantineTotal, getPlantState, getSlaReport } from "@/lib/api";
 import { getMe } from "@/lib/auth";
@@ -30,6 +29,9 @@ interface Overview {
 }
 
 const FEED_SIZE = 30;
+
+/** The state word in the header. `danger` keeps the white of its red button. */
+const STATE_TEXT = { verified: "text-verified-bright", caution: "text-caution", danger: "", neutral: "text-muted" };
 
 /** The core situational-awareness sources in parallel. System health is fetched separately (see
  *  ManagementPage): it pings every cloud store (~2.5s) and must never block the core data. */
@@ -134,25 +136,22 @@ export default function ManagementPage() {
     <div data-testid="overview-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Plant Overview"
-        lede="The state of the plant at a glance: what needs a decision, what sits in review, which deadlines are overdue and where compliance evidence is missing. The chart below shows what the plant has been doing over the last two weeks."
+        info="The state of the plant at a glance: what needs a decision, what sits in review, which deadlines are overdue and where compliance evidence is missing. The chart below shows what the plant has been doing over the last two weeks."
         actions={
-          <div className="flex flex-col items-start gap-2 lg:items-end">
-            <Link
-              href="/overview/plant-state"
-              // 44 px tall on touch screens only: with a mouse, the padding around a 24 px badge read
-              // as a gap of about 20 px between it and the button below.
-              className="inline-flex min-h-11 items-center rounded-lg outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent lg:min-h-0"
-            >
-              {plantFailed ? (
-                <StatusBadge tone="neutral">Plant state: Unavailable</StatusBadge>
-              ) : (
-                <StatusBadge dot tone={plantMeta?.tone ?? "info"}>Plant state{plantMeta ? `: ${plantMeta.label}` : ""}</StatusBadge>
+          <>
+            {/* The same box as its neighbour: only the state word takes a colour, and an emergency fills it red. */}
+            <ButtonLink href="/overview/plant-state" variant={plantMeta?.tone === "danger" ? "danger" : "ghost"} className="group text-caption">
+              Plant state{(plantFailed || plantMeta) && ": "}
+              {(plantFailed || plantMeta) && (
+                <span className={`transition-colors duration-150 group-hover:text-inherit group-focus-visible:text-inherit ${plantMeta ? STATE_TEXT[plantMeta.tone] : "text-muted"}`}>
+                  {plantMeta?.label ?? "Unavailable"}
+                </span>
               )}
-            </Link>
-            <ButtonLink href="/overview/cross-site" className="min-h-11 text-caption">
+            </ButtonLink>
+            <ButtonLink href="/overview/cross-site" className="text-caption">
               Cross-site patterns
             </ButtonLink>
-          </div>
+          </>
         }
       />
 
@@ -160,7 +159,7 @@ export default function ManagementPage() {
         <section data-testid="overview-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
           <p className="text-body font-medium text-ink">Couldn&apos;t load the overview.</p>
           <p className="mt-1 text-caption text-muted">{errorText(state.error)}</p>
-          <Button onClick={retry} className="mt-4 min-h-11">Retry</Button>
+          <Button onClick={retry} className="mt-4">Retry</Button>
         </section>
       ) : (
         <>

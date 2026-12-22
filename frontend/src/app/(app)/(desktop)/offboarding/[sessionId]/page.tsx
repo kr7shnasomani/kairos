@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import Link from "next/link";
 import {
   getOffboarding,
   getOffboardingQuestions,
@@ -12,7 +11,7 @@ import {
 import type { OffboardingProgramme, OffboardingSessionItem } from "@/lib/types";
 import { cn, decodeSegment, plainError } from "@/lib/utils";
 import { useFetch } from "@/lib/use-fetch";
-import { Button, ButtonLink, EmptyState, NotFoundState, PageHeader, StatusBadge } from "@/components/ui";
+import { Button, ButtonLink, EmptyState, NotFoundState, PageHeader, StatusBadge, BackLink } from "@/components/ui";
 import { CardSkeleton } from "@/components/skeleton";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { DemoGate } from "@/components/demo-gate";
@@ -43,10 +42,10 @@ function SessionList({
             onClick={() => onSelect(s.id)}
             aria-current={s.id === activeId ? "step" : undefined}
             className={cn(
-              "flex min-h-11 w-full min-w-48 items-center gap-3 rounded-lg px-3 py-2.5 text-left text-body transition-colors lg:min-w-0",
+              "flex min-h-9 w-full min-w-48 items-center gap-3 rounded-lg px-3 py-2.5 text-left text-body transition-colors lg:min-w-0",
               s.id === activeId
                 ? "bg-accent-soft font-semibold text-accent-on-soft"
-                : "text-muted hover:bg-surface-2 hover:text-ink",
+                : "row-hover text-muted",
             )}
           >
             <span className="tabular text-label">Session {s.session_number}</span>
@@ -170,7 +169,7 @@ function Interview({
         </div>
 
         {error && <p role="alert" className="text-body text-danger">{error}</p>}
-        <Button variant="primary" onClick={submit} disabled={!allAnswered || submitting} className="h-[48px] w-full">
+        <Button variant="primary" onClick={submit} disabled={!allAnswered || submitting} className="w-full">
           {submitting ? "Submitting…" : "Submit session responses"}
         </Button>
       </DemoGate>
@@ -234,17 +233,13 @@ export default function OffboardingSessionPage() {
 
   const header = (
     <PageHeader
-      compact
       className="mb-5"
       title="Expert Handover"
-      lede="Answer this expert's knowledge sessions one at a time. Each submitted session goes to the review queue, where an engineer verifies it before anyone relies on it."
+      info="Answer this expert's knowledge sessions one at a time. Each submitted session goes to the review queue, where an engineer verifies it before anyone relies on it."
     />
   );
   const backLink = (
-    <Link href="/offboarding" className="mb-4 inline-flex min-h-11 items-center gap-1 text-body text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">
-      <Icon name="caret-left" className="size-4" />
-      Expert Handovers
-    </Link>
+    <BackLink href="/offboarding" className="mb-4">Expert Handovers</BackLink>
   );
 
   if (state.status === "loading") return <RouteSkeleton />;

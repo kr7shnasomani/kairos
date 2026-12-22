@@ -65,5 +65,5 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  return <AppShell>{children}</AppShell>;
+  return <div className="app-scale"><AppShell>{children}</AppShell></div>;
 }

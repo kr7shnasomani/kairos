@@ -6,12 +6,12 @@ Containers, ports, stores and commands. For the live site, prices and free limit
 
 ```bash
 cp .env.example .env   # then add your keys
-eval "$(aws configure export-credentials --format env)"   # your AWS sign-in, for this terminal
+aws login              # your AWS sign-in; the containers share it and renew its keys
 make dev               # build and start everything
 ```
 
 The tables, the files and the people are on AWS, with no local version. Fill `DSQL_ENDPOINT`, `DSQL_USER=admin`, `S3_VAULT_HOST`, `COGNITO_USER_POOL_ID` and
-`COGNITO_CLIENT_ID` in `.env` ([DATABASE.md](./DATABASE.md#aurora-dsql)). When the sign-in runs out, pages answer with errors: run the `eval` line and `make dev` again.
+`COGNITO_CLIENT_ID` in `.env` ([DATABASE.md](./DATABASE.md#aurora-dsql)). The containers read `~/.aws/config` and `~/.aws/login`. Sign in before the first `make` command: with no `~/.aws/config`, Docker makes an empty folder by that name and `aws login` cannot write its file (remove the folder, then sign in). When pages answer "Server Unavailable", the AWS sign-in has ended: run `aws login` again. If that is not enough, `docker restart kairos-backend-api`.
 
 ### First time on AWS
 
@@ -62,7 +62,7 @@ The first minutes are slow: the frontend compiles each page on its first visit. 
 **Hosted, not in a container:** Aurora DSQL (tables), Amazon S3 (files), Amazon Cognito (sign-in), Neo4j Aura (graph), Qdrant Cloud (vectors), Grafana Cloud (traces and metrics) and the model
 providers. Their keys are in `.env`.
 
-- Every port is open to your own machine only, except 3000.
+- Every port is open to your own machine only.
 - `/health/` is open. `/health/detailed` needs a signed-in user and shows every service.
 - The connector wants the `X-Connector-Secret` header on every route but `/health`. Its value is `CONNECTOR_SHARED_SECRET`.
 - Between containers use the container name (`http://kairos-opa:8181`), never `localhost`.
@@ -88,7 +88,7 @@ QDRANT_API_KEY=
 
 | File | Used by | What it sets |
 |---|---|---|
-| `docker-compose.yml` | Server and laptop | Built images, no root, memory limits. Opens 3000, and 8000 to the machine itself |
+| `docker-compose.yml` | Server and laptop | Built images, no root, memory limits. Opens 3000 and 8000 to the machine itself |
 | `docker-compose.override.yml` | Laptop only, added automatically | Source folders mounted, reload on save, the other ports |
 
 `make prod` names the first file alone and adds Caddy, so the second is never used on the server.

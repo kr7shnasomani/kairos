@@ -164,7 +164,7 @@ function actorName(r: AuditRow): string {
 const COLUMNS: TableColumn<AuditRow>[] = [
   {
     key: "timestamp", label: "Recorded",
-    className: "w-[11.5rem]",
+    className: "w-51",
     render: (r) => <Timestamp value={r.timestamp} />,
   },
   {
@@ -203,7 +203,7 @@ const COLUMNS: TableColumn<AuditRow>[] = [
         <div className="min-w-0">
           {summary && <span className="block truncate text-caption text-ink" title={summary}>{summary}</span>}
           <details onClick={(e) => e.stopPropagation()} className="mt-0.5">
-            <summary className="inline-flex min-h-11 cursor-pointer list-none items-center text-label font-medium text-link transition-colors hover:opacity-80 sm:min-h-0">Raw metadata</summary>
+            <summary className="inline-flex min-h-11 cursor-pointer list-none items-center text-label font-medium text-link hover:underline sm:min-h-0">Raw metadata</summary>
             <pre className="mt-1 max-w-full overflow-x-auto rounded-lg border border-line bg-surface-2 px-2 py-1.5 text-label text-muted">{JSON.stringify(meta, null, 2)}</pre>
           </details>
         </div>
@@ -320,11 +320,11 @@ function AuditTrail() {
           onChange={(e) => setEntityIdInput(e.target.value)}
           placeholder="Filter by entity ID"
           aria-label="Filter by entity ID"
-          className="tabular h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-body transition-colors focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:h-9 sm:text-caption xl:w-64 xl:flex-none"
+          className="tabular h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-body transition-colors focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:text-caption xl:w-64 xl:flex-none"
         />
-        <Button type="submit" className="h-11 sm:h-9">Search</Button>
+        <Button type="submit">Search</Button>
         {entityId && (
-          <Button type="button" aria-label="Clear the entity filter" className="h-11 w-11 px-0 sm:h-9 sm:w-9" onClick={() => search("")}>
+          <Button type="button" aria-label="Clear the entity filter" className="w-11 px-0 sm:w-9" onClick={() => search("")}>
             <Icon name="x" size={14} />
           </Button>
         )}
@@ -349,15 +349,15 @@ function AuditTrail() {
     <div data-testid="audit-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Audit Trail"
-        lede="Every governance decision, ingestion and Copilot answer, newest first. Entries are append-only, and an export masks personal identifiers."
+        info="Every governance decision, ingestion and Copilot answer, newest first. Entries are append-only, and an export masks personal identifiers."
         actions={
-          <Button onClick={runExport} disabled={exporting || state.status !== "live" || total === 0} className="h-11 sm:h-9">
+          <Button onClick={runExport} disabled={exporting || state.status !== "live" || total === 0}>
             {exporting ? "Exporting…" : "Export JSON"}
           </Button>
         }
       />
       {exportNote && (
-        <p role={exportNote.tone === "error" ? "alert" : "status"} className={`mt-3 text-caption ${exportNote.tone === "error" ? "text-danger" : "text-muted"}`}>
+        <p role={exportNote.tone === "error" ? "alert" : "status"} className={`mt-4 border border-line bg-surface px-4 py-3 text-caption ${exportNote.tone === "error" ? "text-danger" : "text-muted"}`}>
           {exportNote.text}
         </p>
       )}

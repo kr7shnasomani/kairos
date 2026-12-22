@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { Conflict } from "@/lib/types";
 import { capitalize, relativeTime, slaCountdown } from "@/lib/utils";
 import { Button, StatusBadge, type TableColumn } from "@/components/ui";
+import { LinkArrow } from "@/components/icon";
 
 /** Conflict re-mapped so it satisfies DataTable's Record constraint. */
 export type ConflictRow = Pick<Conflict, keyof Conflict>;
@@ -83,18 +84,18 @@ export function buildColumns(
 ): TableColumn<ConflictRow>[] {
   return [
     {
-      key: "conflict_id", label: "Conflict", sortable: true, className: "w-[11%]",
+      key: "conflict_id", label: "Conflict", sortable: true, className: "w-27",
       // The full id is a UUID; eight characters tell rows apart and the title carries the rest.
       render: (r) => (
-        <Link href={`/governance/conflicts/${encodeURIComponent(r.conflict_id)}`} title={r.conflict_id} className="tabular whitespace-nowrap font-semibold text-accent hover:underline">
+        <Link href={`/governance/conflicts/${encodeURIComponent(r.conflict_id)}`} title={r.conflict_id} className="tabular whitespace-nowrap font-semibold text-accent">
           {r.conflict_id.slice(0, 8)}
         </Link>
       ),
     },
-    { key: "track", label: "Track", sortable: true, className: "hidden w-[13%] md:table-cell", render: (r) => <StatusBadge tone={r.track === "engineering" ? "danger" : "info"}>{capitalize(r.track)}</StatusBadge> },
-    { key: "severity", label: "Severity", sortable: true, className: "hidden w-[10%] sm:table-cell", render: (r) => <StatusBadge tone={SEV_TONE[r.severity] ?? "neutral"}>{capitalize(r.severity)}</StatusBadge> },
+    { key: "track", label: "Track", sortable: true, className: "hidden w-31 @5xl:table-cell", render: (r) => <StatusBadge tone={r.track === "engineering" ? "danger" : "info"}>{capitalize(r.track)}</StatusBadge> },
+    { key: "severity", label: "Severity", sortable: true, className: "hidden w-27 @4xl:table-cell", render: (r) => <StatusBadge tone={SEV_TONE[r.severity] ?? "neutral"}>{capitalize(r.severity)}</StatusBadge> },
     {
-      key: "parameter", label: "Parameter & sources", className: "w-[27%]",
+      key: "parameter", label: "Parameter & sources",
       render: (r) => {
         const detail = contradiction(r);
         return (
@@ -115,34 +116,34 @@ export function buildColumns(
       },
     },
     {
-      key: "asset_id", label: "Asset", className: "hidden w-[11%] md:table-cell",
+      key: "asset_id", label: "Asset", className: "hidden w-31 @xl:table-cell",
       render: (r) => r.asset_id
-        ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular whitespace-nowrap text-caption font-medium text-link hover:underline">{r.asset_id}</Link>
+        ? <Link href={`/assets/${encodeURIComponent(r.asset_id)}`} className="tabular whitespace-nowrap text-caption font-medium text-link">{r.asset_id}</Link>
         : <span className="text-muted">None</span>,
     },
     {
-      key: "created_at", label: "Age", className: "hidden w-[8%] lg:table-cell", sortValue: (r) => Date.parse(r.created_at),
+      key: "created_at", label: "Age", className: "hidden w-21 @6xl:table-cell", sortValue: (r) => Date.parse(r.created_at),
       render: (r) => <span className="tabular whitespace-nowrap text-caption text-muted" title={r.created_at}>{relativeTime(r.created_at)}</span>,
     },
     {
-      key: "sla", label: "SLA", className: "hidden w-[8%] md:table-cell",
+      key: "sla", label: "SLA", className: "hidden w-27 @2xl:table-cell",
       sortValue: (r) => (r.status !== "resolved" && r.is_overdue ? 0 : r.sla_due_at ? Date.parse(r.sla_due_at) : Number.MAX_SAFE_INTEGER),
       render: (r) => <SlaChip c={r} nowMs={nowMs} />,
     },
     {
-      key: "resolution", label: "Resolution", className: "hidden w-[12%] sm:table-cell",
+      key: "resolution", label: "Resolution", className: "hidden w-30 @lg:table-cell",
       render: (r) => {
         if (r.status === "resolved") return <span className="whitespace-nowrap text-caption font-semibold text-verified">Resolved</span>;
         if (r.track === "engineering") {
           const moc = mocFor(r.conflict_id);
           return (
-            <Link href={moc ? `/governance/moc/${encodeURIComponent(moc)}` : "/governance/moc"} className="whitespace-nowrap text-caption font-semibold text-accent hover:underline">
-              MoC required ›
+            <Link href={moc ? `/governance/moc/${encodeURIComponent(moc)}` : "/governance/moc"} className="whitespace-nowrap text-caption font-semibold text-accent">
+              MoC required<LinkArrow />
             </Link>
           );
         }
         return (
-          <Button variant="primary" onClick={() => onResolve(r)} disabled={busy === r.conflict_id} className="h-11 whitespace-nowrap px-3 text-caption sm:h-8">
+          <Button variant="primary" onClick={() => onResolve(r)} disabled={busy === r.conflict_id} className="whitespace-nowrap px-3 text-caption h-8">
             {busy === r.conflict_id ? "Resolving…" : "Resolve"}
           </Button>
         );

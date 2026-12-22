@@ -43,6 +43,7 @@ Lambda, search and the background workers on one EC2 server.
 | Precompute busy assets in Redis (`ARCHITECTURE.md` §7) | Only when a `PROFILE` on real data shows the need |
 | Send server logs to Grafana | Traces and metrics go there; logs stay on the server |
 | Replace the phone-size use-case screenshots | Too small to read. Parked by the owner |
+| Give each page one name in the sidebar, its heading and the browser tab | Owner wants them uniform; the names are not chosen yet. Sidebar and heading differ on seven pages: Overview / Plant Overview, Events / Operational Events, Voice / Voice Note, Deviation / Deviation Flag, RCA / RCA Workspace, Graph / Temporal Asset Graph, Coverage / Knowledge Coverage. Tab and heading differ on these and on five sub pages: Cross-Site Patterns, Plant State, Identity Confirmation, Document Ingest, Document Compare. The tab names are in `ROUTE_LABELS` (`app/(app)/layout.tsx`) |
 
 **It costs money while it runs.** With `NEBIUS_TOKEN_FACTORY_API_KEY` set, every answer, RCA run and change draft bills Nebius ([prices](./DEPLOY.md#models)).
 
@@ -148,7 +149,7 @@ A row earns its place only if it can still happen. Find the symptom, read the fi
 |---|---|
 | Anything that writes | There is no local copy of the tables, so every write reaches the shared cloud data. `make nuke` clears only local volumes |
 | A change made on the local stack shows on the live site | They use the same tables, files and people |
-| The purge script | `purge_test_data.py` runs at the end of every test session unless `KAIROS_SKIP_TEST_CLEANUP=1`. It matches by **prefix**, so every prefix must end in `-`: a bare `DOC-X` once matched real documents. `tests/test_purge_safety.py` guards this |
+| The purge script | `purge_test_data.py` runs at the end of every test session unless `KAIROS_SKIP_TEST_CLEANUP=1`, which the local API container sets. It matches by **prefix**, so every prefix must end in `-`: a bare `DOC-X` once matched real documents. `tests/test_purge_safety.py` guards this |
 | A new fixture that creates records | Add its prefix to `purge_test_data.py` and to `TEST_ASSET_PREFIXES` in `services/corpus.py` in the same change |
 | A test passes alone and fails in a full run | Event deduplication: the same asset within 10 minutes. Use the `fresh_asset_id` fixture |
 | A bug no unit test caught | Usually a query: the fakes ignore filters. Check it against a real store or in the browser |

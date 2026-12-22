@@ -106,3 +106,9 @@ export function Icon({
     </svg>
   );
 }
+
+/** The one arrow after a link's words: a chevron for a page in the app, the diagonal one (`out`) for a file
+ *  that opens in its own tab. Sized by the text it follows. Never type an arrow character. */
+export function LinkArrow({ out = false }: { out?: boolean }) {
+  return <Icon name={out ? "arrow-up-right" : "caret-right"} className="ml-1 inline size-[0.9em] shrink-0 align-[-0.1em]" />;
+}

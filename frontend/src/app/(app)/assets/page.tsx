@@ -24,7 +24,7 @@ export default async function AssetsPage() {
     <div data-testid="assets-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Assets"
-        lede="The registry of every piece of equipment on site, by its canonical tag. Documents, work orders, events and procedures all attach to an asset here, so open one to see everything the plant knows about it."
+        info="The registry of every piece of equipment on site, by its canonical tag. Documents, work orders, events and procedures all attach to an asset here, so open one to see everything the plant knows about it."
         actions={
           <>
             <RegisterAssetAction />

@@ -46,7 +46,7 @@ export function AssetSearch({ assetId }: { assetId: string }) {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="e.g. seal failure, inspection interval"
-            className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-body md:h-9"
+            className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-body"
           />
           <Button type="submit" variant="primary" disabled={busy || !q.trim()}>{busy ? "Searching…" : "Search"}</Button>
         </form>
@@ -64,22 +64,29 @@ export function AssetSearch({ assetId }: { assetId: string }) {
         )}
         {hits && hits.length > 0 && (
           <ul className="mt-3 divide-y divide-line">
-            {hits.map((h) => (
-              <li key={h.document_id} className="py-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <AuthorityBadge level={h.authority_level} />
+            {hits.map((h) => {
+              const title = h.title || h.document_id;
+              const body = (ink: string) => (
+                <>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <AuthorityBadge level={h.authority_level} />
+                    <span title={title} className={`min-w-0 truncate text-caption font-semibold ${ink}`}>{title}</span>
+                  </span>
+                  {h.snippet && <span className="mt-1 line-clamp-2 text-caption text-muted">{h.snippet}</span>}
+                </>
+              );
+              return (
+                <li key={h.document_id}>
                   <RouteLink
                     href={`/documents/${encodeURIComponent(h.document_id)}`}
-                    title={h.title || h.document_id}
-                    className="min-w-0 truncate text-caption font-semibold text-link hover:underline"
-                    fallback={<span title={h.title || h.document_id} className="min-w-0 truncate text-caption font-semibold text-ink">{h.title || h.document_id}</span>}
+                    className="row-hover block px-2 py-2.5"
+                    fallback={<div className="px-2 py-2.5">{body("text-ink")}</div>}
                   >
-                    {h.title || h.document_id}
+                    {body("text-link")}
                   </RouteLink>
-                </div>
-                {h.snippet && <p className="mt-1 line-clamp-2 text-caption text-muted">{h.snippet}</p>}
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>

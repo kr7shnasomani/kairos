@@ -4,13 +4,13 @@ import { notFound, redirect } from "next/navigation";
 import { getAssetDetail } from "@/lib/api";
 import { label } from "@/lib/labels";
 import { RouteLink } from "@/components/route-link";
-import { AuthorityBadge, SourceChip, StatusBadge, PageHeader } from "@/components/ui";
+import { AuthorityBadge, SourceChip, StatusBadge, PageHeader, BackLink } from "@/components/ui";
 // React Flow must not SSR — imported from the client-only lazy module.
 import { KnowledgeGraph } from "@/components/lazy";
 import { AssetSearch } from "./asset-search";
 import { HierarchyPanel } from "./hierarchy-panel";
+import { LinkArrow } from "@/components/icon";
 
-import { Icon } from "@/components/icon";
 const VERIF_TONE = { verified: "verified", unverified: "caution", disputed: "danger" } as const;
 // Provenance and structure, not claims (GraphService.NON_ASSERTING_RELATIONSHIPS): a document link
 // was listed as an "unverified fact" whose text was a filename.
@@ -36,10 +36,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
 
   return (
     <div data-testid="asset-detail-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/assets" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Assets
-      </Link>
+      <BackLink href="/assets">Assets</BackLink>
 
       <div data-testid="asset-summary" className="mt-4 overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
         <PageHeader
@@ -90,7 +87,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
             </p>
           )}
           {facts?.map((k, i) => (
-            <article key={`${k.source_doc}-${i}`} className="px-4 py-4 transition-colors hover:bg-surface-2 sm:px-5">
+            <article key={`${k.source_doc}-${i}`} className="px-4 py-4 sm:px-5">
               {/* The relationship first: a claim that is only a target's file name read as a stray filename. */}
               <p className="max-w-3xl text-body leading-relaxed text-ink [overflow-wrap:anywhere]">
                 {k.relationshipLabel && <span className="font-semibold">{k.relationshipLabel}: </span>}
@@ -101,7 +98,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
                 <StatusBadge tone={VERIF_TONE[k.verification]}>{label(k.verification)}</StatusBadge>
                 <RouteLink
                   href={`/documents/${encodeURIComponent(k.source_doc)}`}
-                  className="max-w-full rounded-md hover:underline"
+                  className="max-w-full rounded-md"
                   fallback={<SourceChip quarantine={k.verification !== "verified"}>{k.source_doc}</SourceChip>}
                 >
                   <SourceChip quarantine={k.verification !== "verified"}>{k.source_doc}</SourceChip>
@@ -186,7 +183,7 @@ export default async function AssetDetailPage({ params }: { params: Promise<{ id
             href={`/graph?asset=${encodeURIComponent(a.asset_id)}`}
             className="shrink-0 text-caption font-semibold text-link hover:underline focus-visible:outline-2 focus-visible:outline-accent"
           >
-            Open full graph →
+            Open full graph<LinkArrow />
           </RouteLink>
         </div>
         <div className="p-3 sm:p-4">

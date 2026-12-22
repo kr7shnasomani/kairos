@@ -5,9 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import type { DocumentPipelineStage, DocumentStatus } from "@/lib/types";
 import { ingestDocument, getDocumentStatus, type DocumentIngestResponse } from "@/lib/api";
 import { useRole, RESOLVE_ROLES, AUTHORITY_ASSERT_ROLES, visibleTo } from "@/components/use-role";
-import { Button, StatusBadge, Timeline, PageHeader } from "@/components/ui";
+import { Button, StatusBadge, Timeline, PageHeader, BackLink } from "@/components/ui";
 
-import { Icon } from "@/components/icon";
+import { Icon, LinkArrow } from "@/components/icon";
 // Default authority follows the dataset canon (regulation L1 … field shift log L5); the uploader can
 // still override it. A flat L3 default filed SOPs and shift logs as OEM-grade evidence.
 const DOC_TYPES = [
@@ -145,12 +145,9 @@ export default function IngestPage() {
 
   return (
     <div data-testid="ingest-workspace" className="mx-auto max-w-[1400px]">
-      <Link href="/documents" className="inline-flex min-h-11 items-center gap-1.5 text-body text-muted hover:text-ink sm:min-h-0">
-        <Icon name="caret-left" size={15} />
-        Documents
-      </Link>
+      <BackLink href="/documents">Documents</BackLink>
 
-      <PageHeader className="mt-4" title="Ingest a Document" lede="Add a document to the vault, where it is stored byte for byte and read by the extraction pipeline. A file already in the vault (same SHA-256) is recognised, not stored twice." />
+      <PageHeader className="mt-4" title="Ingest a Document" info="Add a document to the vault, where it is stored byte for byte and read by the extraction pipeline. A file already in the vault (same SHA-256) is recognised, not stored twice." />
 
       {!canIngest && (
         <div className="mt-5 rounded-xl border border-line bg-surface p-5 text-body text-muted">
@@ -178,7 +175,7 @@ export default function IngestPage() {
                 const dropped = e.dataTransfer.files?.[0];
                 if (dropped) setFile(dropped);
               }}
-              className="flex min-h-40 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line bg-surface-2 px-5 py-8 text-center transition-colors hover:border-[color-mix(in_srgb,var(--accent)_40%,var(--line))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="lp-cell flex min-h-40 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line bg-surface-2 px-5 py-8 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <span className="grid size-11 place-items-center rounded-xl bg-surface text-muted shadow-sm" aria-hidden="true">
                 <Icon name="upload-simple" className="size-6" />
@@ -204,7 +201,7 @@ export default function IngestPage() {
                       setDocType(e.target.value);
                       if (next) setAuthority(next.authority);
                     }}
-                    className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body sm:min-h-9"
+                    className="mt-1 min-h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-body"
                   >
                     {DOC_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                   </select>
@@ -212,7 +209,7 @@ export default function IngestPage() {
                 <div>
                 <label className="block text-caption">
                   <span className="font-semibold text-ink">Authority level</span>
-                  <select value={level} onChange={(e) => setAuthority(e.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body sm:min-h-9">
+                  <select value={level} onChange={(e) => setAuthority(e.target.value)} className="mt-1 min-h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-body">
                     {levels.map((l) => <option key={l} value={l}>L{l}</option>)}
                   </select>
                 </label>
@@ -221,11 +218,11 @@ export default function IngestPage() {
                 <label className="block text-caption">
                   {/* The demo account files uploads against a showcase asset; the API refuses one without. */}
                   <span className="font-semibold text-ink">Asset link {isDemo ? <span className="font-normal text-muted">(a DEMO- asset, required)</span> : <span className="font-normal text-muted">(optional)</span>}</span>
-                  <input value={assetId} onChange={(e) => setAssetId(e.target.value)} required={isDemo} placeholder={isDemo ? "DEMO-P-1101A" : "EQ-101"} className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body sm:min-h-9" />
+                  <input value={assetId} onChange={(e) => setAssetId(e.target.value)} required={isDemo} placeholder={isDemo ? "DEMO-P-1101A" : "EQ-101"} className="mt-1 min-h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-body" />
                 </label>
                 <label className="block text-caption">
                   <span className="font-semibold text-ink">Source system</span>
-                  <input value={sourceSystem} onChange={(e) => setSourceSystem(e.target.value)} placeholder="Manual upload" className="mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-2.5 text-body sm:min-h-9" />
+                  <input value={sourceSystem} onChange={(e) => setSourceSystem(e.target.value)} placeholder="Manual upload" className="mt-1 min-h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-body" />
                 </label>
               </div>
             </div>
@@ -278,9 +275,9 @@ export default function IngestPage() {
               </p>
             )}
             <div className="mt-3 flex flex-wrap gap-2">
-              <Link href={`/documents/${result.document_id}`} className="text-caption text-accent underline hover:no-underline">Open document ↗</Link>
+              <Link href={`/documents/${result.document_id}`} className="text-caption text-accent hover:underline">Open document<LinkArrow /></Link>
               {docType === "pid_drawing" && (
-                <Link href={`/documents/${result.document_id}/topology`} className="text-caption text-accent underline hover:no-underline">View topology ↗</Link>
+                <Link href={`/documents/${result.document_id}/topology`} className="text-caption text-accent hover:underline">View topology<LinkArrow /></Link>
               )}
             </div>
           </div>
@@ -310,8 +307,8 @@ export default function IngestPage() {
             )}
             {/* A held document is not a quarantine item — the review happens on the document itself. */}
             {status?.stage === "review_required" && (
-              <Link href={`/documents/${encodeURIComponent(result.document_id)}`} className="mt-2 inline-block text-caption text-link underline hover:no-underline">
-                Held by the OCR confidence gate. Review the scan on the document ↗
+              <Link href={`/documents/${encodeURIComponent(result.document_id)}`} className="mt-2 inline-block text-caption text-link hover:underline">
+                Held by the OCR confidence gate. Review the scan on the document<LinkArrow />
               </Link>
             )}
           </div>
