@@ -81,7 +81,7 @@ COPY --from=builder /build/adapter /opt
 COPY --from=builder /build/function /var/task
 CMD ["run.sh"]
 
-FROM public.ecr.aws/lambda/provided:al2023@sha256:812a46d01b5e98d741e0bef442cd8600bc7b94e6f25dc393c68cc51e2465c050 AS check-connector
+FROM public.ecr.aws/lambda/provided:al2023@sha256:a1413faebf7e769ee4f70e8dbb1ba45a2902add1362b230086bb3b1a6d2821fb AS check-connector
 COPY --from=builder /build/adapter /opt
 COPY --from=builder /build/connector /var/task
 WORKDIR /var/task
