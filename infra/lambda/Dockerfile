@@ -10,7 +10,7 @@
 #   layer-adapter.zip  the AWS Lambda Web Adapter, used by both functions
 # =============================================================================
 
-FROM openpolicyagent/opa:0.65.0-static@sha256:cffd2be0a8bd0804964a41441bc45978956917371b7819c2651231d708fad5b2 AS opa
+FROM openpolicyagent/opa:1.23.2-static@sha256:b80fa434c2b3bc6ebe218cb5d49dc4569eaf9fa2c17f49240345c87e63983de3 AS opa
 FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 AS adapter
 
 # ---- connector: same toolchain image as backend/connectors/Dockerfile ----
