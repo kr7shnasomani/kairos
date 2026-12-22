@@ -753,6 +753,13 @@ async def resolve_deviation_flag(
             lambda: db.table("briefs").update({"delivery_frozen": False})
             .eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
         )
+        # A flag raised since the check above had its hold undone by this release: put it back.
+        if await asyncio.to_thread(raised_deviation_open, db, asset_id):
+            await asyncio.to_thread(
+                lambda: db.table("briefs").update({"delivery_frozen": True})
+                .eq("asset_id", asset_id).is_("acknowledged_at", "null").execute()
+            )
+            held = []
 
     log.info("events.deviation_flag_resolved", item_id=item_id, resolution=payload.resolution, moc_id=moc_id)
     return {

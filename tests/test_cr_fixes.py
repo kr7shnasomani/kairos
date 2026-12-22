@@ -617,6 +617,20 @@ def test_dismissing_a_deviation_never_drafts_a_moc(monkeypatch):
     assert out["moc_id"] is None and not [w for w in db.writes if w[0] == "moc_items"]
 
 
+def test_a_flag_raised_while_another_is_being_resolved_keeps_the_briefs_held(monkeypatch):
+    """The release undid the hold of a flag raised between its check and its write."""
+    from api.models.event import DeviationFlagResolveRequest
+    from api.routers import events
+
+    db = _Scripted({"quarantine_items": [{"item_id": "i-1", "review_status": "pending", "asset_id": "P-1"}],
+                    "briefs": [{"brief_id": "b-1"}]})
+    db.is_ = lambda *_a: db
+    monkeypatch.setattr(events, "raised_deviation_open", lambda *_a, answers=iter([False, True]): next(answers))
+    out = asyncio.run(events.resolve_deviation_flag(
+        "i-1", DeviationFlagResolveRequest(resolution="disputed"), db, {"user_id": "u", "role": "engineer"}))
+    assert db.writes[-1] == ("briefs", "update", {"delivery_frozen": True}) and out["briefs_unfrozen"] == 0
+
+
 def test_reliability_may_open_the_deviation_resolve_route():
     """The route's role gate names reliability; it used to stop at engineer and admin, so the role
     allowed to promote could not resolve a deviation flag at all."""
