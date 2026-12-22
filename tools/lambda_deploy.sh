@@ -55,19 +55,25 @@ settings() { # function; the live settings as JSON, on a pipe only. A lambda one
     -v "$ROOT/backend:/app:ro" -e APP_ENV=development -e PYTHONPATH=/app --entrypoint python kairos-backend:local /lambda/settings.py "$1"
 }
 
-deploy() { # name, runtime, handler, memory, seconds, URL mode, layers...
+deploy() { # name, runtime, handler, memory, seconds, URL mode, role, layers...
   local name="kairos-$1" zip="fileb://$OUT/$1.zip" config env
   env=$(settings "$1") # before anything changes, so a failure leaves the function as it was
   config=(--function-name "$name" --runtime "$2" --handler "$3" --memory-size "$4" --timeout "$5"
-    --description "source $(cat "$OUT/source.sha")" --role "arn:aws:iam::$ACCOUNT:role/kairos-lambda" --environment file:///dev/stdin --layers "${@:7}")
+    --description "source $(cat "$OUT/source.sha")" --role "arn:aws:iam::$ACCOUNT:role/$7" --environment file:///dev/stdin --layers "${@:8}")
   # The log group comes first, so nothing is kept for ever by default.
   aws logs create-log-group --log-group-name "/aws/lambda/$name" 2> /dev/null || true
   aws logs put-retention-policy --log-group-name "/aws/lambda/$name" --retention-in-days 14
   # --query on every call: the full reply repeats the settings.
   if aws lambda get-function --function-name "$name" --query Configuration.FunctionArn > /dev/null 2>&1; then
-    aws lambda update-function-code --function-name "$name" --zip-file "$zip" --query CodeSize --output text > /dev/null
-    aws lambda wait function-updated-v2 --function-name "$name"
+    # Settings and libraries first: for a few seconds visitors meet a mix, and the old code ignores a setting or
+    # library it does not know, while new code without the ones it needs fails.
     printf %s "$env" | aws lambda update-function-configuration "${config[@]}" --query LastUpdateStatus --output text
+    aws lambda wait function-updated-v2 --function-name "$name"
+    # The description says which source is live (tools/sync_check.sh), so it must not name code that never arrived.
+    aws lambda update-function-code --function-name "$name" --zip-file "$zip" --query CodeSize --output text > /dev/null || {
+      aws lambda update-function-configuration --function-name "$name" --description "code upload failed" --query LastUpdateStatus --output text
+      exit 5
+    }
     aws lambda wait function-updated-v2 --function-name "$name"
   else
     printf %s "$env" | aws lambda create-function "${config[@]}" --architectures arm64 --zip-file "$zip" --query State --output text
@@ -92,6 +98,8 @@ access() { # function; a public address needs both permissions, each limited to 
 
 NEW_ROLE=0
 role kairos-lambda lambda.amazonaws.com "$ARN:function:kairos-*" "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:%s:%s:log-group:/aws/lambda/kairos-*:*"},{"Effect":"Allow","Action":"dsql:DbConnect","Resource":"arn:aws:dsql:%s:%s:cluster/*"}]}' "$AWS_REGION" "$ACCOUNT" "$AWS_REGION" "$ACCOUNT")"
+# The connector may only write its own log: it calls the API over the web, never AWS.
+role kairos-connector lambda.amazonaws.com "$ARN:function:kairos-connector" "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:%s:%s:log-group:/aws/lambda/kairos-connector:*"}]}' "$AWS_REGION" "$ACCOUNT")"
 role kairos-wake scheduler.amazonaws.com "arn:aws:scheduler:$AWS_REGION:$ACCOUNT:schedule-group/default" \
   "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"%s:function:kairos-wake"}]}' "$ARN")"
 role kairos-wake-copies lambda.amazonaws.com "$ARN:function:kairos-wake" "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:%s:%s:log-group:/aws/lambda/kairos-wake:*"},{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"%s:function:kairos-api"}]}' "$AWS_REGION" "$ACCOUNT" "$ARN")"
@@ -102,7 +110,7 @@ ADAPTER=$(layer adapter)
 NATIVE=$(layer native)
 PYTHON=$(layer python)
 OPA=$(layer opa)
-deploy connector provided.al2023 bootstrap 256 30 BUFFERED "$ADAPTER"
+deploy connector provided.al2023 bootstrap 256 30 BUFFERED kairos-connector "$ADAPTER"
 # The API and the server's Celery worker call the connector there, so both read its address from the one list.
 if [ "$AUTH" = NONE ]; then
   connector=$(aws lambda get-function-url-config --function-name kairos-connector --query FunctionUrl --output text)
@@ -110,7 +118,7 @@ if [ "$AUTH" = NONE ]; then
 elif [ "$AUTH" = AWS_IAM ]; then
   store_put server GO_CONNECTOR_URL < /dev/null
 fi
-deploy api python3.12 run.sh 1769 100 RESPONSE_STREAM "$ADAPTER" "$NATIVE" "$PYTHON" "$OPA"
+deploy api python3.12 run.sh 1769 100 RESPONSE_STREAM kairos-lambda "$ADAPTER" "$NATIVE" "$PYTHON" "$OPA"
 
 # A copy answers one request at a time and a browser sends six at once, so 30 is five people loading a page
 # together. It also caps the cost of a flood. Redis is no limit: a copy holds a connection for a few ms only.
@@ -135,4 +143,12 @@ aws scheduler "$verb" --name kairos-wake --schedule-expression 'rate(5 minutes)'
 # The same call as kairos-wake makes, so a copy that cannot start fails this script and not the next visitor.
 failed=$(aws lambda invoke --function-name kairos-api --payload '{}' --cli-binary-format raw-in-base64-out --query FunctionError --output text /dev/null)
 [ "$failed" = None ] || { echo "kairos-api does not start: aws logs tail /aws/lambda/kairos-api" >&2; exit 5; }
+
+# Every library change leaves a version behind for good. The functions use the newest; two older ones stay beside it.
+for name in adapter native python opa; do
+  for old in $(aws lambda list-layer-versions --layer-name "kairos-$name" --query 'LayerVersions[3:].Version' --output text); do
+    aws lambda delete-layer-version --layer-name "kairos-$name" --version-number "$old" ||
+      echo "warning: kairos-$name version $old was not deleted; the deploy itself succeeded" >&2
+  done
+done
 echo "done"

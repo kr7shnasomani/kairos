@@ -8,6 +8,7 @@ import { getKnowledgeGraph, isNotFound } from "@/lib/api";
 import { useFetch, type FetchState } from "@/lib/use-fetch";
 import type { KnowledgeGraphData } from "@/lib/types";
 import { Skeleton } from "@/components/skeleton";
+import { useIsDemo } from "@/components/use-role";
 import { cn, nowMs } from "@/lib/utils";
 import { plural } from "@/lib/labels";
 import { GraphLegend, RelationshipList } from "./_components/legend";
@@ -34,9 +35,9 @@ function GraphWorkspace() {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  // No default asset: the page opens empty and the person picks one, as on RCA. Loading a graph
-  // nobody asked for spent a query and showed a spinner on every visit.
-  const assetId = (params.get("asset") ?? "").trim().toUpperCase();
+  // The demo opens on an asset with a full graph. A real account picks its own: which one matters is not ours to guess.
+  const isDemo = useIsDemo();
+  const assetId = (params.get("asset") ?? (isDemo ? EXAMPLE_ASSETS[0] : "")).trim().toUpperCase();
   const asOfParam = params.get("as_of") ?? "";
   const asOf = DAY.test(asOfParam) ? asOfParam : "";
 
@@ -96,13 +97,8 @@ function GraphWorkspace() {
         <div className="border-b border-line p-4 sm:border-b-0 sm:border-r">
           <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Connected knowledge</p>
           <div className="mt-1 flex h-[1lh] items-center text-title font-semibold text-ink">{summary(plural(graphData?.nodes.length ?? 0, "node"))}</div>
-          {/* A filtered view has to say it is filtered. The backend withholds facts sourced from
-              test/sweep artifacts, and stating the count keeps the denominator auditable. */}
-          <p className="mt-1 text-label text-muted">
-            {graphData && graphData.excluded_test_documents > 0
-              ? `${graphData.excluded_test_documents} test ${graphData.excluded_test_documents === 1 ? "document" : "documents"} hidden`
-              : "Assets, documents, events and people"}
-          </p>
+          {/* Files left by tests are not drawn; the Documents page says how many the vault holds. */}
+          <p className="mt-1 text-label text-muted">Assets, documents, events and people</p>
         </div>
         <div className="p-4">
           <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Relationships</p>

@@ -44,6 +44,22 @@ describe("ExtractionPanel", () => {
     expect(screen.getByText("Low-confidence entity: 'HE301X'")).toBeInTheDocument();
   });
 
+  it.each([
+    [2000, 14300, true],
+    [900, 900, false],
+    [null, null, false],
+  ])("says when a document was read in part (%s of %s)", async (characters_read, characters_total, shown) => {
+    mocks.getDocumentExtraction.mockResolvedValue({
+      source: "live",
+      data: { document_id: "DOC-1", extraction_model: "x", graph_edges_created: 0, extraction_path: "native", handwriting_suspect: false, entities: [], review_items: [], characters_read, characters_total },
+    });
+    render(<ExtractionPanel documentId="DOC-1" />);
+
+    await screen.findByText("Extraction found no entities in this document.");
+    if (shown) expect(screen.getByTestId("read-in-part")).toHaveTextContent("first 2,000 of 14,300 characters");
+    else expect(screen.queryByTestId("read-in-part")).not.toBeInTheDocument();
+  });
+
   it("is honest when nothing was linked", async () => {
     mocks.getDocumentExtraction.mockResolvedValue({
       source: "live",

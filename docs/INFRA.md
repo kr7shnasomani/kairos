@@ -1,6 +1,6 @@
 # Running Kairos locally
 
-Containers, ports, stores and commands. For the live server see [`DEPLOY.md`](./DEPLOY.md), for tests [`TESTS.md`](./TESTS.md).
+Containers, ports, stores and commands. For the live site, prices and free limits see [`DEPLOY.md`](./DEPLOY.md), for tests [`TESTS.md`](./TESTS.md).
 
 ## Start
 
@@ -12,6 +12,19 @@ make dev               # build and start everything
 
 The tables, the files and the people are on AWS, with no local version. Fill `DSQL_ENDPOINT`, `DSQL_USER=admin`, `S3_VAULT_HOST`, `COGNITO_USER_POOL_ID` and
 `COGNITO_CLIENT_ID` in `.env` ([DATABASE.md](./DATABASE.md#aurora-dsql)). When the sign-in runs out, pages answer with errors: run the `eval` line and `make dev` again.
+
+### First time on AWS
+
+Skip this if the stores exist already. It makes three of your own, with your own AWS sign-in:
+
+1. **Tables.** Create an Aurora DSQL cluster in the AWS console and put its address in `DSQL_ENDPOINT`. Then run `make init-dsql`.
+2. **Files.** `tools/vault_bucket.sh YOUR-BUCKET http://localhost:3000` makes the bucket and prints `S3_VAULT_HOST`.
+3. **Sign-in.** `tools/user_pool.sh` makes the user pool and prints `COGNITO_USER_POOL_ID` and `COGNITO_CLIENT_ID`.
+
+The two scripts end by giving the live site's AWS roles access. Before the first deploy those roles do not exist, so each script stops there with `NoSuchEntity`. Your own
+machine does not need them. Run both again after the first deploy.
+
+### Fill the stores
 
 🛑 **The next commands write to the AWS, Neo4j and Qdrant stores named in `.env`.** Run them only on stores of your own.
 

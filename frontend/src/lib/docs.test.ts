@@ -87,6 +87,20 @@ describe("the published documents", () => {
     },
   );
 
+  // A link to a source file goes to GitHub without being looked up, so a dead one has to fail here.
+  it.skipIf(!existsSync(path.resolve(process.cwd(), "..", "backend")))("link only to files that are in the repository", async () => {
+    delete process.env.KAIROS_DOCS_DIR;
+    const { listDocs, getDoc } = await import("./docs");
+    const { resolveHref } = await import("./markdown");
+    const slugs = new Set(listDocs().map((d) => d.slug));
+    const files = listDocs().flatMap((d) =>
+      [...getDoc(d.slug)!.source.matchAll(/\]\(([^)\s]+)\)/g)]
+        .map(([, href]) => resolveHref(href, { file: d.file, slugs, diagrams: new Set() }).href)
+        .flatMap((href) => /\/kairos\/blob\/main\/([^#]+)/.exec(href)?.[1] ?? []));
+    expect(files.length).toBeGreaterThan(5);
+    expect(files.filter((f) => !existsSync(path.resolve(process.cwd(), "..", f)))).toEqual([]);
+  });
+
   it.skipIf(!existsSync(path.resolve(process.cwd(), "..", "docs")))("list every page of the website in FRONTEND.md", () => {
     const listed = readFileSync(path.resolve(process.cwd(), "..", "docs", "FRONTEND.md"), "utf8");
     const pages = readdirSync(path.resolve(process.cwd(), "src", "app"), { recursive: true, encoding: "utf8" })

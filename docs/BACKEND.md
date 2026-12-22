@@ -73,7 +73,7 @@ All logic is in `backend/api/services`. Each file opens with what it is for; thi
 |---|---|
 | Finding | `search_service` (joins the three searches), `search_engine` (Elasticsearch), `vector_store` (Qdrant), `graph` (Neo4j) |
 | Answering | `llm` (answers and the safety check), `model_providers` (which models, in what order), `rca_agent`, `moc_draft` |
-| Reading documents | `ocr`, `ocr_gate`, `ner` (names and tags in text), `pid` (drawings), `topology` (checked drawings), `forms`, `whisper` (speech), `uploads` |
+| Reading documents | `ocr`, `ocr_gate`, `ner` (names and tags in the first 2,000 characters; the document page says "read in part" when there is more, and search always covers the whole text), `pid` (drawings), `topology` (checked drawings), `forms`, `whisper` (speech), `uploads` |
 | Events and briefs | `event_bus` (duplicates, hourly limit), `brief_engine`, `timeline` |
 | Governance | `compliance`, `sla_service`, `circuit_breaker`, `supply_chain`, `timestamp_alignment` |
 | Plant overview | `coverage`, `ot_coverage`, `cross_site` |
@@ -84,11 +84,12 @@ All logic is in `backend/api/services`. Each file opens with what it is for; thi
 With an asset, the graph is read first to find every linked document. Then Elasticsearch and Qdrant run together. Results are merged by rank (a document found twice moves up) and sorted by authority first: a
 regulation stays above a shift note. Replaced documents are left out unless the caller gives a past date (`as_of`).
 
-- **Merging by rank:** each result scores `1 / (60 + rank)` per search, and the scores add up. The raw scores of the two searches cannot be compared.
+- **Merging by rank:** each document scores `1 / (60 + rank)` per search, once, at its best passage, and the scores add up. The raw scores of the two searches cannot be compared.
 - **Same authority:** the asset's own documents come before ones only linked to it.
 - **Same document found twice:** the more trusted record wins, but the longest text is kept, so the answer is not lost.
 - **Links that state nothing** ("this document mentions that person") widen the search but never take a place in the results.
-- **A past date:** three times as many results are fetched, then documents dated later are dropped. One with no date is kept.
+- **A past date:** three times as many results are fetched, then documents dated later are dropped. One with no date is kept and marked "date unknown". A replaced document comes back only if its replacement is dated after the chosen date (or was filed after it, when the replacement has no date).
+- **Status and date** come from the `documents` table, not the search copies. The model gets both with each source, and must say when one is superseded.
 - **If the graph fails,** the search covers only documents filed under the asset.
 
 ### Answers and the safety check
@@ -162,7 +163,7 @@ Each step is tried up to five times, except for a file that is wrong in itself (
 | PDF | Its own text. Pages that are pictures go to the model. Up to 100 pages |
 | Pictures | The model |
 
-Other types are stored but not read. A file over a limit goes to a person; it is never cut short without saying so.
+Other types are stored but not read. A file over a limit goes to a person; it is never cut short without saying so. Text over about 1.9 million characters is refused with "split it", because Temporal cannot carry more between steps.
 
 For a scan, the confidence is the model's own, per piece of text. A page that cannot be read after three tries holds the whole document. A picture sent to NVIDIA must be under 180,000 characters once encoded, so `image_utils` shrinks it first.
 The reading model uses NVIDIA's `/v1/cv/` address, not the chat one. If NVIDIA changes its reply, the log says `ocr.detections_unparsed`.
@@ -171,7 +172,7 @@ When the names model gives no usable confidence, the name gets 0.5, which sends 
 
 ### Drawings
 
-`pid` asks a vision model for the equipment, valves, instruments and isolation points on a drawing. If that fails, a stored example is used and marked `topology_source: "demo_fixture"`; the website must show that.
+`pid` asks a vision model for the equipment, valves, instruments and isolation points on a drawing. If the model fails three tries, a stored example is used and marked `topology_source: "demo_fixture"`; the website must show that. The example then stays with that drawing.
 
 Nothing on a drawing counts until an engineer has confirmed it, part by part (`topology`). A drawing is ready when every isolation point and instrument loop is confirmed and none is disputed. Permits, tag-out briefs and the Copilot read drawings
 only through `trusted_topology`, which leaves out examples, replaced drawings and drawings of another site.
@@ -185,8 +186,10 @@ website is built with `NEXT_PUBLIC_STORAGE_URL`, as the live one is.
 
 ## Interviews
 
-`POST /elicitation/trigger` starts `MicroInterviewWorkflow`, which writes three to seven questions from what the graph lacks. If no model answers, it uses four fixed ones. Answers go to quarantine through
+`POST /elicitation/trigger` starts `MicroInterviewWorkflow`, which writes three to seven questions around the documents already on file for the asset, verified or not. If no model answers, it uses four fixed ones. Answers go to quarantine through
 `StoreElicitationResponseWorkflow`.
+
+A retiring expert's questions (`offboarding`) come from the documents on file for a kind of equipment, in the expert's own plant only: the real one or the showcase.
 
 ## Background jobs
 
@@ -221,10 +224,10 @@ An event is marked as seen only after everything else worked (`mark_seen` comes 
 
 ## Governance
 
-- **Circuit breaker:** stops the graph taking new facts about a kind of equipment when people correct far more than usual: this week's corrections are over two standard deviations above the weeks before.
+- **Circuit breaker:** stops the graph taking new facts about a kind of equipment when people correct far more than usual: this week's corrections are over two standard deviations above the weeks before. The deviation counts as at least one, so a quiet kind of equipment does not stop on two corrections.
 - **Model check** (`run_model_gate`): scores the names model on confirmed examples and fails it if any type got worse than the last valid run. A run where the model did not answer is marked as not valid. It only reports, unless `MODEL_GATE_ENFORCE` is on.
-- **Failed advice** (`attribution`): flags a repair for review only when three things hold: the sensors did not recover (or, with no sensors, the closing note says it ran normally and it still failed again), the failure is of the same family, and the closing notes show the work was done.
-- **Clocks** (`timestamp_alignment`): compares the same event as reported by two systems. It never compares an event's date with its upload date, which would flag every old document. It only reports, unless `TIMESTAMP_DRIFT_ENFORCE` is on.
+- **Failed advice** (`attribution`): flags a repair for review only when three things hold: the sensors did not recover (or, with no sensors, the closing note says it ran normally and it still failed again), the failure is of the same family, and the closing notes show the work was done. The repair it judges is the asset's previous work order, not the new one. A work order reported again when it closes is not a new failure, so it starts no check. "Recovered" means the readings between the repair and the new failure match those from 15 to 30 days before the repaired work order was opened. With no closing notes it says `not_enough_evidence`.
+- **Clocks** (`timestamp_alignment`): compares the same event as reported by two systems. It never compares an event's date with its upload date, which would flag every old document. Clocks more than `TIMESTAMP_DRIFT_TOLERANCE_MINUTES` (2) apart are listed; keep that below the 5 and 10 minute windows that pair events. It only reports, unless `TIMESTAMP_DRIFT_ENFORCE` is on.
 - **Patterns between sites** (`cross_site`): the same family of failure on the same kind of equipment over 180 days. It returns counts only, no text and no names.
 
 ## Test data and personal data

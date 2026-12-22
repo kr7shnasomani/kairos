@@ -78,7 +78,7 @@ def _fake_search(monkeypatch, hits, aliases=()):
         def __init__(self, *a, **k):
             pass
 
-        async def get_verified_topology_for_asset(self, _tag):
+        async def get_verified_topology_for_asset(self, _tag, aliases=()):
             return []
 
     monkeypatch.setattr(search_router, "GraphService", _Graph)
@@ -211,6 +211,24 @@ def test_document_text_is_escaped_and_cannot_forge_a_header_or_close_its_tag():
     assert "<query>" not in block
     assert "[Source 9" not in block
     assert 'document_id="D&quot;1"' in block
+
+
+async def test_the_model_and_the_card_are_told_a_source_is_superseded_and_when_it_is_dated(monkeypatch):
+    """A past-date answer could quote a replaced limit with nothing saying so, to the model or the reader."""
+    old, undated = _hit("DOC-OLD", "HE-302", 3), _hit("DOC-UNDATED", "HE-302", 3)
+    old.status, old.occurred_at = "superseded", "2020-06-01T00:00:00+00:00"
+    _fake_search(monkeypatch, [old, undated], aliases=[{"alias": "Big Exchanger", "canonical_asset_id": "HE-302"}])
+    evidence, _, _ = await search_router._server_evidence(
+        SynthesizeRequest(query="history of HE-302", as_of="2022-01-01"), settings, None, None, None, None,
+    )
+    assert [(e["status"], e["occurred_at"]) for e in evidence[:2]] == [("superseded", old.occurred_at), ("active", None)]
+
+    llm = LLMService(settings)
+    first, second, register = llm._format_context(evidence).split("\n</document>\n")
+    assert 'date="2020-06-01" status="superseded">' in first
+    assert 'date="unknown">' in second and "status=" not in second
+    assert "date=" not in register  # an alias register is not a dated document
+    assert 'status="superseded"' in llm._build_synthesis_prompt("q", "").system
 
 
 def test_instructions_ride_in_the_system_message_not_the_document_channel():

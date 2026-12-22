@@ -201,7 +201,7 @@ def build_showcase(assets: list[Asset], anchor: datetime, demo_user_id: str, doc
                 "outgoing_shift_lead_id": PERSON[out_l].name, "incoming_shift_lead_id": PERSON[in_l].name,
                 "handover_time": _iso(when),
             }, when)
-    # Compound events: one physical happening seen by two systems. Three keep close clocks, three drift.
+    # Compound events: one physical happening seen by two systems. The gaps run from minutes to two hours, all past the drift tolerance.
     for i, drift_min in enumerate((3, 5, 12, 74, 92, 118)):
         a = rng.choice(rotating)
         n_comp += 1
@@ -235,11 +235,6 @@ def build_showcase(assets: list[Asset], anchor: datetime, demo_user_id: str, doc
                                 "description": DESC["BEARING-FAIL"], "priority": "high",
                                 "assigned_technician_id": PERSON["tech-1"].name,
                                 "occurred_at": _iso(now - timedelta(hours=11))}),
-        ("/events/ptw", {"source_system": "PTW_WORKFLOW", "site_id": SITE_A, "ptw_id": _wid("PTW", 800),
-                         "work_area": "CDU pump house",
-                         "asset_ids": [by_tag["P-1101A"].asset_id, by_tag["XV-1101"].asset_id, by_tag["XV-1102"].asset_id],
-                         "ptw_type": "isolation", "issuing_engineer_id": demo_user_id,
-                         "occurred_at": _iso(now - timedelta(hours=2, minutes=40))}),
         ("/events/ptw", {"source_system": "PTW_WORKFLOW", "site_id": SITE_A, "ptw_id": _wid("PTW", 801),
                          "work_area": "HDT compressor house",
                          "asset_ids": [by_tag["K-2101A"].asset_id, by_tag["XV-2101"].asset_id],

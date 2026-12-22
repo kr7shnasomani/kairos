@@ -34,7 +34,7 @@ describe("nav rail", () => {
     render(<SidebarContent role="engineer" user={null} actions={actions} />);
     fireEvent.click(screen.getByRole("button", { name: "Search workspace" }));
     fireEvent.click(screen.getByRole("button", { name: "Ingest document" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open user menu" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Open user menu, / }));
     expect(actions.onSearch).toHaveBeenCalledOnce();
     expect(actions.onCreate).toHaveBeenCalledOnce();
     expect(actions.onOpenUser).toHaveBeenCalledOnce();

@@ -22,6 +22,10 @@ const DOC_TYPES = [
 
 const TERMINAL_STAGES: DocumentPipelineStage[] = ["complete", "review_required", "rejected", "failed"];
 
+// Asked every 2 seconds for 5 minutes. A read that stalled used to be asked about for as long as the tab was open.
+const POLL_MS = 2000;
+const MAX_POLLS = 150;
+
 const STAGE_ORDER: DocumentPipelineStage[] = ["queued", "ocr", "ner", "graph_linking", "indexing", "complete"];
 const STAGE_LABEL: Record<DocumentPipelineStage, string> = {
   queued: "Queued", ocr: "OCR extraction", ner: "Entity extraction",
@@ -53,6 +57,7 @@ export default function IngestPage() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DocumentIngestResponse | null>(null);
   const [status, setStatus] = useState<DocumentStatus | null>(null);
+  const [pollStopped, setPollStopped] = useState(false);
 
   const canIngest = visibleTo(RESOLVE_ROLES, role);
   // Levels 1 to 3 need reliability or admin; the backend caps anyone else to 4, so do not offer them.
@@ -63,10 +68,12 @@ export default function IngestPage() {
   const levels = canAssert ? [1, 2, 3, 4, 5] : [4, 5];
   const level = levels.includes(Number(authority)) ? authority : "4";
 
-  // Poll the pipeline status until it reaches a terminal stage.
+  // Poll the pipeline status until it reaches a terminal stage or the limit; "Check again" restarts it.
   useEffect(() => {
-    if (!result?.document_id) return;
+    if (!result?.document_id || pollStopped) return;
     let alive = true;
+    let polls = 0;
+    let timer: ReturnType<typeof setTimeout>;
     const id = result.document_id;
     const tick = async () => {
       try {
@@ -81,11 +88,12 @@ export default function IngestPage() {
         // the timeline mid-pipeline. Keep polling on the same cadence instead.
         if (!alive) return;
       }
-      setTimeout(tick, 2000);
+      if (++polls >= MAX_POLLS) setPollStopped(true);
+      else timer = setTimeout(tick, POLL_MS);
     };
     tick();
-    return () => { alive = false; };
-  }, [result]);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [result, pollStopped]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -93,6 +101,7 @@ export default function IngestPage() {
     setBusy(true);
     setError(null);
     setStatus(null);
+    setPollStopped(false);
     try {
       const fd = new FormData();
       fd.append("file", file);
@@ -259,7 +268,7 @@ export default function IngestPage() {
             <p className="mt-2 text-caption text-muted">
               {result.status === "duplicate"
                 ? "This exact file is already in the vault, so it was not stored again."
-                : "Stored unchanged and queued for extraction. Progress updates on the right."}
+                : "Stored unchanged and queued for extraction. Progress shows under Pipeline status."}
             </p>
             {result.authority_capped && (
               <p role="status" data-testid="ingest-authority-capped" className="mt-3 rounded-lg border border-line bg-surface-2 p-3 text-caption text-ink">
@@ -288,6 +297,14 @@ export default function IngestPage() {
                 ? <Timeline events={timelineEvents} />
                 : <p className="text-body text-muted">Waiting for the first pipeline update…</p>}
             </div>
+            {pollStopped && (
+              <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                <p className="min-w-0 flex-1 basis-64 text-caption text-muted">
+                  Not finished after 5 minutes, so this page stopped checking. The file is safe in the vault, and reading it may still be under way.
+                </p>
+                <Button onClick={() => setPollStopped(false)}>Check again</Button>
+              </div>
+            )}
             {status?.stage === "failed" && status.details && (
               <p className="mt-2 text-caption text-muted">{status.details}</p>
             )}

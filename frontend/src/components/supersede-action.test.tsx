@@ -63,6 +63,8 @@ describe("SupersedeAction", () => {
     submitReplacement();
 
     expect(await screen.findByText(/Awaiting MoC approval/)).toBeInTheDocument();
+    // Who the API lets approve: a reliability engineer was named here and refused there.
+    expect(screen.getByText(/must be approved by an engineer or admin/)).toBeInTheDocument();
     expect(screen.getByText("MOC-AB12CD34")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "the MoC page" })).toHaveAttribute("href", "/governance/moc/MOC-AB12CD34");
     expect(screen.queryByText(/superseded\.$/)).not.toBeInTheDocument();

@@ -107,10 +107,19 @@ class DeviationFlagEvent(BaseModel):
     description: FreeText
     affected_topology_path: OptionalFreeText = None
 
+    @field_validator("description")
+    @classmethod
+    def _not_a_drawing_record(cls, value: str) -> str:
+        # The text becomes the review item's whole `content`, and a drawing's stored topology is found by
+        # this prefix: a note that began with it was read as that drawing, valves and all.
+        if value.startswith("PID_TOPOLOGY_MANIFEST:"):
+            raise ValueError("The description cannot start with PID_TOPOLOGY_MANIFEST:")
+        return value
+
 
 class DeviationFlagResolveRequest(BaseModel):
     resolution: str = Field(..., description="'promoted' or 'disputed'")
-    moc_warranted: bool = False
+    moc_warranted: bool = Field(False, description="ignored on a dismissal")
     notes: OptionalFreeText = None
 
 

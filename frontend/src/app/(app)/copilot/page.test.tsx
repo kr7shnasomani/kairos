@@ -65,4 +65,31 @@ describe("CopilotPage", () => {
     expect(screen.queryByText(/OLD ANSWER/)).not.toBeInTheDocument();
     expect(screen.getByText(/NEW ANSWER/)).toBeInTheDocument();
   });
+
+  it("sends one retry for a double click, and starts it without the text of the first try", async () => {
+    let fail: (e: Error) => void = () => {};
+    let stream: (text: string) => void = () => {};
+    vi.mocked(synthesize).mockReset()
+      .mockImplementationOnce((_q, _at, onSources, onText) => {
+        onSources?.({ ...answer(""), is_synthesizing: true });
+        stream = onText!;
+        return new Promise<CopilotAnswer>((_, reject) => { fail = reject; });
+      })
+      .mockImplementation((_q, _at, onSources) => {
+        onSources?.({ ...answer(""), is_synthesizing: true });
+        return new Promise<CopilotAnswer>(() => {});
+      });
+    render(<CopilotPage />);
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(SUGGESTIONS[0]!.slice(0, 20)) }));
+    await act(async () => stream("FIRST TRY TEXT"));
+    expect(screen.getByText(/FIRST TRY TEXT/)).toBeInTheDocument();
+    await act(async () => fail(new Error("The stream broke.")));
+
+    const retry = screen.getByRole("button", { name: "Retry" });
+    // One act: both clicks land before the page is drawn again.
+    act(() => { retry.click(); retry.click(); });
+
+    expect(synthesize).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/FIRST TRY TEXT/)).not.toBeInTheDocument();
+  });
 });

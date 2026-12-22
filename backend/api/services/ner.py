@@ -32,7 +32,7 @@ _NIM_NER_CONCURRENCY = 4
 _NIM_NER_ATTEMPTS = 3
 _NIM_NER_BACKOFF_S = 2.0
 # Characters of a document sent to NER, and the chunk size they are split into (see _extract_via_nim).
-_NER_TEXT_BUDGET = 2000
+NER_TEXT_BUDGET = 2000
 _NER_CHUNK_CHARS = 700
 
 
@@ -213,14 +213,14 @@ class NERService:
         return self._regex_fallback(text)
 
     async def _extract_via_nim(self, text: str) -> dict[str, Any] | None:
-        """NER over the first `_NER_TEXT_BUDGET` characters, in chunks merged into one result.
+        """NER over the first `NER_TEXT_BUDGET` characters, in chunks merged into one result.
 
         The hosted NER model generates slowly, and a dense document needs a long entity list: on
         2026-09-13 a 2,000-character work-order CSV timed out at 120 s on three attempts running, while
         its two halves answered in ~40 s each and found more entities between them. Chunks run
         concurrently, capped by `_nim_slot`. Only when every chunk fails does the caller fall back to regex.
         """
-        chunks = _chunk_text(text[:_NER_TEXT_BUDGET], _NER_CHUNK_CHARS)
+        chunks = _chunk_text(text[:NER_TEXT_BUDGET], _NER_CHUNK_CHARS)
         results = await asyncio.gather(*(self._extract_chunk_via_nim(chunk) for chunk in chunks))
         succeeded = [result for result in results if result is not None]
         if not succeeded:

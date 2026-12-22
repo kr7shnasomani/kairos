@@ -6,7 +6,7 @@ name: Dependency audit
 # nothing was checking dependencies at the moment they change. Dependabot security updates do open
 # PRs when an advisory lands, but that is reactive and arrives after the merge. This runs on the
 # push and on the PR, so a dependency bump that introduces a known CVE is visible before it lands
-# rather than in an alert afterwards.
+# rather than in an alert afterwards. A weekly run catches advisories published since.
 #
 # Scope: known vulnerabilities only. CodeQL covers the code; this covers what the code depends on.
 
@@ -31,8 +31,10 @@ on:
       - 'frontend/package.json'
       - 'frontend/package-lock.json'
       - '.github/workflows/deps-audit.yml'
-  # Lets you re-run against current advisory data without touching a manifest — a dependency does
-  # not have to change for it to become vulnerable.
+  # Every Monday, against current advisory data: a dependency does not have to change for it to
+  # become vulnerable. GitHub emails a failed run to whoever last edited this schedule.
+  schedule:
+    - cron: "41 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -53,10 +55,10 @@ jobs:
       # Audits the pinned manifest rather than a resolved environment: the manifest is what the
       # image builds from, so that is the thing whose CVEs actually ship.
       #
-      # No advisories are ignored. Do not add an --ignore-vuln without a reason on the same line.
+      # Do not add an --ignore-vuln without a reason on the same line, and remove it once a fix is out.
       - name: Audit backend/requirements.txt
         run: |
-          pip-audit --requirement backend/requirements.txt --require-hashes --disable-pip --strict --progress-spinner off
+          pip-audit --requirement backend/requirements.txt --require-hashes --disable-pip --strict --progress-spinner off --ignore-vuln CVE-2026-137940 # Pillow ImageMath, which nothing here calls; no fixed version yet
 
   node:
     name: npm audit (frontend)

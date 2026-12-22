@@ -5,7 +5,9 @@ The regression that matters is `test_brownfield_asset_can_now_be_attributed` —
 `genuine_failure` was unreachable on every uninstrumented asset.
 """
 
-from workers.attribution import _attribute, _classify_attestation
+import pytest
+from workers import attribution
+from workers.attribution import _attribute, _classify_attestation, previous_work_order
 
 _SAME_FAMILY = {"matched": True}
 _DIFF_FAMILY = {"matched": False}
@@ -103,3 +105,136 @@ def test_negative_wording_wins_over_positive():
 def test_empty_notes_are_inconclusive():
     assert _classify_attestation("")["reason"] == "no_close_notes"
     assert _classify_attestation("   ")["conclusive"] is False
+
+
+# ── Which work order is judged ───────────────────────────────────────────────
+
+def _wo(event_id, number, code="SEAL-LEAK", notes=None):
+    return {"event_id": event_id, "payload": {"work_order_id": number, "failure_code": code, "close_notes": notes}}
+
+
+def test_the_previous_work_order_is_the_latest_one_and_its_closeout_report():
+    assert previous_work_order([]) is None
+    assert previous_work_order([_wo("E3", "WO-2"), _wo("E1", "WO-1", notes="Replaced seal")]) == "E3"
+    # Reported again at closeout: the report with the notes, whichever came first.
+    assert previous_work_order([_wo("E3", "WO-2"), _wo("E2", "WO-2", notes="Replaced seal"), _wo("E1", "WO-1")]) == "E2"
+
+
+def test_the_closeout_of_an_older_work_order_is_not_a_new_failure():
+    """WO-1 opens, WO-2 opens and closes, WO-1 closes: WO-2's repair was blamed for a failure that came first."""
+    import asyncio
+
+    from api.models.event import WorkOrderEvent
+    from api.routers.events import _repair_before
+
+    class Db:
+        """Applies the filters on the work order number and the event id; the rest pass."""
+
+        def __init__(self, rows):
+            self.stored = rows
+
+        def table(self, _name):
+            self.rows = self.stored
+            return self
+
+        def filter(self, column, op, value):
+            if "->>" in column:
+                self.rows = [r for r in self.rows if (r["payload"]["work_order_id"] == value) == (op == "eq")]
+            elif column == "event_id":
+                self.rows = [r for r in self.rows if (r["event_id"] == value) == (op == "eq")]
+            return self
+
+        def eq(self, column, value):
+            return self.filter(column, "eq", value)
+
+        def neq(self, column, value):
+            return self.filter(column, "neq", value)
+
+        def __getattr__(self, _name):
+            return lambda *_a, **_k: self
+
+        def execute(self):
+            return type("R", (), {"data": self.rows})()
+
+    def judged(rows, number):
+        report = WorkOrderEvent(event_id="E4", source_system="SAP_PM", site_id="S", work_order_id=number,
+                                asset_id="P-1", failure_code="SEAL-LEAK", description="d")
+        return asyncio.run(_repair_before(Db(rows), report))
+
+    stored = [_wo("E3", "WO-2", notes="Replaced seal"), _wo("E2", "WO-2"), _wo("E1", "WO-1")]
+    assert judged(stored, "WO-1") is None
+    assert judged(stored, "WO-3") == "E3"
+    assert judged([_wo("E4", "WO-3"), *stored], "WO-3") == "E3"  # its own row, stored just before, is no earlier report
+
+
+def _evaluate(monkeypatch, *rows):
+    class Q:
+        def __init__(self, found):
+            self.found, self.one = found, False
+
+        def eq(self, _c, value):
+            return Q([r for r in self.found if r["event_id"] == value])
+
+        def in_(self, _c, values):
+            return Q([r for r in self.found if r["event_id"] in values])
+
+        def single(self):
+            self.one = True
+            return self
+
+        def __getattr__(self, _name):
+            return lambda *_a, **_k: self
+
+        def execute(self):
+            return type("R", (), {"data": self.found[0] if self.one else self.found})()
+
+    asked = []
+    monkeypatch.setattr(attribution, "_db", lambda: type("DB", (), {"table": lambda self, _n: Q(list(rows))})())
+    monkeypatch.setattr(attribution, "_check_telemetry_baseline", lambda _a, repair, again: asked.append((repair, again)) or _UNINSTRUMENTED)
+    out = attribution.evaluate_outcome("NEW", "P-1", "OLD")
+    assert asked == [("OLD", "NEW")]
+    return out
+
+
+def test_the_earlier_repair_is_judged_not_the_new_work_order(monkeypatch):
+    """The new work order has only just been opened. Its closeout was read, so nothing was ever found."""
+    verified = "Replaced seal. Ran at design load, no abnormal vibration."
+    assert _evaluate(monkeypatch, _wo("NEW", "WO-2"), _wo("OLD", "WO-1", notes=verified))["action"] == "flagged_for_review"
+    assert _evaluate(monkeypatch, _wo("NEW", "WO-2", "MOTOR-TRIP"), _wo("OLD", "WO-1", notes=verified))["action"] == "no_action"
+
+
+def test_a_repair_with_no_closeout_notes_is_not_judged(monkeypatch):
+    assert _evaluate(monkeypatch, _wo("NEW", "WO-2"), _wo("OLD", "WO-1"))["action"] == "not_enough_evidence"
+
+
+NORMAL, HIGH = [2.0, 2.1, 1.9, 2.0, 2.1, 1.9], [6.0, 6.1, 5.9, 6.0, 6.1, 5.9]
+
+
+@pytest.mark.parametrize("before, after, failed", [
+    (NORMAL, HIGH, True),    # never recovered: its own readings after the repair looked steady, so it passed as fine
+    (NORMAL, NORMAL, False),
+    (NORMAL, [None, "Bad", *HIGH], True),  # a sensor fault comes back as a word
+    (NORMAL, HIGH[:2], None),              # too few readings to say
+])
+def test_the_readings_after_a_repair_are_compared_with_those_from_before_the_failure(monkeypatch, before, after, failed):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    opened, repaired, again = (datetime(2026, 11, day, tzinfo=UTC) for day in (5, 8, 20))
+    windows = []
+
+    async def coverage(_self, _asset):
+        return {"has_direct_sensors": True, "sensor_tags": ["VT-1"]}
+
+    def query(_url, params, **_k):
+        windows.append((params["from"][:10], params["to"][:10]))
+        values = before if len(windows) == 1 else after
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": [{"value": v} for v in values], "mock": False})
+
+    monkeypatch.setattr("api.services.ot_coverage.OtCoverageService.asset_coverage", coverage)
+    monkeypatch.setattr(attribution, "_db", lambda: None)
+    monkeypatch.setattr(attribution, "_repair_times", lambda *_a: (opened, repaired, again))
+    monkeypatch.setattr(attribution.httpx, "get", query)
+    out = attribution._check_telemetry_baseline("P-1", "OLD", "NEW")
+    assert windows == [("2026-10-06", "2026-10-21"), ("2026-11-08", "2026-11-20")]
+    assert (out["conclusive"], out["failed"]) == (failed is not None, bool(failed))

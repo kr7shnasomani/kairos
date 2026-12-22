@@ -87,6 +87,29 @@ def test_knowledge_edge_write_is_idempotent_on_edge_id():
         assert f"r.{prop} = ${prop}" in write
 
 
+def test_a_graph_write_that_fails_late_is_not_taken_as_done():
+    """The driver reports an error that comes in after the query was accepted only to whoever reads the result."""
+    from api.services.graph import GraphService
+
+    class Late(_Driver):
+        def session(self, **_k):
+            session = _Session(None, [])
+
+            async def run(_cypher, **_params):
+                async def consume():
+                    raise ConnectionError("dropped")
+                return SimpleNamespace(consume=consume)
+
+            session.run = run
+            return session
+
+    graph, day = GraphService(Late(), "neo4j"), datetime(2026, 1, 1, tzinfo=UTC)
+    for write in (graph.merge_document_node("D"), graph.merge_concept_node("C"), graph.merge_person_node("P"),
+                  graph.merge_organisation_node("O"), graph.close_validity_window("E", day)):
+        with pytest.raises(ConnectionError):
+            asyncio.run(write)
+
+
 def test_time_travel_cutoff_is_the_same_instant_whatever_the_offset():
     from api.services.graph import GraphService
 
@@ -232,6 +255,12 @@ def test_a_flat_baseline_can_trip():
 def test_a_flat_baseline_does_not_trip_on_ordinary_noise():
     assert _check([3, 1, 1, 1])["halted"] is False  # mean + 2 is not exceeded
     assert _check([4, 1, 1, 1])["halted"] is True
+
+
+def test_a_nearly_flat_baseline_does_not_trip_on_two_overrides():
+    """`[0, 0, 1]` has std 0.58, so two overrides in a week halted extraction for a whole equipment class."""
+    assert _check([2, 0, 0, 1])["halted"] is False
+    assert _check([3, 0, 0, 1])["halted"] is True
 
 
 def test_a_varying_baseline_keeps_the_z_score_rule():
@@ -546,6 +575,46 @@ def test_allowed_deviation_resolutions_reach_the_lookup(user, resolution):
         asyncio.run(events.resolve_deviation_flag("3f2504e0-4f89-11d3-9a0c-0305e82c3301",
                                                   _deviation_payload(resolution), _NoFlag(), user))
     assert exc.value.status_code == 404  # past the role check, stopped only by the empty fake
+
+
+@pytest.mark.parametrize("failing", [None, "audit_log", "moc_items"])
+def test_a_deviation_moc_never_exists_without_the_row_that_says_who_asked(monkeypatch, failing):
+    from api.models.event import DeviationFlagResolveRequest
+    from api.routers import events
+
+    class Db(_Scripted):
+        def execute(self):
+            if self._table == failing and self._op == "insert":
+                raise RuntimeError("store unreachable")
+            return super().execute()
+
+    flag = {"item_id": "i-1", "review_status": "pending", "asset_id": "P-1", "content": "valve moved"}
+    db = Db({"quarantine_items": [flag], "briefs": [{"brief_id": "b-1"}]})
+    monkeypatch.setattr(events, "raised_deviation_open", lambda *_a: False)
+    call = events.resolve_deviation_flag(
+        "i-1", DeviationFlagResolveRequest(resolution="promoted", moc_warranted=True), db, {"user_id": "u", "role": "admin"})
+    if failing is None:
+        out = asyncio.run(call)
+        assert [t for t, op, _ in db.writes if op == "insert"] == ["audit_log", "moc_items"] and out["briefs_unfrozen"] == 1
+        assert ("briefs", "update", {"delivery_frozen": False}) in db.writes
+        return
+    with pytest.raises(RuntimeError):
+        asyncio.run(call)
+    # Back in the queue with its briefs still held, so the person can try again.
+    assert db.writes[-1][0] == "quarantine_items" and db.writes[-1][2]["review_status"] == "pending"
+    assert not [w for w in db.writes if w[0] in ("moc_items", "briefs")]
+
+
+def test_dismissing_a_deviation_never_drafts_a_moc(monkeypatch):
+    """An engineer, who may not confirm a deviation, got a MoC that read "Physical deviation confirmed"."""
+    from api.models.event import DeviationFlagResolveRequest
+    from api.routers import events
+
+    db = _Scripted({"quarantine_items": [{"item_id": "i-1", "review_status": "pending", "asset_id": "P-1"}]})
+    monkeypatch.setattr(events, "raised_deviation_open", lambda *_a: False)
+    out = asyncio.run(events.resolve_deviation_flag(
+        "i-1", DeviationFlagResolveRequest(resolution="disputed", moc_warranted=True), db, {"user_id": "u", "role": "engineer"}))
+    assert out["moc_id"] is None and not [w for w in db.writes if w[0] == "moc_items"]
 
 
 def test_reliability_may_open_the_deviation_resolve_route():
@@ -864,6 +933,42 @@ def test_a_rejected_moc_cannot_be_approved():
     assert exc.value.status_code == 409 and sb.writes == []
 
 
+@pytest.mark.parametrize("action, key", [
+    ("document_supersede_requested", "moc_id"), ("document_superseded", "moc_created"), ("deviation_flag_resolved", "moc_id"),
+])
+def test_whoever_asked_for_a_change_cannot_approve_it(monkeypatch, action, key):
+    from api.routers import governance
+
+    async def effects(*_a, **_k):
+        return None
+
+    async def showcase(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(governance, "_resolve_moc_conflict", effects)
+    monkeypatch.setattr("api.services.tenant.is_showcase_row", showcase)
+
+    class Db(_Scripted):
+        """The audit log holds one request, by u-asker."""
+
+        def execute(self):
+            if self._table == "audit_log" and self._op == "select":
+                wanted = {("action", action), ("performed_by", "u-asker"), (f"details->>{key}", "MOC-1")}
+                return SimpleNamespace(data=[{"performed_by": "u-asker"}] if set(self._eqs) == wanted else [])
+            return super().execute()
+
+    def approve(user_id, role):
+        sb = Db({"moc_items": [{"moc_id": "MOC-1", "status": "pending_approval", "conflict_id": None}]})
+        out = asyncio.run(governance.approve_moc_item("MOC-1", sb, None, {"user_id": user_id, "role": role}, {}))
+        return out["status"]
+
+    with pytest.raises(HTTPException) as exc:
+        approve("u-asker", "admin")
+    assert exc.value.status_code == 403
+    assert approve("u-other", "engineer") == "approved"
+    assert approve("u-asker", "demo") == "approved"  # one shared login, on showcase records only
+
+
 def test_a_second_resolve_of_an_administrative_conflict_is_refused():
     """A second resolve overwrote who resolved it and when, and logged a second resolution."""
     from api.routers import governance
@@ -1106,3 +1211,69 @@ async def test_a_confirmed_alias_is_not_registered_as_a_second_asset():
 
     assert await confirmed_alias_targets(Aliases(), ["P-101", "EQ-7"]) == {"P-101": "EQ-101"}
     assert await confirmed_alias_targets(Aliases(), []) == {}
+
+
+def test_a_deviation_note_cannot_pose_as_a_stored_drawing():
+    from api.models.event import DeviationFlagEvent
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        DeviationFlagEvent(asset_id="P-1", description="PID_TOPOLOGY_MANIFEST:DOC-1")
+    assert DeviationFlagEvent(asset_id="P-1", description="Valve moved, see PID_TOPOLOGY_MANIFEST: in the list").description
+
+
+def test_interview_prompts_name_the_documents_on_file(monkeypatch):
+    """Both interviews read `name` off nodes that never carry one, so every prompt said nothing was known."""
+    from api.services import corpus
+
+    async def rows(_db, _ids, *_c):
+        return [{"document_id": "D1", "file_name": "Seal bulletin.pdf"}, {"document_id": "D2", "file_name": "Shift log.txt"}]
+
+    monkeypatch.setattr(corpus, "document_rows", rows)
+    monkeypatch.setattr(corpus, "partition_test_artifacts", lambda _rows: {"D2"})
+    found = [{"document_id": "D1", "verified": True}, {"document_id": "D2", "verified": True}, {"document_id": "GONE", "verified": False}]
+    assert asyncio.run(corpus.interview_material(None, found)) == (["Seal bulletin.pdf"], [])
+
+
+@pytest.mark.parametrize("expert, showcase", [("EMP-7", False), ("DEMO-EMP-7", True)])
+def test_an_experts_interview_reads_only_the_documents_of_their_own_plant(monkeypatch, expert, showcase):
+    """The query matched on equipment class alone: 24 of the 25 documents for a real expert were showcase ones."""
+    from api.services.graph import GraphService
+    from workers import offboarding
+
+    class Db:
+        def table(self, name):
+            row = {"personnel_id": expert} if name == "offboarding_sessions" else {
+                "id": "i", "session_id": "s", "equipment_family": "PUMP", "status": "pending"}
+            self.execute = lambda: SimpleNamespace(data=row)
+            return self
+
+        def __getattr__(self, _name):
+            return lambda *_a, **_k: self
+
+    class Asked(Exception):
+        pass
+
+    async def documents(_self, **kwargs):
+        raise Asked(kwargs)
+
+    monkeypatch.setattr("api.cloud.connect", Db)
+    monkeypatch.setattr(GraphService, "interview_documents", documents)
+    with pytest.raises(Asked) as asked:
+        asyncio.run(offboarding._generate("i"))
+    assert asked.value.args[0] == {"equipment_class": "PUMP", "showcase": showcase}
+
+
+def test_drift_is_flagged_inside_the_windows_that_pair_events():
+    """Events are paired only within these windows, so a tolerance above them could never be passed."""
+    from api.config import Settings
+
+    fields = Settings.model_fields
+    tolerance = fields["TIMESTAMP_DRIFT_TOLERANCE_MINUTES"].default
+    assert tolerance < fields["LATE_ARRIVAL_WINDOW_MINUTES"].default and tolerance < fields["DEDUP_WINDOW_MINUTES"].default
+
+
+def test_the_ingestion_worker_takes_a_few_files_at_a_time():
+    from workers import temporal_worker
+
+    assert "max_concurrent_activities=4" in open(temporal_worker.__file__).read()

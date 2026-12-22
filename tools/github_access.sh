@@ -35,7 +35,7 @@ else
   aws iam create-role --role-name "$ROLE" --assume-role-policy-document "$trust" > /dev/null
 fi
 
-roles="\"arn:aws:iam::$A:role/kairos-lambda\",\"arn:aws:iam::$A:role/kairos-wake\",\"arn:aws:iam::$A:role/kairos-wake-copies\""
+roles="\"arn:aws:iam::$A:role/kairos-lambda\",\"arn:aws:iam::$A:role/kairos-connector\",\"arn:aws:iam::$A:role/kairos-wake\",\"arn:aws:iam::$A:role/kairos-wake-copies\""
 aws iam put-role-policy --role-name "$ROLE" --policy-name "$ROLE" --policy-document "$(cat <<JSON
 {"Version":"2012-10-17","Statement":[
 {"Sid":"ReadSettings","Effect":"Allow","Action":["ssm:GetParameter","ssm:GetParametersByPath"],"Resource":"arn:aws:ssm:$R:$A:parameter/kairos/*"},
@@ -43,7 +43,7 @@ aws iam put-role-policy --role-name "$ROLE" --policy-name "$ROLE" --policy-docum
 {"Sid":"ReachTheServer","Effect":"Allow","Action":"ssm:StartSession","Resource":["arn:aws:ec2:$R:$A:instance/$SERVER_ID","arn:aws:ssm:$R::document/AWS-StartSSHSession"]},
 {"Sid":"OneMinuteKey","Effect":"Allow","Action":"ec2-instance-connect:SendSSHPublicKey","Resource":"arn:aws:ec2:$R:$A:instance/$SERVER_ID","Condition":{"StringEquals":{"ec2:osuser":"ubuntu"}}},
 {"Sid":"Functions","Effect":"Allow","Action":["lambda:GetFunction","lambda:GetFunctionConfiguration","lambda:GetFunctionUrlConfig","lambda:UpdateFunctionCode","lambda:UpdateFunctionConfiguration","lambda:PutFunctionConcurrency","lambda:InvokeFunction"],"Resource":"arn:aws:lambda:$R:$A:function:kairos-*"},
-{"Sid":"Libraries","Effect":"Allow","Action":["lambda:GetLayerVersion","lambda:PublishLayerVersion"],"Resource":["arn:aws:lambda:$R:$A:layer:kairos-*","arn:aws:lambda:$R:$A:layer:kairos-*:*"]},
+{"Sid":"Libraries","Effect":"Allow","Action":["lambda:GetLayerVersion","lambda:PublishLayerVersion","lambda:DeleteLayerVersion"],"Resource":["arn:aws:lambda:$R:$A:layer:kairos-*","arn:aws:lambda:$R:$A:layer:kairos-*:*"]},
 {"Sid":"ListLibraries","Effect":"Allow","Action":"lambda:ListLayerVersions","Resource":"*"},
 {"Sid":"Logs","Effect":"Allow","Action":["logs:CreateLogGroup","logs:PutRetentionPolicy"],"Resource":"arn:aws:logs:$R:$A:log-group:/aws/lambda/kairos-*"},
 {"Sid":"Wake","Effect":"Allow","Action":["scheduler:GetSchedule","scheduler:UpdateSchedule"],"Resource":"arn:aws:scheduler:$R:$A:schedule/default/kairos-wake"},

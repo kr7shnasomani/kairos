@@ -9,7 +9,8 @@ make test-connectors # Go connector
 make test-frontend   # frontend
 ```
 
-None of these needs a running stack or a secret, and none writes to a store. Docker Compose does need an `.env` file: `cp .env.example .env` is enough.
+None of these needs a running stack or a secret, and none writes to a store. `make test-unit` makes sure of it: a test that is skipped or tries to use the network fails
+(`tests/conftest.py`). Docker Compose does need an `.env` file: `cp .env.example .env` is enough.
 
 | Suite | Size | Runs in CI |
 |---|---|---|
@@ -72,6 +73,6 @@ The first line of each test file says what it covers. Where to look first:
 
 ## In CI
 
-`tests.yml` runs `make test-unit` and the benchmark grader's self-check. `lint.yml` runs the Python and Go linters and the Go tests. `frontend.yml` runs the frontend's
-linter, type check, tests and build. `deps-audit.yml` checks packages for known faults. All are in `.github/workflows/`.
+`tests.yml` runs `make test-unit`, `tools/verify_authz_policy.sh` (asks OPA what each role may do) and the benchmark grader's self-check. `lint.yml` runs the Python and Go linters and the Go tests. `frontend.yml` runs the frontend's
+linter, type check, tests and build. `deps-audit.yml` checks packages for known faults, when they change and every Monday. All are in `.github/workflows/`.
 The first three run on a pull request, and on a push to `main` as the first part of `deploy.yml`, which deploys only when they pass ([`DEPLOY.md`](DEPLOY.md#16-deploy-on-push)).

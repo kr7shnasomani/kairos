@@ -64,7 +64,7 @@ describe("app shell session", () => {
     await screen.findByText("page");
   }
   async function clickSignOut() {
-    fireEvent.click(screen.getAllByRole("button", { name: "Open user menu" })[0]!);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Open user menu, / })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
   }
 
@@ -81,6 +81,21 @@ describe("app shell session", () => {
     await clickSignOut();
     await waitFor(() => expect(mocks.leaveTo).toHaveBeenCalledWith("/login"));
     expect(mocks.logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves focus into the account menu, keeps Tab inside, and hands it back on Escape", async () => {
+    await open();
+    const trigger = screen.getAllByRole("button", { name: /^Open user menu, / })[0]!;
+    trigger.focus();
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("dialog", { name: "User menu" });
+    expect(menu).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+    expect(screen.getByRole("button", { name: "Sign out" })).toHaveFocus();
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "User menu" })).toBeNull();
+    expect(trigger).toHaveFocus();
   });
 
   it("asks before a sign-out deletes answers that were never sent", async () => {

@@ -335,7 +335,10 @@ export interface VaultDocument {
   file_size_bytes?: number;
   mime_type?: string;
   sha256_hash?: string;
+  /** The older document this one replaced. */
   version_chain?: string | null;
+  /** Detail only: the newer document that replaced this one. */
+  superseded_by?: string | null;
   asset_links?: string[];
   /** Detail only: the document belongs to the showcase plant (the demo account may act on it). */
   showcase?: boolean;

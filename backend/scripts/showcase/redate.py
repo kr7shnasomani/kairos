@@ -10,7 +10,7 @@ golden data, and the same discipline:
     neither become the anchor nor be pushed into the future.
   * It only UPDATES time columns. No row is created or deleted, and nothing outside the showcase
     markers is read for writing.
-  * A same-day re-run shifts by zero.
+  * A same-day re-run shifts by zero, and a run that stopped half way is finished by the next one.
 
 `plan` is pure (tested without a store); `apply_plan` writes.
 """
@@ -75,16 +75,39 @@ def shift_row(table: str, row: dict, delta: timedelta) -> dict:
     return out
 
 
-def plan(rows_by_table: dict[str, list[dict]], now: datetime) -> tuple[timedelta, dict[str, list[dict]]]:
-    """(delta, rows to write) for the loader's rows as they are stored now."""
-    events = rows_by_table.get("operational_events") or []
-    if not events:
+def _time(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def plan(
+    rows_by_table: dict[str, list[dict]], files: dict[str, list[dict]], now: datetime
+) -> tuple[timedelta, dict[str, list[dict]]]:
+    """(largest shift, rows to write) for the loader's rows as they are stored now.
+
+    `files` is the loader's own dataset. How far a stored row is from its file says how far it has already
+    moved, so each row gets only what it still lacks: a run that stopped half way is finished by the next
+    one, where one shift for every table moved the rows it had already written a second time.
+    """
+    if not rows_by_table.get("operational_events"):
         return timedelta(0), {}
-    newest = max(e["occurred_at"] for e in events)
-    delta = delta_for(newest, now)
-    if not delta:
-        return delta, {}
-    return delta, {t: [shift_row(t, r, delta) for r in rows] for t, rows in rows_by_table.items() if rows}
+    moved: dict[str, list[tuple[dict, timedelta]]] = {}
+    for table, rows in rows_by_table.items():
+        start = TIME_COLUMNS[table][0]  # when the row was made
+        original = {r[PRIMARY_KEY[table]]: _time(r[start]) for r in files[table]}
+        moved[table] = [(r, _time(r[start]) - original[r[PRIMARY_KEY[table]]]) for r in rows]
+    # From the events alone: a stored event never changes, while a person can move a row of another table.
+    furthest = max(m for _, m in moved["operational_events"])
+    newest = max(_time(e["occurred_at"]) for e in files["operational_events"]) + furthest
+    target = furthest + delta_for(newest.isoformat(), now)
+
+    largest, writes = timedelta(0), {}
+    for table, rows in moved.items():
+        for row, done in rows:
+            left = timedelta(days=round((target - done) / timedelta(days=1)))
+            if left > timedelta(0):
+                largest = max(largest, left)
+                writes.setdefault(table, []).append(shift_row(table, row, left))
+    return largest, writes
 
 
 def loader_ids(sc) -> dict[str, list[str]]:
@@ -103,23 +126,23 @@ def fetch_rows(sb, ids: dict[str, list[str]]) -> dict[str, list[dict]]:
 
 
 def apply_plan(sb, driver_session, writes: dict[str, list[dict]]) -> None:
-    """Write shifted rows (events last, because they carry the anchor, so a failed run is repeatable)."""
-    for table in [t for t in writes if t != "operational_events"] + (["operational_events"] if "operational_events" in writes else []):
-        rows = writes[table]
-        for i in range(0, len(rows), 100):
-            sb.table(table).upsert(rows[i:i + 100], on_conflict=PRIMARY_KEY[table]).execute()
+    """Write the shifted rows. The graph goes first: the next run's plan reads only the tables, so a graph
+    write that failed after them would never be tried again."""
     if driver_session is not None and "operational_events" in writes:
         driver_session.run(
             "UNWIND $rows AS r MATCH (e:Event {event_id: r.event_id}) SET e.occurred_at = r.occurred_at",
             rows=[{"event_id": r["event_id"], "occurred_at": r["occurred_at"]} for r in writes["operational_events"]],
-        )
+        ).consume()  # or an error that comes in late is dropped
+    for table, rows in writes.items():
+        for i in range(0, len(rows), 100):
+            sb.table(table).upsert(rows[i:i + 100], on_conflict=PRIMARY_KEY[table]).execute()
 
 
 def redate(sb, driver, sc, *, apply: bool, now: datetime | None = None) -> dict:
     """Plan (and with `apply` perform) the shift. Returns what was, or would be, done."""
     now = now or datetime.now(UTC)
     rows = fetch_rows(sb, loader_ids(sc))
-    delta, writes = plan(rows, now)
+    delta, writes = plan(rows, sc.tables(), now)
     summary = {"days": delta.days, "rows": {t: len(r) for t, r in writes.items()}, "applied": False}
     if apply and writes:
         if driver is not None:

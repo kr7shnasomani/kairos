@@ -1,6 +1,7 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Brief } from "@/lib/types";
+import { ackBrief, countersignBrief } from "@/lib/api";
 import { BriefDetail } from "./brief-detail";
 
 // getToken is pulled in transitively via useMe -> getMe; without it the whole-module mock
@@ -106,6 +107,27 @@ describe("BriefDetail", () => {
     expect(panel).toHaveTextContent("Read-only: the compliance role reviews briefs but does not sign them.");
     expect(screen.queryByRole("textbox", { name: "Engineer signature" })).toBeNull();
     expect(screen.queryByText("Accurate?")).toBeNull();
+    who.role = "engineer";
+  });
+
+  // Every failure said "check your connection", a refusal included.
+  it.each([
+    ["the server's reason", new Error("This brief was withdrawn (HTTP 409)"), /This brief was withdrawn/],
+    ["a dead connection", new TypeError("Failed to fetch"), /could not be reached/],
+  ])("says why an acknowledgment failed: %s", async (_name, error, shown) => {
+    vi.mocked(ackBrief).mockRejectedValueOnce(error);
+    render(<BriefDetail brief={brief} />);
+    fireEvent.change(screen.getByLabelText("Engineer signature"), { target: { value: "Avery" } });
+    fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(shown);
+  });
+
+  it("says why a countersignature failed", async () => {
+    who.role = "reliability";
+    vi.mocked(countersignBrief).mockRejectedValueOnce(new Error("Already countersigned (HTTP 409)"));
+    render(<BriefDetail brief={{ ...brief, requires_countersignature: true, acknowledged_by: "eng-1" }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Countersign permit" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/permit is not delivered yet. Already countersigned/);
     who.role = "engineer";
   });
 

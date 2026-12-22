@@ -142,6 +142,19 @@ def vault_authority(rows: Iterable[dict]) -> dict[str, int]:
     return {r["document_id"]: int(r["authority_level"]) for r in rows if r.get("document_id") and r.get("authority_level")}
 
 
+async def interview_material(db, documents: list[dict]) -> tuple[list[str], list[str]]:
+    """(verified, unverified) document names for an interview prompt, from `GraphService.interview_documents`.
+    Test artifacts and ids with no vault row are left out: neither tells an expert anything."""
+    rows = await document_rows(db, [d["document_id"] for d in documents])
+    artifacts = partition_test_artifacts(rows)
+    names = {r["document_id"]: r["file_name"] for r in rows if r.get("file_name") and r["document_id"] not in artifacts}
+    verified, unverified = [], []
+    for d in documents:
+        if name := names.get(d["document_id"]):
+            (verified if d["verified"] else unverified).append(name)
+    return verified, unverified
+
+
 async def document_rows(
     db, document_ids: Collection[str], columns: str = "document_id, file_name"
 ) -> list[dict]:

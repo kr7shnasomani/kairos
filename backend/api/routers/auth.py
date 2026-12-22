@@ -11,7 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from api.cloud import connect
-from api.cognito import AuthApiError
+from api.cognito import AuthApiError, AuthInvalidJwtError
 from api.dependencies import (
     AuthUnavailable,
     CurrentUserDep,
@@ -142,8 +142,8 @@ async def logout(
     payload: LogoutRequest | None = None,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
 ) -> dict:
-    """Ends the session behind this token and its refresh token. The answer is always `ok`, so a client can
-    finish signing out.
+    """Ends the session behind this token and its refresh token. `ok` also means there was nothing left to end.
+    A 503 means the sign-out could not be saved, so the token may work until it expires: call again.
     """
     if not credentials:
         raise HTTPException(
@@ -156,8 +156,11 @@ async def logout(
 
     try:
         await end_session(db, token, payload and payload.refresh_token, settings)
-    except Exception as e:  # noqa: BLE001 — best effort, the caller is leaving anyway
-        log.info("auth.logout_revoke_failed", error=str(e))
+    except (AuthApiError, AuthInvalidJwtError) as e:  # already ended, or never a session of ours
+        log.info("auth.logout_nothing_to_end", error=str(e))
+    except Exception as e:
+        log.warning("auth.logout_failed", error=str(e))
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The sign-out could not be saved, try again") from e
     return {"status": "ok"}
 
 

@@ -990,6 +990,26 @@ async def get_moc_item(
     }
 
 
+# Where the audit log says who asked for a change: the action, and the detail that names the MoC.
+_MOC_REQUESTS = (
+    ("document_supersede_requested", "moc_id"),
+    ("document_superseded", "moc_created"),
+    ("deviation_flag_resolved", "moc_id"),
+)
+
+
+async def _requested_change(db, moc_id: str, user_id: str) -> bool:
+    """Whether this person asked for the change the MoC covers."""
+    def lookup() -> bool:
+        return any(
+            db.table("audit_log").select("performed_by").eq("action", action).eq("performed_by", user_id)
+            .eq(f"details->>{key}", moc_id).limit(1).execute().data
+            for action, key in _MOC_REQUESTS
+        )
+
+    return await asyncio.to_thread(lookup)
+
+
 @router.post("/moc/{moc_id}/approve", summary="Approve a MoC in-app (engineer/admin sign-off)")
 async def approve_moc_item(
     moc_id: str,
@@ -1001,6 +1021,7 @@ async def approve_moc_item(
     """In-app MoC sign-off — engineer/admin authority. Marks the
     MoC approved, closes the superseded edge's validity window, and resolves the linked
     engineering-track conflict. Same effect as an approved MoC webhook, human-initiated.
+    The person who asked for the change cannot approve it (403), except in the demo login.
     """
     approver = current_user.get("user_id", "unknown")
     note = (payload or {}).get("note")
@@ -1014,6 +1035,12 @@ async def approve_moc_item(
     moc = moc_result.data[0]
     if moc.get("status") in MOC_FINAL_STATES:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"MoC already {moc['status']}.")
+    # The demo is one shared login on showcase records, so a visitor may walk both steps.
+    if not tenant.is_demo_user(current_user) and await _requested_change(db, moc_id, approver):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You asked for this change, so someone else has to approve it.",
+        )
 
     now = datetime.now(UTC)
     now_iso = now.isoformat()

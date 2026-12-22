@@ -9,7 +9,6 @@ download directly from S3 — the vault is the source of truth.
 
 import asyncio
 import hashlib
-import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -134,6 +133,11 @@ def _get_es_client():
     return _es_client
 
 
+# Temporal refuses a step whose input or result passes 2 MB, and the document's text travels between steps.
+_MAX_TEXT_BYTES = 1_900_000
+_DRAWING_READ_ATTEMPTS = 3
+
+
 # =============================================================================
 # Activity 1: store_in_vault
 # =============================================================================
@@ -156,6 +160,25 @@ async def _quarantine_once(db, row: dict[str, Any], doc_key: str, document_id: s
         return False
     await asyncio.to_thread(lambda: db.table("quarantine_items").insert(row).execute())
     return True
+
+
+async def _audit_once(db, row: dict[str, Any]) -> None:
+    """Insert a pipeline audit row unless this document already has one for the same action (a retried step)."""
+    existing = await asyncio.to_thread(
+        lambda: db.table("audit_log").select("entity_id")
+        .eq("action", row["action"]).eq("entity_id", row["entity_id"]).limit(1).execute()
+    )
+    if not existing.data:
+        await asyncio.to_thread(lambda: db.table("audit_log").insert(row).execute())
+
+
+async def _announce_review(fields: dict[str, str]) -> None:
+    """Tell the review stream. Best effort: the job row already holds the state, and nothing reads this
+    stream to act on it, so Redis being down must not fail an ingestion."""
+    try:
+        await asyncio.to_thread(lambda: _get_redis().xadd("kairos:events:review_required", fields, maxlen=1000))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("activity.review_event_failed", document_id=fields.get("document_id"), error=str(exc))
 
 
 @activity.defn
@@ -291,6 +314,10 @@ async def run_ocr(
             topology = await PIDService().extract_topology(file_bytes, mime_type)
             topology_source = "vision_model"
             if topology is None:
+                # Once stored, the stand-in stays with the drawing, so one bad moment of the model must not
+                # decide it: the first tries fail the step and Temporal runs it again.
+                if activity.in_activity() and activity.info().attempt < _DRAWING_READ_ATTEMPTS:
+                    raise ApplicationError(f"drawing {document_id} could not be read", type="DrawingUnread")
                 log.warning("pid.vlm_unavailable_using_fixture", document_id=document_id)
                 with open(fixture_path) as f:
                     topology = json.load(f)
@@ -396,6 +423,9 @@ async def run_ocr(
     # Run extraction
     ocr = OCRService()
     result = await ocr.extract_text(file_bytes, mime_type=mime_type)
+    # As Temporal stores it: JSON with every non-ASCII character escaped, so Hindi text is six times its length.
+    if len(json.dumps(result.get("text", ""))) > _MAX_TEXT_BYTES:
+        raise ApplicationError(f"{document_id} holds too much text for one run", type="TooLong", non_retryable=True)
 
     overall_confidence = result.get("overall_confidence", 0.0)
     low_confidence_spans = result.get("low_confidence_spans", 0)
@@ -435,22 +465,16 @@ async def run_ocr(
                 "error": error,
             }).eq("job_id", job_id).execute()
         )
-        redis = _get_redis()
-        await asyncio.to_thread(
-            lambda: redis.xadd(
-                "kairos:events:review_required",
-                {
-                    "document_id": document_id,
-                    "job_id": job_id,
-                    "reason": review_reason,
-                    "ocr_confidence": str(overall_confidence),
-                    "low_confidence_spans": str(low_confidence_spans),
-                    "min_span_confidence": str(min_span_confidence),
-                    "extraction_method": result.get("extraction_method", "unknown"),
-                    "timestamp": datetime.now(UTC).isoformat(),
-                },
-            )
-        )
+        await _announce_review({
+            "document_id": document_id,
+            "job_id": job_id,
+            "reason": review_reason,
+            "ocr_confidence": str(overall_confidence),
+            "low_confidence_spans": str(low_confidence_spans),
+            "min_span_confidence": str(min_span_confidence),
+            "extraction_method": result.get("extraction_method", "unknown"),
+            "timestamp": datetime.now(UTC).isoformat(),
+        })
         log.warning(
             "activity.ocr_review_required",
             document_id=document_id,
@@ -561,6 +585,7 @@ async def link_to_graph(
         .execute()
     )
     doc_row = doc_meta.data[0] if doc_meta.data else {}
+    from api.config import Settings
     from api.services import tenant
 
     showcase_doc = tenant.is_demo_id(asset_id) or tenant.is_demo_document(doc_row)
@@ -610,15 +635,12 @@ async def link_to_graph(
 
     halted_classes = [ac for ac, r in checked_classes.items() if r["halted"]]
     if halted_classes:
-        redis = _get_redis()
-        await asyncio.to_thread(
-            lambda: redis.xadd("kairos:events:review_required", {
-                "document_id": document_id,
-                "reason": "circuit_breaker_halted",
-                "halted_classes": ",".join(halted_classes),
-                "job_id": job_id,
-            })
-        )
+        await _announce_review({
+            "document_id": document_id,
+            "reason": "circuit_breaker_halted",
+            "halted_classes": ",".join(halted_classes),
+            "job_id": job_id,
+        })
         log.warning(
             "activity.link_to_graph.circuit_breaker_halted",
             document_id=document_id,
@@ -657,6 +679,7 @@ async def link_to_graph(
         if _ingested_str else now
     )
     canonical_valid_from = _ingested_dt
+    settings = Settings()
 
     if _occurred_str:
         try:
@@ -679,24 +702,22 @@ async def link_to_graph(
                 canonical_valid_from = _source_dt
 
                 _lag = (_ingested_dt - _source_dt).total_seconds() / 60
-                _tol = int(os.environ.get("TIMESTAMP_DRIFT_TOLERANCE_MINUTES", "60"))
+                _tol = settings.TIMESTAMP_DRIFT_TOLERANCE_MINUTES
                 if abs(_lag) > _tol:
-                    await asyncio.to_thread(
-                        lambda: db.table("audit_log").insert({
-                            "action": "ingest_lag_recorded",
-                            "entity_type": "document",
-                            "entity_id": document_id,
-                            "performed_by": PIPELINE_SUBMITTER,
-                            "details": {
-                                "source_ts": _occurred_str,
-                                "ingested_ts": _ingested_str,
-                                "lag_minutes": round(_lag, 2),
-                                "note": "observation only — valid_from uses the source timestamp",
-                                # A showcase document's id carries no DEMO- prefix, so `scope_audit` needs the marker.
-                                **({"tenant": "demo"} if showcase_doc else {}),
-                            },
-                        }).execute()
-                    )
+                    await _audit_once(db, {
+                        "action": "ingest_lag_recorded",
+                        "entity_type": "document",
+                        "entity_id": document_id,
+                        "performed_by": PIPELINE_SUBMITTER,
+                        "details": {
+                            "source_ts": _occurred_str,
+                            "ingested_ts": _ingested_str,
+                            "lag_minutes": round(_lag, 2),
+                            "note": "observation only — valid_from uses the source timestamp",
+                            # A showcase document's id carries no DEMO- prefix, so `scope_audit` needs the marker.
+                            **({"tenant": "demo"} if showcase_doc else {}),
+                        },
+                    })
                     log.info(
                         "activity.ingest_lag_recorded",
                         document_id=document_id,
@@ -725,7 +746,7 @@ async def link_to_graph(
         try:
             from api.services.timestamp_alignment import TimestampAlignmentService
 
-            _window = int(os.environ.get("LATE_ARRIVAL_WINDOW_MINUTES", "30"))
+            _window = settings.LATE_ARRIVAL_WINDOW_MINUTES
             _lo = (canonical_valid_from - timedelta(minutes=_window)).isoformat()
             _hi = (canonical_valid_from + timedelta(minutes=_window)).isoformat()
             _siblings = await asyncio.to_thread(
@@ -743,26 +764,24 @@ async def link_to_graph(
                 _alignment = TimestampAlignmentService.analyse(
                     [{"source_system": _doc_source, "occurred_at": _occurred_str,
                       "event_id": document_id}] + _rows,
-                    tolerance_minutes=int(os.environ.get("TIMESTAMP_DRIFT_TOLERANCE_MINUTES", "60")),
+                    tolerance_minutes=settings.TIMESTAMP_DRIFT_TOLERANCE_MINUTES,
                 )
                 if _alignment.get("drift_detected"):
-                    await asyncio.to_thread(
-                        lambda a=_alignment: db.table("audit_log").insert({
-                            "action": "timestamp_drift_detected",
-                            "entity_type": "document",
-                            "entity_id": document_id,
-                            "performed_by": PIPELINE_SUBMITTER,
-                            "details": {
-                                **a,
-                                "correlated_events": [r["event_id"] for r in _rows],
-                                "note": (
-                                    "cross-system drift on the ingestion path — reported only; "
-                                    "valid_from still uses this document's own source timestamp"
-                                ),
-                                **({"tenant": "demo"} if showcase_doc else {}),
-                            },
-                        }).execute()
-                    )
+                    await _audit_once(db, {
+                        "action": "timestamp_drift_detected",
+                        "entity_type": "document",
+                        "entity_id": document_id,
+                        "performed_by": PIPELINE_SUBMITTER,
+                        "details": {
+                            **_alignment,
+                            "correlated_events": [r["event_id"] for r in _rows],
+                            "note": (
+                                "cross-system drift on the ingestion path — reported only; "
+                                "valid_from still uses this document's own source timestamp"
+                            ),
+                            **({"tenant": "demo"} if showcase_doc else {}),
+                        },
+                    })
                     log.warning(
                         "activity.ingest_timestamp_drift",
                         document_id=document_id,
@@ -773,6 +792,7 @@ async def link_to_graph(
             log.warning("activity.ingest_alignment_failed", document_id=document_id, error=str(exc))
 
     edges_created = 0
+    failed_links = 0
     quarantine_count = 0
     people_linked = 0
     orgs_linked = 0
@@ -798,26 +818,10 @@ async def link_to_graph(
         confidence = entity.get("confidence", 0.0)
         if not text or confidence < 0.7:
             continue
-        node_id = graph.entity_node_id(etype, text)
         try:
-            if etype == "PERSON":
-                await graph.merge_person_node(node_id, {"name": text, "source": "ner_extraction"})
-                label, rel = "Person", "MENTIONS_PERSON"
-            else:
-                await graph.merge_organisation_node(node_id, {"name": text, "source": "ner_extraction"})
-                label, rel = "Organisation", "MENTIONS_ORGANISATION"
-
-            await graph.create_knowledge_edge(
-                source_id=document_id,
-                source_label="Document",
-                target_id=node_id,
-                target_label=label,
-                relationship_type=rel,
-                valid_from=canonical_valid_from,
-                authority_level=authority_level,
-                document_id=document_id,
-                confidence=confidence,
-                verification_status="unverified",
+            await graph.link_mention(
+                document_id, etype, text, source="ner_extraction", valid_from=canonical_valid_from,
+                authority_level=authority_level, confidence=confidence,
             )
             if etype == "PERSON":
                 people_linked += 1
@@ -825,6 +829,7 @@ async def link_to_graph(
                 orgs_linked += 1
             edges_created += 1
         except Exception as exc:
+            failed_links += 1
             log.warning(
                 "link.entity_node_failed",
                 entity_type=etype, text=text, document_id=document_id, error=str(exc),
@@ -878,7 +883,9 @@ async def link_to_graph(
                     confidence=confidence,
                     verification_status="unverified",
                 )
-                edges_created += 1
+                edges_created += result["written"]
+                if not result["written"]:  # trying again would not help
+                    log.warning("link.asset_not_in_graph", asset_id=canonical_id, document_id=document_id)
 
                 conflict = result.get("conflict")
                 if conflict:
@@ -899,6 +906,7 @@ async def link_to_graph(
                     log.info("link.conflict_detected", asset_id=canonical_id, track=conflict["track"],
                              parameter=conflict["parameter"])
             except Exception as exc:
+                failed_links += 1
                 log.warning("link.edge_create_failed", asset_id=canonical_id, document_id=document_id, error=str(exc))
         else:
             # Unresolved: register as unconfirmed alias candidate (if we have a parent asset) + quarantine.
@@ -930,7 +938,7 @@ async def link_to_graph(
 
             if asset_id:
                 try:
-                    await graph.create_knowledge_edge(
+                    result = await graph.create_knowledge_edge(
                         source_id=asset_id,
                         source_label="Asset",
                         target_id=document_id,
@@ -942,9 +950,10 @@ async def link_to_graph(
                         confidence=confidence,
                         verification_status="unverified",
                     )
-                    edges_created += 1
-                    log.info("link.fallback_edge_created", asset_id=asset_id, document_id=document_id, unresolved_tag=raw_tag)
+                    edges_created += result["written"]
+                    log.info("link.fallback_edge", asset_id=asset_id, document_id=document_id, unresolved_tag=raw_tag, written=result["written"])
                 except Exception as exc:
+                    failed_links += 1
                     log.warning("link.fallback_edge_failed", asset_id=asset_id, document_id=document_id, error=str(exc))
 
             if reference:
@@ -980,6 +989,11 @@ async def link_to_graph(
             "graph_edges": edges_created,
         }).eq("job_id", job_id).execute()
     )
+
+    if failed_links:
+        # Everything that could be written is. Failing the step runs it again, and each write finds what an
+        # earlier attempt left; before, the document finished as complete with links missing.
+        raise RuntimeError(f"{failed_links} graph link(s) failed for {document_id}")
 
     log.info(
         "activity.link_to_graph_complete",
@@ -1197,6 +1211,8 @@ def _failure_reason(exc: ActivityError) -> str:
         return "The stored file is missing from the vault or does not match its recorded fingerprint. Nothing was extracted."
     if getattr(exc.cause, "type", None) == "SheetCount":
         return "A P&ID is read one sheet at a time and this file has more than one. Split it and upload each sheet."
+    if getattr(exc.cause, "type", None) == "TooLong":
+        return "This file holds more text than one document can carry, about 1.9 million characters (fewer in Hindi and other scripts). Split it and upload each part."
     return (
         f"Extraction stopped while {_STEP.get(exc.activity_type, 'processing the document')}. "
         "The file is safe in the vault. Upload the same file again to retry."

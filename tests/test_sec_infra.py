@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _read(rel: str) -> str:
     # CI mounts the compose files at /repo: a single file mounted under /app leaves an empty copy in backend/.
-    p = next((d / rel for d in (ROOT, Path("/repo")) if (d / rel).exists()), None)
+    # In the container backend/ itself is /app.
+    p = next((p for p in (ROOT / rel, Path("/repo") / rel, ROOT / rel.removeprefix("backend/")) if p.exists()), None)
     if p is None:
         pytest.skip(f"{rel} is not mounted in this environment")
     return p.read_text()

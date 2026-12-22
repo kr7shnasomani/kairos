@@ -17,6 +17,7 @@ from api.dependencies import (
     ElasticsearchDep,
     Neo4jDep,
     SettingsDep,
+    demo_bulk_cap,
     require_role,
     site_scope,
 )
@@ -56,6 +57,10 @@ async def resolve_canonical_asset_id(asset_id: str, graph: GraphService, db) -> 
     if res.data:
         return res.data[0]["canonical_asset_id"]
     return None
+
+
+# Rows the public demo may import in one request; a plant's own import goes to 5,000.
+DEMO_BULK_ROWS = 50
 
 
 async def confirmed_alias_targets(db, ids: list[str]) -> dict[str, str]:
@@ -142,7 +147,7 @@ def partition_import_rows(
     }
 
 
-@router.post("/bulk", summary="Bulk-import assets from an EAM golden record (Layer 1)")
+@router.post("/bulk", dependencies=[Depends(demo_bulk_cap)], summary="Bulk-import assets from an EAM golden record (Layer 1)")
 async def bulk_import_assets(
     payload: AssetBulkImport,
     driver: Neo4jDep,
@@ -151,13 +156,19 @@ async def bulk_import_assets(
     current_user: dict = Depends(require_role("admin", "engineer")),
 ) -> dict:
     """Registers many assets at once from the plant's equipment list. A bad row never stops the others: the reply
-    says which rows were not stored and why, and the same file can be sent again.
+    says which rows were not stored and why, and the same file can be sent again. The demo login may send 50
+    rows at a time.
 
     Creation is idempotent, so a row that already exists comes back as `already_present`. Every asset is
     stored as confirmed by the caller, from the verified token, with an `audit_log` row, exactly like a
     single registration.
     """
     user_id = current_user.get("user_id", "")
+    if tenant.is_demo_user(current_user) and len(payload.assets) > DEMO_BULK_ROWS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"The demo account imports up to {DEMO_BULK_ROWS} assets at a time.",
+        )
     # The demo role imports only showcase assets, on showcase sites, with `DEMO-` ids.
     for row in payload.assets:
         tenant.guard_site(current_user, row.site_id)

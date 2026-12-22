@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CopilotAnswer } from "@/lib/copilot";
 import { Answer, provisionalText } from "./answer-card";
@@ -70,12 +70,45 @@ describe("source cards and refusal heading", () => {
     expect(screen.getByText("Document 2").nextElementSibling).toHaveTextContent("Title B");
   });
 
+  it("marks a superseded source and an undated one, and says nothing for a source that is not a document", async () => {
+    render(<Answer data={{ ...base, answer: "It was 16 bar.", confidence: 0.9, sources: [
+      { ...src("OLD"), superseded: true, occurred_at: "2020-06-01T00:00:00+00:00" },
+      { ...src("UNDATED"), occurred_at: null },
+      src("ALIAS-REGISTER-HE-302"),
+    ] }} />);
+    screen.getByRole("button", { expanded: false }).click();
+
+    expect(await screen.findByText("Dated 2020-06-01")).toBeInTheDocument();
+    expect(screen.getAllByText("Superseded")).toHaveLength(1);
+    expect(screen.getAllByText(/^Date/)).toHaveLength(2);
+    expect(screen.getByText("Date unknown")).toBeInTheDocument();
+  });
+
   // The backend falls back to the id as the title; the card printed the id twice.
   it("does not repeat an id that stands in for a missing title", async () => {
     render(<Answer data={{ ...base, answer: "See (Document 1).", confidence: 0.9, sources: [{ ...src("DOC-9"), title: "DOC-9" }] }} />);
     screen.getByRole("button", { expanded: false }).click();
 
     expect(await screen.findAllByText("DOC-9")).toHaveLength(1);
+  });
+
+  // The card is drawn while the answer is still being written; the refusal reaches the same card later.
+  it("opens the sources when a streamed answer ends as a refusal, and lets the reader close them", () => {
+    const sources = [src("A")];
+    const { rerender } = render(<Answer data={{ ...base, is_synthesizing: true, sources }} streaming="The limit" />);
+    rerender(<Answer data={{ ...base, refused: true, safety_critical: true, sources }} />);
+    expect(screen.getByText("Title A")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { expanded: true }));
+    expect(screen.queryByText("Title A")).not.toBeInTheDocument();
+  });
+
+  it("gives two sources from one document their own cards", () => {
+    const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(<Answer data={{ ...base, refused: true, safety_critical: true, sources: [src("PID-1"), src("PID-1")] }} />);
+    expect(screen.getAllByText("Title PID-1")).toHaveLength(2);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("renders a refusal through the shared RefusalCard with its reason", () => {
@@ -203,5 +236,10 @@ describe("rate-limited answer", () => {
 
     screen.getByRole("button", { name: "Retry" }).click();
     expect(onRetry).toHaveBeenCalled();
+  });
+
+  it("makes the retry wait while another question is being answered", () => {
+    render(<Answer data={{ ...base, confidence: null, rate_limited: true }} />);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
   });
 });

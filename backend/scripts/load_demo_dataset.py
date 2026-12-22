@@ -291,9 +291,12 @@ def _verify_demo_topology() -> None:
             driver = AsyncGraphDatabase.driver(settings.NEO4J_URI, auth=(settings.NEO4J_USERNAME, settings.NEO4J_PASSWORD))
             try:
                 svc = TopologyVerificationService(sb, graph=GraphService(driver, settings.NEO4J_DATABASE))
+                # This loader's drawings only: every other one in the store waits for a real engineer.
+                own = [Path(rel).name for rel, doc_type, *_ in DOCS if doc_type == "pid_drawing"]
+                drawings = sb.table("documents").select("document_id").in_("file_name", own).execute()
                 manifests = (
                     sb.table("quarantine_items").select("content, session_context")
-                    .like("content", "PID_TOPOLOGY_MANIFEST:*").execute()
+                    .in_("content", [f"PID_TOPOLOGY_MANIFEST:{d['document_id']}" for d in drawings.data or []]).execute()
                 )
                 for row in manifests.data or []:
                     # A fixture stands in for a failed extraction; confirming it would mark another

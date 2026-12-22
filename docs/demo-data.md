@@ -38,8 +38,18 @@ The model gate and the model probes stay closed to it, because they spend quota 
 
 Adding a write route? It is closed to the demo until you list it, and a test fails if a listed route has no guard (`tests/test_tenant_isolation.py`).
 
-**Limits, per address:** 10 uploads an hour (and 100 a day for everyone together), 30 quarantine approvals an hour and 30 interview answers an hour. Actions that call a
-model share one hourly limit for all visitors, `DEMO_LLM_ACTIONS_PER_HOUR` (120).
+**Briefs:** a work order, tag-out or inspection a visitor files sends its brief to the demo login. Real accounts do not get it.
+
+**Limits an hour** (`_DEMO_CAPS` in `dependencies.py`). One visitor meets the first number. The second counts everyone at one internet address, so a group of judges in one room fits,
+and signing in again does not get around it.
+
+| Action | One sign-in | One address |
+|---|---|---|
+| AI actions (an RCA counts as 6) | 40 | 120 for all visitors together (`DEMO_LLM_ACTIONS_PER_HOUR`) |
+| Uploads | 20 | 50, and 100 a day for all visitors together |
+| Searches | 300 | 1,500 |
+| Quarantine approvals, interview answers, masked exports (each) | 60 | 300 |
+| Equipment imports, up to 50 rows each | 10 | 50 |
 
 **Statistics:** a demo action never feeds the circuit breaker or the model check (`tenant.feeds_statistics`).
 
@@ -48,7 +58,7 @@ model share one hourly limit for all visitors, `DEMO_LLM_ACTIONS_PER_HOUR` (120)
 | Command | What it does |
 |---|---|
 | `make load-showcase` | Creates the plant. Runs the documents through the real pipeline, and fails if any real count moved |
-| `make redate-showcase` | Moves the loader's own rows forward, so the newest event is yesterday. `SHOWCASE_AUTO_REDATE=true` does it every six hours |
+| `make redate-showcase` | Moves the loader's own rows forward, so the newest event is yesterday. `SHOWCASE_AUTO_REDATE=true` does it every six hours. If a run stops half way, run it again: it moves only what is still behind |
 | `make reset-showcase` | Undoes what visitors changed |
 | `make generate-showcase` | Rewrites the data files. Touches no store |
 
@@ -58,6 +68,6 @@ live stores, so ask the owner first.
 ## Known limits
 
 - **A reset does not undo everything.** Facts a visitor approved stay in the graph, and files stay in the vault: both are permanent by design.
-- **The nine live events are not re-dated.** Their ids are random, so they cannot be told from a visitor's.
+- **The eight live events are not re-dated.** Their ids are random, so they cannot be told from a visitor's.
 - **Everyone shares one demo account.** The two-signature rule needs two people, so one permit is loaded with its first signature already given.
 - **Measure the benchmark with the switch off.** With it on, search looks through both plants.

@@ -99,7 +99,7 @@ describe("LoginPage", () => {
   });
 
   it("ignores a return address that leaves the site", async () => {
-    for (const bad of ["//evil.example", "https://evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example", "javascript:alert(1)"]) {
+    for (const bad of ["//evil.example", "https://evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example", "/.//evil.example", "/..//evil.example", "/a/..//evil.example", "javascript:alert(1)"]) {
       cleanup();
       mocks.replace.mockReset();
       search.value = `next=${encodeURIComponent(bad)}`;

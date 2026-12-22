@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import type { Brief } from "@/lib/types";
-import { priorityMeta, relativeTime, triggerLabel } from "@/lib/utils";
+import { plainError, priorityMeta, relativeTime, triggerLabel } from "@/lib/utils";
 import { label } from "@/lib/labels";
 import { ackBrief, countersignBrief, getElicitationQuestions, sendBriefFeedback } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
@@ -65,8 +65,8 @@ export function BriefDetail({ brief }: { brief: Brief }) {
       await ackBrief(brief.brief_id, { signature: engineerSig });
       // PTW is not delivered on one signature — it now waits for a second authority.
       setAckStep(isPtw ? "step1_done" : "complete");
-    } catch {
-      setAckError("Acknowledgment failed to save. Check your connection and try again.");
+    } catch (e) {
+      setAckError(`Not acknowledged. ${plainError(e as Error)}`);
     } finally {
       setAckBusy(false);
     }
@@ -81,8 +81,8 @@ export function BriefDetail({ brief }: { brief: Brief }) {
     try {
       await countersignBrief(brief.brief_id);
       setAckStep("complete");
-    } catch {
-      setAckError("Countersignature failed to save, so the brief is not yet delivered. Try again.");
+    } catch (e) {
+      setAckError(`Not countersigned, so the permit is not delivered yet. ${plainError(e as Error)}`);
     } finally {
       setAckBusy(false);
     }
@@ -247,7 +247,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
                     Signed as <span className="font-medium text-ink">{me!.email || me!.user_id}</span>, your session identity.
                   </span>
                 </div>
-                {ackError && <p className="mt-2 text-caption text-danger">{ackError}</p>}
+                {ackError && <p role="alert" className="mt-2 text-caption text-danger">{ackError}</p>}
               </>
             ) : (
               <p className="mt-3 rounded-lg border border-line bg-surface-2 px-3 py-2 text-caption text-muted">
@@ -317,7 +317,7 @@ export function BriefDetail({ brief }: { brief: Brief }) {
               </div>
               )}
             </div>
-            {ackError && <p className="mt-2 text-caption text-danger">{ackError}</p>}
+            {ackError && <p role="alert" className="mt-2 text-caption text-danger">{ackError}</p>}
             {feedbackSent && (
               <p className="mt-2 text-caption text-muted">
                 Thanks, feedback recorded{feedback === "incorrect" ? "; source confidence recheck queued." : "."}

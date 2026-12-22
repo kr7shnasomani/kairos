@@ -18,6 +18,8 @@ from temporalio.common import RetryPolicy
 
 from api.cloud import connect
 from api.config import Settings
+from api.services.corpus import interview_material
+from api.services.graph import GraphService
 from api.services.llm import LLMService
 
 log = structlog.get_logger(__name__)
@@ -48,7 +50,6 @@ async def generate_interview_questions(params: dict[str, Any]) -> dict[str, Any]
     triggered_by = params.get("triggered_by", "system")
 
     db = _get_db()
-    now = datetime.now(UTC).isoformat()
 
     # A retry carries on with the session an earlier attempt opened; each attempt used to add one.
     session_row = await asyncio.to_thread(
@@ -67,37 +68,13 @@ async def generate_interview_questions(params: dict[str, Any]) -> dict[str, Any]
         )
     session_id = session_row.data[0]["session_id"]
 
-    # Query Neo4j for known vs unknown failure modes on this asset
+    # What the vault already holds on this asset
     driver = _get_neo4j()
-    known: list[str] = []
-    unknown: list[str] = []
     try:
-        async with driver.session(database=os.environ.get("NEO4J_DATABASE", "neo4j")) as neo4j_session:
-            result = await neo4j_session.run(
-                """
-                MATCH (a:Asset {asset_id: $asset_id})-[r]->(n)
-                WHERE (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
-                  AND r.authority_level <= 3
-                  AND r.valid_from <= $as_of
-                RETURN n.name AS mode,
-                       r.confidence AS confidence,
-                       r.verification_status AS vstatus
-                ORDER BY r.confidence DESC
-                LIMIT 25
-                """,
-                asset_id=asset_id,
-                as_of=now,
-            )
-            async for rec in result:
-                mode = rec["mode"]
-                if not mode:
-                    continue
-                if rec["vstatus"] == "verified" and (rec["confidence"] or 0) >= 0.7:
-                    known.append(mode)
-                else:
-                    unknown.append(mode)
+        documents = await GraphService(driver, os.environ.get("NEO4J_DATABASE", "neo4j")).interview_documents(asset_id=asset_id)
     finally:
         await driver.close()
+    known, unknown = await interview_material(db, documents)
 
     # Generate questions via LLM
     settings = Settings()
@@ -105,16 +82,16 @@ async def generate_interview_questions(params: dict[str, Any]) -> dict[str, Any]
     prompt = (
         f"Generate 3-5 targeted diagnostic questions for asset {asset_id} "
         f"with failure code '{failure_code}'. "
-        f"Known failure modes: {known or ['none documented']}. "
-        f"Unknown/unverified failure modes: {unknown or ['none']}. "
+        f"Verified documents on file: {known or ['none']}. "
+        f"Documents on file that nobody has verified: {unknown or ['none']}. "
         "Be specific, not generic. Focus on gaps in the knowledge base."
     )
     # Use "text" key — matches what LLMService._format_context reads
     context_items: list[dict[str, Any]] = [
-        {"text": f"Known failure mode: {m}", "confidence": 0.9, "authority_level": 2}
+        {"text": f"Verified document on file: {m}", "confidence": 0.9, "authority_level": 2}
         for m in known
     ] + [
-        {"text": f"Unverified failure mode: {m}", "confidence": 0.4, "authority_level": 4}
+        {"text": f"Document on file that nobody has verified: {m}", "confidence": 0.4, "authority_level": 4}
         for m in unknown
     ]
     # Ensure at least one context item so synthesize() doesn't short-circuit on empty context

@@ -1,7 +1,4 @@
 import { render } from "@testing-library/react";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderMarkdown, resolveHref, slugify, type MarkdownContext } from "./markdown";
 
@@ -30,23 +27,14 @@ describe("resolveHref", () => {
     expect(resolveHref("../../docs/API.md", ctx)).toEqual({ kind: "doc", href: "/docs/api" });
   });
 
-  it("gives a path no link when the repository cannot be seen", () => {
-    expect(resolveHref("../backend/api/main.py", ctx).kind).toBe("none");
-    expect(resolveHref("../README.md", ctx).kind).toBe("none");
-  });
-
-  it("sends a repo file the site does not publish to GitHub, and nothing that is not in the repo", () => {
-    const repo = mkdtempSync(path.join(tmpdir(), "kairos-repo-"));
-    mkdirSync(path.join(repo, "docs"));
-    mkdirSync(path.join(repo, "benchmark"));
-    writeFileSync(path.join(repo, "docs", "INFRA.md"), "# Infra\n");
-    writeFileSync(path.join(repo, "benchmark", "RESULTS.md"), "# Results\n");
-    const c = { ...ctx, file: "BACKEND", root: path.join(repo, "docs") };
-    expect(resolveHref("./INFRA.md#6", c)).toEqual({ kind: "external", href: "https://github.com/kr7shnasomani/kairos/blob/main/docs/INFRA.md#6" });
-    expect(resolveHref("../benchmark/RESULTS.md", c).href).toBe("https://github.com/kr7shnasomani/kairos/blob/main/benchmark/RESULTS.md");
-    expect(resolveHref("../benchmark", c).href).toBe("https://github.com/kr7shnasomani/kairos/blob/main/benchmark");
+  // The live build is given docs/ and nothing else, so the link cannot depend on finding the file.
+  it("sends a repo file the site does not publish to GitHub, and nothing outside the repo", () => {
+    const c = { ...ctx, file: "BACKEND" };
+    const repo = "https://github.com/kr7shnasomani/kairos/blob/main";
+    expect(resolveHref("./INFRA.md#6", c)).toEqual({ kind: "external", href: `${repo}/docs/INFRA.md#6` });
+    expect(resolveHref("../backend/api/main.py", c).href).toBe(`${repo}/backend/api/main.py`);
+    expect(resolveHref("../benchmark/", c).href).toBe(`${repo}/benchmark`);
     expect(resolveHref("../../outside.md", c).kind).toBe("none");
-    expect(resolveHref("missing.py", c).kind).toBe("none");
   });
 
   it("keeps external links and in-page anchors", () => {
@@ -74,12 +62,12 @@ describe("renderMarkdown", () => {
     expect(container.querySelector("ul ul li")).toHaveTextContent("nested");
   });
 
-  it("links documents internally, opens external links in a new tab and unlinks repo paths", () => {
-    const { container } = html("[api](../API.md#x) [ext](https://example.com) [src](../backend/main.py)");
+  it("links documents internally, sends source files to GitHub, and opens both outside links in a new tab", () => {
+    const { container } = html("[api](../API.md#x) [ext](https://example.com) [src](../../backend/main.py) [out](../../../x)");
     const links = [...container.querySelectorAll("a")];
-    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/docs/api#x", "https://example.com"]);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/docs/api#x", "https://example.com", "https://github.com/kr7shnasomani/kairos/blob/main/backend/main.py"]);
     expect(links[1]).toHaveAttribute("rel", "noopener noreferrer");
-    expect(container).toHaveTextContent("src");
+    expect(container).toHaveTextContent("out");
   });
 
   it("shows a pre-rendered diagram for a mermaid block under its heading, else the code", () => {

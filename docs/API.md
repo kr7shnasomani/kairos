@@ -31,7 +31,7 @@ In development only (`APP_ENV=development` and `APP_DEBUG=true`), a request with
 
 - **Site.** `admin` and `demo` see every site. Any other account sees its own, and the showcase sites when `SHOWCASE_VISIBLE_TO_ALL` is on. The site comes from the token. Asking for another one is a `403`, and a
   single record on another site is a `404`.
-- **Demo limits.** The public demo has an hourly limit on AI actions, shared by all visitors, and limits per address on uploads, promotions and interview answers (`429`).
+- **Demo limits.** The public demo has hourly limits on AI actions, searches, uploads, imports, masked exports, promotions and interview answers (`429`). The numbers are in [demo-data.md](./demo-data.md#what-stops-a-demo-write).
 
 The list at the end shows the role rules. A few routes also check the person, for example that a brief is addressed to you.
 
@@ -56,7 +56,7 @@ The body is `{"detail": "..."}`. It never contains text from a store or a model 
 | `409` | It clashes with what is stored: already signed, already registered, an event id used for something else |
 | `413` | The file is too big |
 | `422` | A field is missing, wrong or too long. `detail` is then a list that names the field |
-| `429` | Too many requests, see above. All routes together: 120 a minute per address (`RATE_LIMIT_PER_MINUTE`, off in development) |
+| `429` | Too many requests, see above. All routes together: 600 a minute per address (`RATE_LIMIT_PER_MINUTE`, off in development) |
 | `502`, `503` | A store, file storage or a model cannot be reached. Also `GET /health/detailed` when a check fails, with the normal body |
 
 ## Answers from the Copilot
@@ -112,7 +112,7 @@ A reply has either an `answer` with its `sources`, or `refused: true` with a rea
 
 ### Search and root cause
 
-- **`as_of`** leaves out documents dated later and brings back ones that have been replaced since. A date without a time means the end of that day, in UTC.
+- **`as_of`** leaves out documents dated later and brings back ones that were replaced only after that date. A date without a time means the end of that day, in UTC.
 - **Order.** Results are sorted by authority first, then by how well they match. `retrieval_method` is `exact`, `semantic` or `graph`.
 - **`pending_moc`** lists open disagreements about the assets in the answer. Show it above the answer, because the value may be about to change.
 - **`rate_limited: true`** means every model provider refused for quota. It says nothing about the question.
@@ -239,7 +239,7 @@ Refresh an expired JWT.
 
 #### `POST /auth/logout`
 
-Ends the session behind this token and its refresh token. The answer is always `ok`, so a client can finish signing out.
+Ends the session behind this token and its refresh token. `ok` also means there was nothing left to end. A 503 means the sign-out could not be saved, so the token may work until it expires: call again.
 
 - **Who:** Open
 - **Takes:** `refresh_token`
@@ -256,7 +256,7 @@ Get current user profile from JWT claims.
 
 #### `POST /assets/bulk`
 
-Registers many assets at once from the plant's equipment list. A bad row never stops the others: the reply says which rows were not stored and why, and the same file can be sent again.
+Registers many assets at once from the plant's equipment list. A bad row never stops the others: the reply says which rows were not stored and why, and the same file can be sent again. The demo login may send 50 rows at a time.
 
 - **Who:** Engineer, demo
 - **Takes:** `assets` (required; a list, each with `asset_id` (Canonical ID from EAM, auto-generated if absent), `tag_number` (required), `name` (required), `equipment_class` (required), `criticality` (required), `site_id` (required), `facility_id` (required), `parent_asset_id`, `eam_source` (SAP_PM, Maximo, Infor_EAM, manual; default manual))
@@ -402,7 +402,7 @@ Returns the current status of the OCR → NER → graph extraction pipeline for 
 Returns structured extraction results: extracted entities, confidence scores, graph edges created, and items routed to human review.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Returns:** `document_id`, `extraction_model`, `entities`, `graph_edges_created`, `vector_chunks_indexed`, `review_items`, `extracted_at`, `extraction_path`, `handwriting_suspect`
+- **Returns:** `document_id`, `extraction_model`, `entities`, `graph_edges_created`, `vector_chunks_indexed`, `review_items`, `extracted_at`, `extraction_path`, `handwriting_suspect`, `characters_read`, `characters_total`
 
 #### `POST /documents/{document_id}/extract-form`
 
@@ -455,7 +455,7 @@ Records element-by-element engineer verification and promotes each confirmed ele
 Returns the vault metadata for a document including SHA-256 hash, version chain, and status.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Returns:** `document_id`, `sha256_hash`, `file_name`, `file_size_bytes`, `mime_type`, `document_type`, `authority_level`, `source_system`, `vault_url`, `ingested_at`, `ingested_by`, `ingested_by_name`, `status`, `version_chain`, `asset_links`, `access_tags`, `showcase`
+- **Returns:** `document_id`, `sha256_hash`, `file_name`, `file_size_bytes`, `mime_type`, `document_type`, `authority_level`, `source_system`, `vault_url`, `ingested_at`, `ingested_by`, `ingested_by_name`, `status`, `version_chain`, `superseded_by`, `asset_links`, `access_tags`, `showcase`
 
 #### `POST /documents/{document_id}/redacted`
 
@@ -569,7 +569,7 @@ Field technicians flag a physical state that does not match engineering drawings
 Resolve a deviation flag: confirm it (`promoted`) or dismiss it (`disputed`), unfreeze the asset's briefs, and optionally draft a MoC when a topology change is confirmed.
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `resolution` (required; 'promoted' or 'disputed'), `moc_warranted` (default False), `notes`
+- **Takes:** `resolution` (required; 'promoted' or 'disputed'), `moc_warranted` (ignored on a dismissal; default False), `notes`
 - **Returns:** `status`, `item_id`, `resolution`, `briefs_unfrozen`, `moc_id`
 
 #### `POST /events/plant-state`
@@ -776,7 +776,7 @@ Return one MoC item enriched with the conflicting sources + blast-radius count f
 
 #### `POST /governance/moc/{moc_id}/approve`
 
-In-app MoC sign-off, engineer/admin authority. Marks the MoC approved, closes the superseded edge's validity window, and resolves the linked engineering-track conflict. Same effect as an approved MoC webhook, human-initiated.
+In-app MoC sign-off, engineer/admin authority. Marks the MoC approved, closes the superseded edge's validity window, and resolves the linked engineering-track conflict. Same effect as an approved MoC webhook, human-initiated. The person who asked for the change cannot approve it (403), except in the demo login.
 
 - **Who:** Engineer, demo
 - **Takes:** `note`

@@ -14,7 +14,7 @@ import structlog
 log = structlog.get_logger(__name__)
 
 _WEEKS = 4  # week 0 is the current 7 days, weeks 1 to 3 are the baseline
-_FLAT_BASELINE_STD = 1.0
+_MIN_STD = 1.0
 
 
 def _weekly_counts(timestamps: list[str], now: datetime) -> list[int]:
@@ -105,11 +105,10 @@ class CircuitBreakerService:
             }
 
         mean = statistics.mean(historical)
-        # A flat baseline (e.g. [1, 1, 1]) has std 0, which made every z-score 0 and the breaker
-        # unable to trip however many overrides arrived. Floor it at one override per week, so a
-        # flat baseline halts when the week exceeds mean + 2 (z > 2 at unit std). One per week is
-        # the smallest spread a count series can show; a smaller k would halt on ordinary noise.
-        std = statistics.stdev(historical) or _FLAT_BASELINE_STD
+        # Floored at one override a week, the smallest spread a count series can show. A flat baseline
+        # ([1, 1, 1], std 0) could never halt, and a nearly flat one ([0, 0, 1], std 0.58) halted a whole
+        # equipment class on two overrides.
+        std = max(statistics.stdev(historical), _MIN_STD)
         z_score = (current_7d - mean) / std
         halted = z_score > 2.0
 

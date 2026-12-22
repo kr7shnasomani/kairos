@@ -22,7 +22,10 @@ function load(openDelayMs = 0) {
       if (openDelayMs) await new Promise((r) => setTimeout(r, openDelayMs));
       return {
       match: async (r: Request) => store(n).get(r.url)?.clone(),
-      put: async (r: Request, res: Response) => { store(n).set(r.url, res); },
+      // As a browser does: a second put of the same address moves it to the end.
+      put: async (r: Request, res: Response) => { store(n).delete(r.url); store(n).set(r.url, res); },
+      keys: async () => [...store(n).keys()].map((url) => new Request(url)),
+      delete: async (r: Request) => store(n).delete(r.url),
       };
     },
   };
@@ -73,7 +76,7 @@ describe("service worker API cache", () => {
 
   it("deletes every cache on LOGOUT", async () => {
     sw.stores.set("kairos-data-v3", new Map());
-    sw.stores.set("kairos-shell-v4", new Map());
+    sw.stores.set("kairos-shell-v5", new Map());
     let done: Promise<unknown> | undefined;
     sw.handlers.message({ data: { type: "LOGOUT" }, waitUntil: (p: Promise<unknown>) => { done = p; } });
     await done;
@@ -93,7 +96,7 @@ describe("service worker page shell", () => {
     // The page consumes the body at once; cloning afterwards used to throw and skip the cache.
     expect(await (await out)!.text()).toBe("<html>briefs</html>");
     await new Promise((r) => setTimeout(r, 30));
-    expect(await sw.stores.get("kairos-shell-v4")?.get("https://app.test/briefs")?.clone().text()).toBe("<html>briefs</html>");
+    expect(await sw.stores.get("kairos-shell-v5")?.get("https://app.test/briefs")?.clone().text()).toBe("<html>briefs</html>");
 
     const offline = async (path: string) => {
       sw.fetchMock.mockRejectedValue(new TypeError("offline"));
@@ -120,5 +123,29 @@ describe("service worker page data", () => {
     }
     expect(answered).toBe(false);
     expect(sw.fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("service worker static files", () => {
+  it("drops the files not used for longest, and never a saved page", async () => {
+    const sw = load();
+    sw.fetchMock.mockImplementation(async () => new Response("x"));
+    const page = new Map([["https://app.test/briefs", new Response("saved")]]);
+    sw.stores.set("kairos-shell-v5", page);
+    const file = async (n: number) => {
+      let out: Promise<Response> | undefined;
+      sw.handlers.fetch({ request: new Request(`https://app.test/_next/static/${n}.js`), respondWith: (p: Promise<Response>) => { out = p; } });
+      await out;
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    for (let n = 0; n < 250; n++) await file(n);
+    await file(0); // still in use: moves to the end
+    await file(250);
+
+    const kept = [...sw.stores.get("kairos-static-v1")!.keys()];
+    expect(kept).toHaveLength(250);
+    expect(kept).toContain("https://app.test/_next/static/0.js");
+    expect(kept).not.toContain("https://app.test/_next/static/1.js");
+    expect(page.size).toBe(1);
   });
 });

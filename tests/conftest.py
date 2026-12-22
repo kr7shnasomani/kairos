@@ -26,6 +26,46 @@ except ImportError:
         _purge_test_data = None
 
 
+# `make test-unit` sets this. Its container shares a network with the developer's own stack and has `.env`,
+# so a unit test that opens a connection would reach real stores, and code that fails open would hide it.
+# shortcut: sees Python's own sockets only, not Temporal's Rust client; run it in a container with no network if that matters.
+UNIT_RUN = bool(os.getenv("KAIROS_UNIT_RUN"))
+_reached: list[str] = []
+
+
+def _no_network(event: str, args: tuple) -> None:
+    if event == "socket.getaddrinfo":
+        host = args[0]
+    elif event == "socket.connect" and isinstance(args[1], tuple):  # a plain string is a local socket file
+        host = args[1][0]
+    else:
+        return
+    host = host.decode() if isinstance(host, bytes) else host
+    if host not in (None, "", "localhost", "127.0.0.1", "::1"):
+        _reached.append(str(host))
+        raise OSError(f"unit tests may not use the network: {host}")
+
+
+if UNIT_RUN:
+    os.environ["OTEL_SDK_DISABLED"] = "true"  # else a test that starts the API reports to the live Grafana
+    sys.addaudithook(_no_network)
+
+
+@pytest.fixture(autouse=True)
+def _fail_a_test_that_used_the_network():
+    _reached.clear()
+    yield
+    assert not _reached, f"this unit test tried to reach {sorted(set(_reached))}"
+
+
+def pytest_sessionfinish(session):
+    """A unit test that skips checks nothing, usually because a mount went missing in the Makefile."""
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if UNIT_RUN and reporter and reporter.stats.get("skipped"):
+        reporter.write_line("\nA unit test was skipped, which counts as a failure here.", red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 @pytest.fixture(autouse=True)
 def _showcase_hidden_from_real_accounts_by_default():
     """The API sets `tenant.VISIBLE_TO_ALL` at startup, so a test that runs the lifespan would leak it into

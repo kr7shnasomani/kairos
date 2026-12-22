@@ -163,7 +163,7 @@ export default function CopilotPage() {
   }, [turns]);
 
   function run(id: number, q: string, at?: string) {
-    setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, answer: null, error: undefined } : turn)));
+    setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, answer: null, error: undefined, streaming: undefined } : turn)));
 
     // "hello" / "what can you do?" are about the assistant, not the plant. Answering them
     // locally avoids a ~40 s synthesis call that would retrieve nothing relevant and come back
@@ -213,9 +213,14 @@ export default function CopilotPage() {
   // A question is still being answered: Send waits, so two paid calls never run at once.
   const inFlight = turns.some((t) => !t.error && (t.answer === null || t.answer.is_synthesizing));
 
+  // The ref, not `inFlight`: a second click can land before the first one has re-rendered the page.
+  function retry(t: Turn) {
+    if (controllers.current.size === 0) run(t.id, t.query, t.asOf);
+  }
+
   function ask(query: string) {
     const q = query.trim();
-    if (!q || inFlight) return;
+    if (!q || controllers.current.size > 0) return;
     const id = nextId.current++;
     // A date after today is not a point in history; ask about now instead of sending it.
     const today = new Date().toISOString().slice(0, 10);
@@ -323,9 +328,9 @@ export default function CopilotPage() {
                     </div>
                     <div className="min-w-0 flex-1">
                       {t.error ? (
-                        <AnswerError message={t.error} onRetry={() => run(t.id, t.query, t.asOf)} />
+                        <AnswerError message={t.error} onRetry={inFlight ? undefined : () => retry(t)} />
                       ) : t.answer ? (
-                        <Answer data={t.answer} query={t.query} streaming={t.streaming} onRetry={() => run(t.id, t.query, t.asOf)} />
+                        <Answer data={t.answer} query={t.query} streaming={t.streaming} onRetry={inFlight ? undefined : () => retry(t)} />
                       ) : (
                         <Thinking />
                       )}

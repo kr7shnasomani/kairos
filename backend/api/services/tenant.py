@@ -123,6 +123,14 @@ def guard_recipient(user: Mapping | None, recipient_id: str | None) -> None:
         _deny()
 
 
+def own_brief(user: Mapping | None, event: dict) -> dict:
+    """The event, with the demo account as the person its brief goes to when it names nobody. Unaddressed,
+    a visitor's brief went to the whole showcase site, which every real account also reads."""
+    if not is_demo_user(user) or event.get("assigned_technician_id"):
+        return event
+    return event | {"assigned_technician_id": user.get("user_id")}
+
+
 def own_event_id(user: Mapping | None, event) -> None:
     """A demo event always gets a server-made id. The caller's choice would be the primary key, so a
     visitor could file an event under the id a plant system is about to send, which then gets a 409."""
@@ -275,6 +283,7 @@ DEMO_UNGUARDED = frozenset({
     ("POST", "/search/feedback"),
     ("POST", "/search/rca-pack"),
     ("POST", "/audit-log/export"),
+    ("POST", "/documents/{document_id}/redacted"),
     ("POST", "/documents/upload-link"),
     ("POST", "/elicitation/upload-link"),
 })
@@ -309,7 +318,6 @@ DEMO_GUARDED = frozenset({
     ("POST", "/events/{event_id}/ack"),
     ("POST", "/documents/ingest"),
     ("POST", "/documents/{document_id}/extract-form"),
-    ("POST", "/documents/{document_id}/redacted"),
     ("POST", "/documents/{document_id}/ocr-review/release"),
     ("POST", "/documents/{document_id}/ocr-review/reject"),
     ("POST", "/documents/{document_id}/topology/verify"),

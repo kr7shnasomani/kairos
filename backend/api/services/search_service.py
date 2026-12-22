@@ -87,9 +87,8 @@ class SearchService:
         query = expand_query_aliases(query, await self.confirmed_aliases())
         query_vector = await self.llm.embed(query, task="retrieval.query")
 
-        # Time-travel: a document superseded *today* was the current one at an earlier as_of, so
-        # excluding it would answer the wrong question. Only the default (as_of=None, "what is
-        # true now") filters superseded out.
+        # Time-travel: a document superseded *today* was the current one at an earlier as_of, so the
+        # indexes must return it. Which ones really were current then is decided below, from the vault.
         include_superseded = as_of is not None
         # Time-travel also drops documents dated after `as_of` (below, before fusion), so ask each
         # text search for more than `limit` or the filter can leave too few to rank.
@@ -149,7 +148,7 @@ class SearchService:
         # relevance signal of its own beyond RRF rank, so on an asset with many test-sweep
         # edges (see services/corpus.py's module docstring) it was filling every result slot
         # with content-free "documented by" stubs before real evidence was ever ranked.
-        file_names: dict[str, str] = {}
+        vault: dict[str, dict[str, Any]] = {}
         if self.db is not None:
             all_ids = (
                 [h.get("document_id") for h in es_raw]
@@ -157,8 +156,8 @@ class SearchService:
                 + [h.get("edge", {}).get("document_id") for h in graph_raw]
                 + [h.get("payload", {}).get("document_id") for h in quarantine_raw]
             )
-            rows = await document_rows(self.db, all_ids, columns="document_id, file_name, occurred_at, authority_level")
-            file_names = {r["document_id"]: r["file_name"] for r in rows if r.get("file_name")}
+            rows = await document_rows(self.db, all_ids, columns="document_id, file_name, occurred_at, authority_level, status")
+            vault = {r["document_id"]: r for r in rows}
             # The level that ranks a hit and clears the safety gate is the vault's, never the index copy's;
             # a hit with no row is unverified. Graph hits keep their edge's own level (Neo4j, not an index).
             levels = vault_authority(rows)
@@ -180,10 +179,14 @@ class SearchService:
             # bulletin. Time-travel drops documents whose own date (`documents.occurred_at`) is after
             # it. An undated document is kept: unknown is not "later".
             later_ids: set[str] = set()
+            # A replaced document is not evidence, whatever status its index copy carries. A past date
+            # brings back only the versions that were still current on it.
+            replaced_ids = {r["document_id"] for r in rows if r.get("status") == "superseded"}
             if as_of is not None:
                 cutoff = as_utc(as_of)
                 later_ids = {r["document_id"] for r in rows if (d := as_utc(r.get("occurred_at"))) and d > cutoff}
-            excluded_ids = artifact_ids | later_ids
+                replaced_ids -= await self._replaced_after(replaced_ids, cutoff)
+            excluded_ids = artifact_ids | later_ids | replaced_ids
             if excluded_ids:
                 before = len(es_raw) + len(qdrant_raw) + len(graph_raw) + len(quarantine_raw)
                 es_raw = [h for h in es_raw if h.get("document_id") not in excluded_ids]
@@ -194,7 +197,7 @@ class SearchService:
                 ]
                 after = len(es_raw) + len(qdrant_raw) + len(graph_raw) + len(quarantine_raw)
                 log.info("search.documents_excluded", hits_removed=before - after, remaining=after,
-                         test_artifacts=len(artifact_ids), dated_after_as_of=len(later_ids))
+                         test_artifacts=len(artifact_ids), dated_after_as_of=len(later_ids), replaced=len(replaced_ids))
 
         results = self._fuse(
             [
@@ -208,11 +211,39 @@ class SearchService:
         )
         # The indexes carry the document id as the title, so a cited source read "DOC-KUXNJRUQYXYQ".
         # The vault file name is already in hand from the artifact lookup above — no extra query.
+        # Status and date come from the same row: the index copy of either can be stale or missing.
         for r in results:
-            name = file_names.get(r.document_id)
-            if name and (not r.title or r.title == r.document_id):
-                r.title = name
+            row = vault.get(r.document_id, {})
+            if row.get("file_name") and (not r.title or r.title == r.document_id):
+                r.title = row["file_name"]
+            r.status = row.get("status") or r.status
+            r.occurred_at = row.get("occurred_at")
         return results
+
+    async def _replaced_after(self, superseded: set[str], cutoff: datetime) -> set[str]:
+        """The superseded documents that were still current at `cutoff`: their replacement is dated later.
+
+        The replacement points at the old version (`version_chain`). Its own date decides, or the day it
+        was filed when it has none. No replacement found, or a failed lookup, proves nothing, so the old
+        version stays out: a missing source is safer than an outdated limit given as current.
+        shortcut: a document that replaces two keeps only the last pointer, until the vault stores a list.
+        """
+        if not superseded:
+            return set()
+        try:
+            res = await asyncio.to_thread(
+                lambda: self.db.table("documents")
+                .select("version_chain, occurred_at, ingested_at")
+                .in_("version_chain", sorted(superseded))
+                .execute()
+            )
+        except Exception as exc:  # noqa: BLE001 (search still answers, without the old versions)
+            log.warning("search.replacement_lookup_failed", error=str(exc))
+            return set()
+        replaced_on = {
+            r["version_chain"]: as_utc(r.get("occurred_at") or r.get("ingested_at")) for r in res.data or []
+        }
+        return {d for d, when in replaced_on.items() if when and when > cutoff}
 
     async def confirmed_aliases(self) -> list[dict[str, str]]:
         """Confirmed alias → canonical rows, cached. Fails open to no expansion, never to an error."""
@@ -257,11 +288,16 @@ class SearchService:
         best: dict[str, SearchResult] = {}
 
         for results in ranked_lists:
-            for rank, r in enumerate(results, start=1):
+            # Each source ranks documents, not chunks: a long document used to collect a score for every
+            # chunk that matched, and beat a short one that answered better.
+            ranks: dict[str, int] = {}
+            for r in results:
                 if not r.document_id:
                     continue
-                fused[r.document_id] = fused.get(r.document_id, 0.0) + 1.0 / (_RRF_K + rank)
+                ranks.setdefault(r.document_id, len(ranks) + 1)
                 best[r.document_id] = self._better(best.get(r.document_id), r)
+            for document_id, rank in ranks.items():
+                fused[document_id] = fused.get(document_id, 0.0) + 1.0 / (_RRF_K + rank)
 
         # Which documents make the cut is decided by relevance; authority only orders the ones that did.
         # Cutting after an authority sort let a dozen manuals and procedures of a well-documented asset fill
@@ -379,7 +415,7 @@ class SearchService:
                 # invisible to the answer. Render the relationship as text instead.
                 snippet=self._edge_snippet(edge, target, asset_id),
                 authority_level=edge.get("authority_level", 5),
-                status="active",
+                status="active",  # replaced by the vault row's status in `hybrid_search`
                 relevance_score=float(edge.get("confidence") or 0.5),
                 retrieval_method="graph",
                 is_quarantine=edge.get("verification_status") != "verified",

@@ -33,7 +33,7 @@ class Settings(BaseSettings):
 
     # Abuse guards for the public API
     MAX_UPLOAD_MB: int = 25                 # reject document uploads larger than this
-    RATE_LIMIT_PER_MINUTE: int = 120        # per-client-IP request cap (0 = disabled)
+    RATE_LIMIT_PER_MINUTE: int = 600        # per-client-IP request cap (0 = disabled); a page visit is about ten
 
     @field_validator("APP_ENV", mode="before")
     @classmethod
@@ -338,8 +338,9 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     # Two consumers: workflows/document_pipeline.py (occurred_at vs ingested_at) and
     # services/timestamp_alignment.py (same event across source systems). Sole declaration —
-    # see the note beside TIMESTAMP_DRIFT_ENFORCE above.
-    TIMESTAMP_DRIFT_TOLERANCE_MINUTES: int = 60
+    # see the note beside TIMESTAMP_DRIFT_ENFORCE above. Keep it below LATE_ARRIVAL_WINDOW_MINUTES and
+    # DEDUP_WINDOW_MINUTES: only events inside those windows are compared, so at 60 neither check could fire.
+    TIMESTAMP_DRIFT_TOLERANCE_MINUTES: int = 2
 
     @model_validator(mode="after")
     def _no_insecure_defaults_in_prod(self) -> "Settings":

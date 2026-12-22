@@ -1,7 +1,9 @@
 """Service-free: an asset-scoped search also reaches documents the graph links to that asset."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
 from qdrant_client.models import FieldCondition, Filter
 
 from api.services.search_engine import SearchEngineService
@@ -173,7 +175,7 @@ class _DocsTable:
     """`documents` rows by id for `corpus.document_rows`; `asset_alias_map` answers empty."""
 
     def __init__(self, rows):
-        self.rows, self.ids, self.name = rows, None, None
+        self.rows, self.col, self.ids, self.name = rows, None, None, None
 
     def table(self, name):
         self.name = name
@@ -185,8 +187,8 @@ class _DocsTable:
     def eq(self, *_a):
         return self
 
-    def in_(self, _col, ids):
-        self.ids = ids
+    def in_(self, col, ids):
+        self.col, self.ids = col, ids
         return self
 
     def execute(self):
@@ -194,7 +196,7 @@ class _DocsTable:
 
         if self.name != "documents":
             return SimpleNamespace(data=[])
-        return SimpleNamespace(data=[r for r in self.rows if r["document_id"] in (self.ids or [])])
+        return SimpleNamespace(data=[r for r in self.rows if r.get(self.col) in (self.ids or [])])
 
 
 def _dated_service(rows):
@@ -230,8 +232,6 @@ _ROWS = [
 
 async def test_time_travel_drops_documents_dated_after_as_of():
     """A question "as of 2024" could cite a 2025 bulletin: ES and Qdrant ignored `as_of`."""
-    from datetime import UTC, datetime
-
     svc, calls = _dated_service(_ROWS)
     results = await svc.hybrid_search("seal", "docs", None, 5, False, datetime(2024, 12, 31, tzinfo=UTC), 6)
 
@@ -249,11 +249,54 @@ async def test_without_as_of_nothing_is_dropped_by_date_and_no_over_fetch():
     assert calls == {"es_limit": 6, "qdrant_limit": 6}
 
 
+def _replaced(**newer):
+    """DOC-OLD replaced by DOC-NEW, whose dates are given; DOC-UNDATED is an ordinary active document."""
+    return [
+        {"document_id": "DOC-OLD", "file_name": "old.pdf", "occurred_at": "2020-06-01T00:00:00+00:00", "status": "superseded"},
+        {"document_id": "DOC-NEW", "file_name": "new.pdf", "status": "active", "version_chain": "DOC-OLD", **newer},
+        {"document_id": "DOC-UNDATED", "file_name": "undated.pdf", "occurred_at": None, "status": "active"},
+    ]
+
+
+@pytest.mark.parametrize("as_of, newer, expected", [
+    # Replaced in 2024: current in 2022, no longer current in 2025.
+    (2022, {"occurred_at": "2024-01-01T00:00:00+00:00"}, {"DOC-OLD", "DOC-UNDATED"}),
+    (2025, {"occurred_at": "2024-01-01T00:00:00+00:00"}, {"DOC-NEW", "DOC-UNDATED"}),
+    # A replacement with no date of its own counts from the day it was filed.
+    (2025, {"occurred_at": None, "ingested_at": "2024-01-01T00:00:00+00:00"}, {"DOC-NEW", "DOC-UNDATED"}),
+    # Today: never the old version, even when an index copy still calls it active.
+    (None, {"occurred_at": "2024-01-01T00:00:00+00:00"}, {"DOC-NEW", "DOC-UNDATED"}),
+    # Nothing says when it was replaced, so nothing says it was current.
+    (2022, {"occurred_at": "2024-01-01T00:00:00+00:00", "version_chain": None}, {"DOC-UNDATED"}),
+])
+async def test_a_past_date_brings_back_only_the_version_current_on_it(as_of, newer, expected):
+    """Any past date used to bring back every superseded document, so 2025 answered from the 2020 limit."""
+    svc, _ = _dated_service(_replaced(**newer))
+    when = datetime(as_of, 12, 31, tzinfo=UTC) if as_of else None
+    results = {r.document_id: r for r in await svc.hybrid_search("seal", "docs", None, 5, False, when, 6)}
+
+    assert set(results) == expected
+    if "DOC-OLD" in results:  # the index copies say nothing: status and date are the vault row's
+        assert results["DOC-OLD"].status == "superseded" and results["DOC-OLD"].occurred_at.startswith("2020-06-01")
+    assert results["DOC-UNDATED"].occurred_at is None
+
+
+async def test_a_failed_replacement_lookup_leaves_the_old_version_out():
+    svc, _ = _dated_service(_replaced(occurred_at="2024-01-01T00:00:00+00:00"))
+    real = svc.db.execute
+
+    def execute():
+        if svc.db.col == "version_chain":
+            raise RuntimeError("table unavailable")
+        return real()
+
+    svc.db.execute = execute
+    results = await svc.hybrid_search("seal", "docs", None, 5, False, datetime(2022, 12, 31, tzinfo=UTC), 6)
+    assert {r.document_id for r in results} == {"DOC-UNDATED"}
+
+
 def test_a_date_only_as_of_means_the_end_of_that_day():
     """The Copilot's picker sends YYYY-MM-DD, which parsed to midnight and dropped that day's documents."""
-    from datetime import UTC, datetime
-
-    import pytest
     from fastapi import HTTPException
 
     from api.routers.search import parse_as_of

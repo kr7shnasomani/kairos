@@ -240,7 +240,10 @@ async def test_graph_timeline_is_bounded_by_the_incident_and_keeps_the_newest():
             return _Session()
 
     await GraphService(_Driver(), "neo4j").get_event_timeline("EQ-101", "2026-08-01", "2026-11-21T00:00:00+00:00")
-    assert "e.occurred_at < $window_end" in seen["cypher"] and "ORDER BY e.occurred_at DESC" in seen["cypher"]
+    # Compared as times: "05:58+05:30" is before "01:00+00:00" on the clock and after it as text.
+    assert "datetime(e.occurred_at) < datetime($window_end)" in seen["cypher"]
+    assert "datetime(e.occurred_at) >= datetime($window_start)" in seen["cypher"]
+    assert "ORDER BY datetime(occurred_at) DESC" in seen["cypher"]
     assert seen["params"]["window_end"] == "2026-11-21T00:00:00+00:00"
 
 

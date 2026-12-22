@@ -35,6 +35,7 @@ from neo4j import AsyncGraphDatabase
 
 from api.cloud import connect
 from api.config import Settings
+from api.services.timeline import as_utc
 
 log = structlog.get_logger(__name__)
 
@@ -43,6 +44,13 @@ log = structlog.get_logger(__name__)
 # a backfill silently write regex output. One document at a time, with a gap between.
 _ENTITY_CALL_DELAY_S = 1.5
 _MIN_CONFIDENCE = 0.7  # Layer 6: below this a mention is a candidate, not a fact
+
+
+def _valid_from(doc: dict, now: datetime) -> datetime:
+    """When the document's facts became true: its own date, or its upload when it has none or it lies ahead
+    (the rule of `link_to_graph`)."""
+    occurred = as_utc(doc.get("occurred_at"))
+    return occurred if occurred and occurred <= now else as_utc(doc.get("ingested_at")) or now
 
 
 async def _event_gap(db, driver) -> tuple[list[dict], int]:
@@ -111,7 +119,10 @@ async def _entity_gap(db, driver, force: bool = False) -> tuple[list[dict], int]
     only looks like an absence of people.
     """
     rows = await asyncio.to_thread(
-        lambda: db.table("documents").select("document_id, document_type").execute()
+        # A replaced document's links are closed; a new one here would read as current.
+        lambda: db.table("documents")
+        .select("document_id, document_type, authority_level, occurred_at, ingested_at")
+        .neq("status", "superseded").execute()
     )
     docs = rows.data or []
     if not docs:
@@ -209,7 +220,7 @@ async def _backfill_entities(db, driver, settings, apply: bool, force: bool = Fa
     ner = FallbackCountingNER(NERService())
     graph = GraphService(driver)
     es_docs = 0
-    nodes = 0
+    links = 0
 
     # Document text lives in Elasticsearch, not in `documents` — that table holds provenance
     # (hash, vault_url, authority) and the body is indexed separately. Same source the model
@@ -242,14 +253,10 @@ async def _backfill_entities(db, driver, settings, apply: bool, force: bool = Fa
 
         result = await ner.extract_entities(text)
         es_docs += 1
-        # Only a model-backed pass counts as attempted. `model` self-reports the path taken.
-        reached_model = (result or {}).get("model") in ("nim", "ollama")
-        if reached_model:
-            async with driver.session() as session:
-                await session.run(
-                    "MERGE (d:Document {document_id: $doc}) SET d.entity_backfill_at = $ts",
-                    doc=doc["document_id"], ts=datetime.now(UTC).isoformat(),
-                )
+        await graph.merge_document_node(
+            doc["document_id"], {"document_type": doc["document_type"], "authority_level": doc["authority_level"]}
+        )
+        valid_from = _valid_from(doc, datetime.now(UTC))
         for entity in (result or {}).get("entities", []):
             etype = (entity.get("entity_type") or "").upper()
             if etype not in ("PERSON", "ORGANIZATION"):
@@ -257,18 +264,25 @@ async def _backfill_entities(db, driver, settings, apply: bool, force: bool = Fa
             name = (entity.get("text") or "").strip()
             if not name or entity.get("confidence", 0.0) < _MIN_CONFIDENCE:
                 continue
-            node_id = graph.entity_node_id(etype, name)
-            if etype == "PERSON":
-                await graph.merge_person_node(node_id, {"name": name, "source": "backfill"})
-            else:
-                await graph.merge_organisation_node(node_id, {"name": name, "source": "backfill"})
-            nodes += 1
+            await graph.link_mention(
+                doc["document_id"], etype, name, source="backfill", valid_from=valid_from,
+                authority_level=doc["authority_level"], confidence=entity["confidence"],
+            )
+            links += 1
+        # Marked last, so a run that stops half way picks the document up again. Only a model-backed pass
+        # counts as attempted; `model` self-reports the path taken.
+        if (result or {}).get("model") in ("nim", "ollama"):
+            async with driver.session() as session:
+                await (await session.run(
+                    "MATCH (d:Document {document_id: $doc}) SET d.entity_backfill_at = $ts",
+                    doc=doc["document_id"], ts=datetime.now(UTC).isoformat(),
+                )).consume()
         await asyncio.sleep(_ENTITY_CALL_DELAY_S)
 
     # A backfill that silently ran on the regex fallback would write ASSET_TAG-shaped noise and
     # no Person/Organisation at all, while reporting success. Say which path produced this.
     await es.close()
-    print(f"  extracted {es_docs} documents, merged {nodes} Person/Organisation nodes")
+    print(f"  extracted {es_docs} documents, linked {links} people and organisations")
     print(f"  extraction paths: {dict(ner.paths)} — validity {ner.validity}")
     if ner.validity != "VALID":
         print("  WARNING: some extractions never reached the model. Re-run the affected documents;")

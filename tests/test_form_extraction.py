@@ -255,3 +255,68 @@ def test_field_parsing_is_linear_on_a_crafted_line():
     parse_form_fields("ab: x" + " " * 200_000 + "y\n[x] a" + " " * 200_000 + "y")
     assert time.perf_counter() - start < 1.0
     assert parse_form_fields("Inspector: R. Rao   ")[0]["value"] == "R. Rao"
+
+
+def _grid_pdf(lines: int, pages: int = 1) -> bytes:
+    import pymupdf
+
+    doc = pymupdf.open()
+    for _ in range(pages):
+        page = doc.new_page()
+        for i in range(lines):
+            page.draw_line((10, 10 + i * 780 / lines), (580, 10 + i * 780 / lines))
+            page.draw_line((10 + i * 570 / lines, 10), (10 + i * 570 / lines, 790))
+        page.insert_text((12, 20), "x", fontsize=4)
+    return doc.tobytes(deflate=True)
+
+
+def _stacked_pdf(lines: int) -> bytes:
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 50), "x")
+    doc.update_stream(page.get_contents()[0], b"10 10 m 500 10 l S " * lines)
+    return doc.tobytes(deflate=True)
+
+
+def test_a_small_pdf_cannot_use_up_the_memory_of_the_api():
+    """960,000 lines in one place fit in 62 KB and took 2.3 GB."""
+    import resource
+
+    from api.services import forms
+
+    assert forms.extract_tables(_stacked_pdf(960_000)) == []
+    assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024 <= forms._MAX_TABLE_MEMORY
+
+
+def test_table_reading_stops_when_its_time_is_up(monkeypatch):
+    """300 by 300 lines on one page takes minutes."""
+    import time
+
+    from api.services import forms
+
+    monkeypatch.setattr(forms, "_MAX_TABLE_SECONDS", 3)
+    pdf = _grid_pdf(300)
+    start = time.perf_counter()
+    assert forms.extract_tables(pdf) == []
+    assert time.perf_counter() - start < 6
+
+
+def test_a_form_is_read_and_a_file_that_is_not_a_pdf_has_no_tables():
+    from api.services.forms import extract_tables
+
+    assert len(extract_tables(_grid_pdf(10, pages=2))) == 2
+    assert extract_tables(b"not a pdf") == []
+
+
+def test_the_pages_read_before_a_limit_are_kept(monkeypatch):
+    import subprocess
+
+    from api.services import forms
+
+    def stopped(*_a, **_k):
+        raise subprocess.TimeoutExpired("python", 1, output=b'[[["Asset Tag\\nXV-203"]]]\n[[["cut o')
+
+    monkeypatch.setattr(forms.subprocess, "run", stopped)
+    assert forms.extract_tables(b"") == [[["Asset Tag\nXV-203"]]]

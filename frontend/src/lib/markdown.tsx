@@ -4,7 +4,6 @@
 // The elements carry no classes: `.doc-prose` in globals.css styles them, because a class string on
 // every cell of the API reference made that page 1.5 MB.
 import Link from "next/link";
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { Fragment, type ReactNode } from "react";
 import { marked, type Token, type Tokens } from "marked";
@@ -18,8 +17,6 @@ export type MarkdownContext = {
   slugs: ReadonlySet<string>;
   /** Diagram ids that have a pre-rendered /diagrams/<id>.svg. */
   diagrams: ReadonlySet<string>;
-  /** The docs folder on disk. With it, a link to a repo file the site does not publish goes to GitHub. */
-  root?: string;
 };
 
 /** GitHub's heading anchor, so links written for the repo view (`#open-decisions`) keep working. */
@@ -29,16 +26,11 @@ export function slugify(text: string): string {
 
 type Resolved = { kind: "external" | "anchor" | "doc" | "none"; href: string };
 
-/** A repo file the site has no page for, on GitHub; null when it is not in the repo (or the repo cannot be seen). */
+/** A repo file the site has no page for, on GitHub; null when the link leaves the repo. Not looked up on
+ *  disk: the live build gets docs/ alone, and every link to a source file was dropped. docs.test.ts checks they exist. */
 function repoHref(target: string, ctx: MarkdownContext): string | null {
-  if (!ctx.root) return null;
-  const repo = path.resolve(ctx.root, "..");
-  // Relative to this document, or written from the repository root ("backend/api/main.py").
-  for (const candidate of [path.posix.join("docs", path.posix.dirname(ctx.file), target), target.replace(/^\/+/, "")]) {
-    const rel = path.posix.normalize(candidate).replace(/\/$/, "");
-    if (rel && !rel.startsWith("..") && existsSync(/* turbopackIgnore: true */ path.join(repo, rel))) return `${GITHUB_URL}/blob/main/${rel}`;
-  }
-  return null;
+  const rel = path.posix.normalize(path.posix.join("docs", path.posix.dirname(ctx.file), target)).replace(/\/$/, "");
+  return rel.startsWith("..") ? null : `${GITHUB_URL}/blob/main/${rel}`;
 }
 
 /** Where a link in a doc should go: a page on the site, the file on GitHub, or nowhere ("none"). */

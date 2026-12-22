@@ -396,12 +396,15 @@ async def test_actor_scope_hides_the_demo_identity_only_from_real_callers():
 # --- the write fence and the guards --------------------------------------------------------------
 
 
-def _routes():
+WRITES = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _routes(methods=WRITES):
     from api.main import app
 
     out = []
     for r in app.routes:
-        for m in (getattr(r, "methods", None) or set()) & {"POST", "PUT", "PATCH", "DELETE"}:
+        for m in (getattr(r, "methods", None) or set()) & methods:
             out.append((m, r.path, r))
     return out
 
@@ -604,14 +607,14 @@ async def test_the_demo_budget_counts_only_the_demo_role_and_stops_at_the_cap():
         DEMO_LLM_ACTIONS_PER_HOUR = 2
 
     r = _Redis()
-    await demo_llm_budget(REAL, r, S())
-    await demo_llm_budget(ADMIN, r, S())
+    await demo_llm_budget(REAL, r, S(), _visitor())
+    await demo_llm_budget(ADMIN, r, S(), _visitor())
     assert r.n == 0  # a real account is never counted
-    await demo_llm_budget(DEMO, r, S())
-    await demo_llm_budget(DEMO, r, S())
+    await demo_llm_budget(DEMO, r, S(), _visitor())
+    await demo_llm_budget(DEMO, r, S(), _visitor())
     assert r.n == 2 and r.expired == 1  # the window is set once, on the first use
     with pytest.raises(HTTPException) as exc:
-        await demo_llm_budget(DEMO, r, S())
+        await demo_llm_budget(DEMO, r, S(), _visitor())
     assert exc.value.status_code == 429
 
 
@@ -631,6 +634,7 @@ async def test_an_rca_investigation_spends_several_actions():
         # The routed path; `url.path` is rebuilt from the Host header, so a crafted Host made it
         # "/x/search/rca-pack" and the action cost 1 instead of 6.
         scope = {"path": "/search/rca-pack"}
+        headers: dict = {}
 
         class url:
             path = "/x/search/rca-pack"
@@ -648,7 +652,7 @@ async def test_a_redis_outage_does_not_block_a_demo_action():
     class S:
         DEMO_LLM_ACTIONS_PER_HOUR = 1
 
-    await demo_llm_budget(DEMO, _Redis(fail=True), S())  # fails open
+    await demo_llm_budget(DEMO, _Redis(fail=True), S(), _visitor())  # fails open
 
 
 def test_every_model_backed_route_carries_the_budget():
@@ -684,24 +688,73 @@ class _KeyedRedis:
         return True
 
 
-def _from_ip(ip):
-    return type("Req", (), {"headers": {"x-forwarded-for": ip}, "client": None, "scope": {"path": "/documents/ingest"}})()
+def _visitor(ip="198.51.100.1", sign_in=None, path="/documents/ingest"):
+    headers = {"x-forwarded-for": ip} | ({"Authorization": f"Bearer {sign_in}"} if sign_in else {})
+    return SimpleNamespace(headers=headers, client=None, scope={"path": path})
 
 
-async def test_demo_uploads_are_capped_per_ip_and_a_real_account_never_is():
+@pytest.fixture
+def sign_ins(monkeypatch):
+    """Every bearer token is its own sign-in."""
+    from api import dependencies as deps
+
+    monkeypatch.setattr(deps, "connect", lambda: SimpleNamespace(auth=SimpleNamespace(session_id=lambda token: token)))
+
+
+async def test_one_visitor_cannot_spend_the_demo_budget_of_the_others(sign_ins):
+    from fastapi import HTTPException
+
+    from api.dependencies import DEMO_LLM_ACTIONS_PER_SIGN_IN, demo_llm_budget
+
+    class S:
+        DEMO_LLM_ACTIONS_PER_HOUR = DEMO_LLM_ACTIONS_PER_SIGN_IN + 5
+
+    r = _KeyedRedis()
+    for _ in range(DEMO_LLM_ACTIONS_PER_SIGN_IN):
+        await demo_llm_budget(DEMO, r, S(), _visitor(sign_in="a"))
+    for _ in range(20):  # refused, and not taken from the shared budget either
+        with pytest.raises(HTTPException) as exc:
+            await demo_llm_budget(DEMO, r, S(), _visitor(sign_in="a"))
+        assert exc.value.status_code == 429
+    for _ in range(5):
+        await demo_llm_budget(DEMO, r, S(), _visitor(sign_in="b"))  # same network, another sign-in
+    with pytest.raises(HTTPException):
+        await demo_llm_budget(DEMO, r, S(), _visitor(sign_in="b"))  # the shared budget still holds
+
+
+async def test_demo_uploads_are_capped_per_sign_in_and_a_real_account_never_is(sign_ins):
     from fastapi import HTTPException
 
     from api.dependencies import _DEMO_CAPS, demo_upload_cap
 
     r = _KeyedRedis()
-    for _ in range(_DEMO_CAPS["upload"]["per_ip_hour"]):
-        await demo_upload_cap(DEMO, r, _from_ip("198.51.100.1"))
+    for _ in range(_DEMO_CAPS["upload"]["sign_in"]):
+        await demo_upload_cap(DEMO, r, _visitor(sign_in="a"))
     with pytest.raises(HTTPException) as exc:
-        await demo_upload_cap(DEMO, r, _from_ip("198.51.100.1"))
+        await demo_upload_cap(DEMO, r, _visitor(sign_in="a"))
     assert exc.value.status_code == 429
-    await demo_upload_cap(DEMO, r, _from_ip("198.51.100.2"))  # another visitor still can
-    for _ in range(50):
-        await demo_upload_cap(REAL, r, _from_ip("198.51.100.1"))  # real accounts are never counted
+    await demo_upload_cap(DEMO, r, _visitor(sign_in="b"))  # another judge on the same network still can
+    for _ in range(150):
+        await demo_upload_cap(REAL, r, _visitor(sign_in="real"))  # real accounts are never counted
+
+
+async def test_signing_in_again_does_not_reset_the_cap_of_an_address(sign_ins):
+    from fastapi import HTTPException
+
+    from api.dependencies import _DEMO_CAPS, demo_search_cap
+
+    r = _KeyedRedis()
+    for i in range(_DEMO_CAPS["search"]["address"]):
+        await demo_search_cap(DEMO, r, _visitor(sign_in=f"s{i}"))
+    with pytest.raises(HTTPException):
+        await demo_search_cap(DEMO, r, _visitor(sign_in="fresh"))
+
+
+def test_the_demo_caps_leave_room_for_a_panel_of_judges():
+    from api.dependencies import _DEMO_CAPS
+
+    for kind, cap in _DEMO_CAPS.items():
+        assert cap["address"] >= 2 * cap["sign_in"], kind
 
 
 async def test_demo_uploads_have_a_daily_total_across_ips():
@@ -711,8 +764,8 @@ async def test_demo_uploads_have_a_daily_total_across_ips():
 
     r = _KeyedRedis()
     with pytest.raises(HTTPException) as exc:
-        for i in range(_DEMO_CAPS["upload"]["per_day"] + 1):
-            await demo_upload_cap(DEMO, r, _from_ip(f"198.51.100.{i % 250}"))
+        for i in range(_DEMO_CAPS["upload"]["day"] + 1):
+            await demo_upload_cap(DEMO, r, _visitor(f"198.51.100.{i % 250}"))
     assert exc.value.status_code == 429
 
 
@@ -722,16 +775,24 @@ async def test_demo_uploads_fail_closed_and_promote_fails_open_when_redis_is_dow
     from api.dependencies import demo_promote_cap, demo_upload_cap
 
     with pytest.raises(HTTPException) as exc:
-        await demo_upload_cap(DEMO, _KeyedRedis(fail=True), _from_ip("198.51.100.1"))
+        await demo_upload_cap(DEMO, _KeyedRedis(fail=True), _visitor())
     assert exc.value.status_code == 503
-    await demo_promote_cap(DEMO, _KeyedRedis(fail=True), _from_ip("198.51.100.1"))  # no raise
+    await demo_promote_cap(DEMO, _KeyedRedis(fail=True), _visitor())  # no raise
 
 
 def test_every_upload_and_promote_route_carries_its_demo_cap():
-    from api.dependencies import demo_answer_cap, demo_promote_cap, demo_upload_cap
+    from api.dependencies import (
+        demo_answer_cap,
+        demo_bulk_cap,
+        demo_export_cap,
+        demo_promote_cap,
+        demo_search_cap,
+        demo_upload_cap,
+    )
 
-    def carrying(dep):
-        return {(m, p) for m, p, r in _routes() if dep in [d.call for d in r.dependant.dependencies]}
+    def carrying(dep, methods=WRITES):
+        return {(m, p) for m, p, r in _routes(methods)
+                if hasattr(r, "dependant") and dep in [d.call for d in r.dependant.dependencies]}
 
     assert carrying(demo_upload_cap) == {
         ("POST", "/documents/ingest"), ("POST", "/elicitation/{work_order_id}/voice"),
@@ -739,6 +800,9 @@ def test_every_upload_and_promote_route_carries_its_demo_cap():
     }
     assert carrying(demo_promote_cap) == {("POST", "/governance/quarantine/{item_id}/promote")}
     assert carrying(demo_answer_cap) == {("POST", "/elicitation/offboarding/{session_id}/responses")}
+    assert carrying(demo_bulk_cap) == {("POST", "/assets/bulk")}
+    assert carrying(demo_search_cap, {"GET"}) == {("GET", "/search/"), ("GET", "/search/assets/{asset_id}")}
+    assert carrying(demo_export_cap) == {("POST", "/documents/{document_id}/redacted")}
 
 
 # --- by-id reads: a real account asking for a showcase record by its id ----------------------------
@@ -1017,4 +1081,49 @@ def test_pipeline_audit_rows_about_a_showcase_document_carry_the_marker():
     from workflows import document_pipeline
 
     src = inspect.getsource(document_pipeline.link_to_graph)
-    assert src.count('**({"tenant": "demo"} if showcase_doc else {})') == src.count('"audit_log").insert(') == 2
+    assert src.count('**({"tenant": "demo"} if showcase_doc else {})') == src.count("_audit_once(db, {") == 2
+    assert '"audit_log").insert(' not in src
+
+
+# --- a visitor's own briefs, imports and exports --------------------------------------------------
+
+
+def test_a_brief_a_demo_visitor_triggers_is_addressed_to_the_demo_account():
+    """Unaddressed, it went to the whole showcase site, which every real account also reads."""
+    import inspect
+
+    from api.routers import events
+    from api.services import brief_engine
+
+    assert tenant.own_brief(DEMO, {"site_id": "SITE_DEMO"})["assigned_technician_id"] == DEMO["user_id"]
+    assert tenant.own_brief(DEMO, {"assigned_technician_id": "DEMO-TECH-1"}) == {"assigned_technician_id": "DEMO-TECH-1"}
+    assert tenant.own_brief(REAL, {"site_id": "SITE_DEMO"}) == {"site_id": "SITE_DEMO"}
+    for route in (events.ingest_work_order, events.ingest_tag_out, events.ingest_inspection_complete):
+        assert "tenant.own_brief(current_user" in inspect.getsource(route), route.__name__
+    # Every brief that can go to a whole site goes to the named person first.
+    lines = [x for x in inspect.getsource(brief_engine).splitlines() if "recipient_user_id=" in x and "site-" in x]
+    assert len(lines) == 4 and all("assigned_technician_id" in x for x in lines)
+
+
+async def test_the_demo_imports_a_small_batch_of_assets_at_a_time():
+    from fastapi import HTTPException
+
+    from api.models.asset import AssetBulkImport
+    from api.routers import assets
+
+    row = {"tag_number": "T-1", "name": "Pump", "equipment_class": "pump", "criticality": "non_critical",
+           "site_id": "SITE_DEMO", "facility_id": "F-1"}
+    payload = AssetBulkImport(assets=[row] * (assets.DEMO_BULK_ROWS + 1))
+    with pytest.raises(HTTPException) as exc:
+        await assets.bulk_import_assets(payload, None, None, None, DEMO)
+    assert exc.value.status_code == 422 and str(assets.DEMO_BULK_ROWS) in exc.value.detail
+
+
+def test_the_demo_may_export_a_masked_copy_of_any_document_it_can_open():
+    """It opened a main-plant original and was refused the masked copy of the same file."""
+    import inspect
+
+    from api.routers import documents
+
+    assert ("POST", "/documents/{document_id}/redacted") in tenant.DEMO_UNGUARDED
+    assert "guard_" not in inspect.getsource(documents.get_redacted_document)

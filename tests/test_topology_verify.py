@@ -240,7 +240,7 @@ class _FakeGraph:
         self._by_asset = by_asset
         self.asked: list[str] = []
 
-    async def get_verified_topology_for_asset(self, asset_tag: str, limit: int = 20):
+    async def get_verified_topology_for_asset(self, asset_tag: str, limit: int = 20, aliases=()):
         self.asked.append(asset_tag)
         return self._by_asset.get(asset_tag.upper(), [])
 
@@ -263,7 +263,7 @@ class _Vault:
 
     def __init__(self, docs, asset_site="SITE_A", fixtures=()):
         self.tables = {
-            "documents": docs, "assets": [{"site_id": asset_site}] if asset_site else [],
+            "documents": docs, "asset_alias_map": [], "assets": [{"site_id": asset_site}] if asset_site else [],
             "quarantine_items": [{"session_context": {"source_document_id": d}} for d in fixtures],
         }
 
@@ -332,7 +332,7 @@ async def test_graph_failure_degrades_to_no_evidence_not_an_error():
     from api.routers.search import _verified_topology_evidence
 
     class _Broken:
-        async def get_verified_topology_for_asset(self, asset_tag, limit=20):
+        async def get_verified_topology_for_asset(self, asset_tag, limit=20, aliases=()):
             raise RuntimeError("neo4j unreachable")
 
     assert await _verified_topology_evidence("isolation boundary for V-247?", _Broken()) == []
@@ -381,7 +381,7 @@ def test_fixture_elements_never_reach_copilot_evidence_or_permit_briefs(monkeypa
     ]
 
     class Graph:
-        async def get_verified_topology_for_asset(self, _tag, limit=20):
+        async def get_verified_topology_for_asset(self, _tag, limit=20, aliases=()):
             return rows
 
     async def fixtures(_sb):
@@ -406,7 +406,7 @@ def test_failed_fixture_lookup_admits_no_topology(monkeypatch):
     from api.services import brief_engine as brief_module
 
     class Graph:
-        async def get_verified_topology_for_asset(self, _tag, limit=20):
+        async def get_verified_topology_for_asset(self, _tag, limit=20, aliases=()):
             return [{"element_id": "XV-1", "label": "XV-1", "element_type": "valve", "document_id": "DOC-FIX", "authority_level": 3, "confidence": 0.9}]
 
     async def failed(_sb):
@@ -416,7 +416,7 @@ def test_failed_fixture_lookup_admits_no_topology(monkeypatch):
 
     assert asyncio.run(search_router._verified_topology_evidence("isolation boundary for V-247", Graph(), None, db=object())) == []
     engine = object.__new__(brief_module.BriefEngine)
-    engine.graph, engine.db = Graph(), object()
+    engine.graph, engine.db = Graph(), _Vault([])
     # The brief path raises, so the tag-out brief says the topology was not checked (see
     # tests/test_brief_lookups.py) instead of listing no isolation devices as if there were none.
     with pytest.raises(RuntimeError):
@@ -559,3 +559,138 @@ def test_a_fixture_drawing_blast_radius_reads_unverified():
     assert states(mark_fixture_blast_radius(report("DOC-REAL"), {"DOC-FIX"})) == ["verified", "verified"]
     # A failed lookup cannot tell a fixture apart, so every drawing's elements read unverified.
     assert states(mark_fixture_blast_radius(report("DOC-REAL"), None)) == ["unverified", "verified"]
+
+
+async def test_a_drawing_that_prints_the_assets_alias_is_found(monkeypatch):
+    """A drawing prints the plant's own tag. Only the canonical id was looked up, so a tag-out brief and
+    the Copilot both missed the isolation points of an asset registered under another id."""
+    from api.routers.search import _verified_topology_evidence
+    from api.services import brief_engine
+    from api.services.graph import GraphService
+
+    asked = []
+
+    class Graph:
+        async def get_verified_topology_for_asset(self, tag, limit=500, aliases=()):
+            asked.append((tag, list(aliases)))
+            return []
+
+    engine = object.__new__(brief_engine.BriefEngine)
+    engine.graph, engine.db = Graph(), _Vault([])
+    engine.db.tables["asset_alias_map"] = [{"alias": "P-101"}]
+    await engine._asset_pid_topology("EQ-101")
+    known = [{"alias": "P-101", "canonical_asset_id": "EQ-101"}, {"alias": "P-9", "canonical_asset_id": "EQ-9"}]
+    await _verified_topology_evidence("isolation boundary for EQ-101?", Graph(), known, db=_Vault([]))
+    assert asked == [("EQ-101", ["P-101"])] * 2
+
+    seen = {}
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def run(self, cypher, **params):
+            seen.update(params, cypher=cypher)
+
+            async def rows():
+                return
+                yield
+            return rows()
+
+    await GraphService(type("D", (), {"session": lambda self, **_k: Session()})(), "neo4j").get_verified_topology_for_asset(
+        "EQ-101", aliases=["p-101"])
+    assert seen["labels"] == ["EQ-101", "P-101"] and "toUpper(anchor.label) IN $labels" in seen["cypher"]
+
+
+def test_an_unread_drawing_is_tried_again_before_the_stand_in_is_used(monkeypatch):
+    """One bad moment of the vision model filed the demo drawing for good: a stored reading is reused."""
+    from types import SimpleNamespace
+
+    from temporalio.exceptions import ApplicationError
+
+    from workflows import document_pipeline as pipeline
+
+    inserted = []
+
+    class DB:
+        vault = SimpleNamespace(download=lambda _p: b"img")
+
+        def table(self, name):
+            self.name = name
+            return self
+
+        def insert(self, row):
+            inserted.append(row)
+            raise RuntimeError("stop here")
+
+        def execute(self):
+            rows = [{"authority_level": 4, "ingested_at": "2026-12-01T00:00:00+00:00", "access_tags": {}}]
+            return SimpleNamespace(data=rows if self.name == "documents" else [])
+
+        def __getattr__(self, _name):
+            return lambda *_a, **_k: self
+
+    async def unread(*_a):
+        return None
+
+    monkeypatch.setattr(pipeline, "_get_db", DB)
+    monkeypatch.setattr("api.services.pid.PIDService.extract_topology", unread)
+    monkeypatch.setattr(pipeline.activity, "in_activity", lambda: True)
+    for attempt, error in ((1, ApplicationError), (2, ApplicationError), (3, RuntimeError)):
+        monkeypatch.setattr(pipeline.activity, "info", lambda a=attempt: SimpleNamespace(attempt=a))
+        with pytest.raises(error) as exc:
+            asyncio.run(pipeline.run_ocr("DOC-1", "p", "image/png", "job", "pid_drawing"))
+        assert not getattr(exc.value, "non_retryable", False)
+        assert len(inserted) == (attempt == 3)
+    assert inserted[0]["session_context"]["topology_source"] == "demo_fixture"
+
+
+def test_the_demo_loader_confirms_only_its_own_drawing(monkeypatch):
+    """It took every drawing in the store, so one that waited for an engineer was marked as verified."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    import neo4j
+
+    from scripts import load_demo_dataset as loader
+
+    stored = {
+        "documents": [{"document_id": "DOC-OWN", "file_name": "pid_line3_isolation_boundary.png"},
+                      {"document_id": "DOC-PLANT", "file_name": "unit-4-pid.pdf"}],
+        "quarantine_items": [{"content": f"PID_TOPOLOGY_MANIFEST:{d}", "session_context": {}} for d in ("DOC-OWN", "DOC-PLANT")],
+    }
+
+    class Table:
+        def __init__(self, name):
+            self.rows = stored[name]
+
+        def select(self, *_a):
+            return self
+
+        def like(self, *_a):
+            return self
+
+        def in_(self, column, values):
+            self.rows = [r for r in self.rows if r[column] in values]
+            return self
+
+        def execute(self):
+            return type("Result", (), {"data": self.rows})()
+
+    confirmed = []
+
+    async def statuses(_self, _document_id):
+        return {"XV-203": {}}
+
+    async def verify(_self, document_id, _decisions, reviewer_id):
+        confirmed.append(document_id)
+
+    monkeypatch.setattr(loader, "connect", lambda: MagicMock(table=Table))
+    monkeypatch.setattr(neo4j.AsyncGraphDatabase, "driver", lambda *_a, **_k: AsyncMock())
+    monkeypatch.setattr(TopologyVerificationService, "element_statuses", statuses)
+    monkeypatch.setattr(TopologyVerificationService, "verify_elements", verify)
+
+    loader._verify_demo_topology()
+    assert confirmed == ["DOC-OWN"]

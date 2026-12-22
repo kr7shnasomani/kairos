@@ -115,7 +115,7 @@ export function SupersedeAction({ documentId, assetId }: { documentId: string; a
                 The replacement <span className="font-semibold text-accent">{pendingMoc.newId}</span> is
                 stored in the vault. Change request{" "}
                 <span className="font-semibold text-accent">{pendingMoc.mocId ?? "pending"}</span> must be
-                approved by a reliability engineer or admin
+                approved by an engineer or admin
                 {pendingMoc.mocId && (
                   <>
                     {" "}

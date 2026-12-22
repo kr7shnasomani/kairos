@@ -34,11 +34,12 @@ if [ "$client" = None ]; then
     --read-attributes email --write-attributes locale --query UserPoolClient.ClientId --output text)
 fi
 
+echo "COGNITO_USER_POOL_ID=$pool"
+echo "COGNITO_CLIENT_ID=$client"
+# Last, because a new account has neither role until the first deploy: run this again after it.
 allow() { # role, actions
   aws iam put-role-policy --role-name "$1" --policy-name kairos-users --policy-document "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":[%s],"Resource":"arn:aws:cognito-idp:%s:%s:userpool/%s"}]}' \
     "$2" "$AWS_REGION" "$(aws sts get-caller-identity --query Account --output text)" "$pool")"
 }
 allow kairos-lambda '"cognito-idp:AdminInitiateAuth","cognito-idp:AdminGetUser","cognito-idp:ListUsers","cognito-idp:DescribeUserPoolClient"'
 allow kairos-ec2-ssm '"cognito-idp:AdminGetUser","cognito-idp:ListUsers"'  # the workers print names; they sign nobody in
-echo "COGNITO_USER_POOL_ID=$pool"
-echo "COGNITO_CLIENT_ID=$client"

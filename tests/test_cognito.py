@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import jwt
 import pytest
+import redis.asyncio as aioredis
 from botocore.stub import ANY, Stubber
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
@@ -176,6 +177,33 @@ def test_signing_out_without_the_refresh_token_still_ends_an_expired_session(poo
     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=_token(exp=int(time.time()) - 60))
     asyncio.run(auth_router.logout(SimpleNamespace(auth=pool.auth), _settings(), None, creds))
     assert pool.redis.kept
+
+
+@pytest.mark.parametrize(("failures", "saved"), [(2, True), (3, False)])
+def test_a_sign_out_is_tried_again_and_never_reported_as_done_when_it_was_not_saved(pool, monkeypatch, failures, saved):
+    """A lost marker leaves the token working for up to an hour, and the API used to answer `ok`."""
+    answers = [aioredis.ConnectionError("down")] * failures
+    keep = pool.redis.set
+
+    async def flaky(*args, **kwargs):
+        if answers:
+            raise answers.pop()
+        await keep(*args, **kwargs)
+
+    async def no_wait(_seconds):
+        pass
+
+    monkeypatch.setattr(pool.redis, "set", flaky)
+    monkeypatch.setattr(deps.asyncio, "sleep", no_wait)
+    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=_token())
+    sign_out = auth_router.logout(SimpleNamespace(auth=pool.auth), _settings(), None, creds)
+    if saved:
+        assert asyncio.run(sign_out) == {"status": "ok"}
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(sign_out)
+        assert exc.value.status_code == 503
+    assert bool(pool.redis.kept) is saved
 
 
 def test_a_spent_refresh_token_signs_out_and_a_fresh_one_replaces_it(pool):

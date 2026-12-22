@@ -90,3 +90,15 @@ def test_unverified_graph_edge_is_flagged_quarantine():
     hits = [{"edge": {"document_id": "QN-1", "verification_status": "unverified"}, "target": {}}]
     out = svc._normalize_graph(hits, "EQ-101")
     assert out[0].is_quarantine is True
+
+
+def test_a_long_document_counts_once_per_source():
+    """Every matching chunk added to a document's score, so a long manual with ten passing mentions beat
+    the one-page bulletin that answered the question."""
+    chunks = [_r("DOC-LONG", snippet=f"mention {i}", method="semantic") for i in range(10)]
+    vec = [_r("DOC-SHORT", method="semantic"), *chunks, _r("DOC-THIRD", method="semantic")]
+    out = svc._fuse([vec], limit=10)
+    assert [r.document_id for r in out] == ["DOC-SHORT", "DOC-LONG", "DOC-THIRD"]
+    # Third document, third rank: ten chunks of one document do not push the next one down either.
+    alone = svc._fuse([[_r("A", method="semantic"), _r("B", method="semantic"), _r("DOC-THIRD", method="semantic")]], limit=10)
+    assert out[2].relevance_score == alone[2].relevance_score

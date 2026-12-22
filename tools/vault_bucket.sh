@@ -26,7 +26,8 @@ aws s3api put-bucket-lifecycle-configuration --bucket "$BUCKET" --lifecycle-conf
 # The browser sends a file over 4 MB straight here, on a one-time link.
 aws s3api put-bucket-cors --bucket "$BUCKET" --cors-configuration \
   "{\"CORSRules\":[{\"AllowedOrigins\":[${origins%,}],\"AllowedMethods\":[\"PUT\"],\"AllowedHeaders\":[\"content-type\",\"if-none-match\"],\"MaxAgeSeconds\":3600}]}"
+echo "S3_VAULT_HOST=$BUCKET.s3.$AWS_REGION.amazonaws.com"
+# Last, because a new account has neither role until the first deploy: run this again after it.
 for role in kairos-lambda kairos-ec2-ssm; do
   aws iam put-role-policy --role-name "$role" --policy-name kairos-vault --policy-document "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":"arn:aws:s3:::%s/*"},{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"}]}' "$BUCKET" "$BUCKET")"
 done
-echo "S3_VAULT_HOST=$BUCKET.s3.$AWS_REGION.amazonaws.com"

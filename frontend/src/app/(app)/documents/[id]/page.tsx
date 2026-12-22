@@ -31,7 +31,7 @@ function buildVersionChain(old: VaultDocument, newer: VaultDocument): TimelineEv
       label: old.document_id,
       description: old.file_name,
       tone: "neutral",
-      meta: "superseded",
+      meta: label(old.status),
     },
     {
       id: newer.document_id,
@@ -39,7 +39,7 @@ function buildVersionChain(old: VaultDocument, newer: VaultDocument): TimelineEv
       label: newer.document_id,
       description: newer.file_name,
       tone: "verified",
-      meta: "active",
+      meta: label(newer.status),
     },
   ];
 }
@@ -55,12 +55,16 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
   const { data: d } = res;
   if (!d) notFound();
 
-  // Superseding doc (version chain) and pipeline status are independent — fetch together.
+  // The version next to this one: what replaced it, or else what it replaced (`version_chain` points
+  // from the new document to the old). Independent of the pipeline status, so fetched together.
   // A status failure hides only the review notice; it never blocks the document itself.
-  const [supersedingDoc, status] = await Promise.all([
-    d.version_chain ? getDocument(d.version_chain).then(({ data }) => data).catch(() => null) : null,
+  const otherId = d.superseded_by ?? d.version_chain;
+  const [other, status] = await Promise.all([
+    otherId ? getDocument(otherId).then(({ data }) => data).catch(() => null) : null,
     getDocumentStatus(d.document_id).then(({ data }) => data).catch(() => null),
   ]);
+
+  const versions = other && (d.superseded_by ? { old: d, newer: other } : { old: other, newer: d });
 
   const meta: { label: string; value: React.ReactNode }[] = [
     { label: "Type", value: label(d.document_type) },
@@ -142,12 +146,12 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
         </div>
       )}
 
-      {d.status === "superseded" && d.version_chain && (
+      {d.superseded_by && (
         <div className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_9%,var(--surface))] p-4">
           <p className="text-caption">
             Superseded by{" "}
-            <Link href={`/documents/${encodeURIComponent(d.version_chain)}`} className="font-semibold text-link hover:underline">
-              {d.version_chain}
+            <Link href={`/documents/${encodeURIComponent(d.superseded_by)}`} className="font-semibold text-link hover:underline">
+              {d.superseded_by}
             </Link>
             . The original artifact is kept unchanged in the vault.
           </p>
@@ -172,13 +176,13 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
       <ExtractionPanel documentId={d.document_id} />
 
       {/* Version chain */}
-      {supersedingDoc && (
+      {versions && (
         <section>
           <h2 className="mb-3 text-xs font-bold uppercase tracking-[0.1em] text-muted">
             Version chain
           </h2>
           <Timeline
-            events={buildVersionChain(d, supersedingDoc)}
+            events={buildVersionChain(versions.old, versions.newer)}
           />
           <div className="mt-3 rounded-xl border border-line bg-surface p-4 text-caption">
             <p className="font-semibold text-muted mb-2">Metadata comparison</p>
@@ -192,8 +196,8 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
                 <div key={name}>
                   <p className="text-micro font-semibold uppercase tracking-[0.1em] text-muted mb-1">{name}</p>
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-label text-muted line-through">{show(d)}</span>
-                    <span className="text-label font-semibold text-ink">{show(supersedingDoc)}</span>
+                    <span className="text-label text-muted line-through">{show(versions.old)}</span>
+                    <span className="text-label font-semibold text-ink">{show(versions.newer)}</span>
                   </div>
                 </div>
               ))}

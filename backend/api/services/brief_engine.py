@@ -134,7 +134,7 @@ class BriefEngine:
             body_lines.append(f"\nSimilar failure patterns from {_count(len(vector_hits[:3]), 'related record')}:")
             for h in vector_hits[:3]:
                 p = h.get("payload", {})
-                excerpt = (p.get("content") or "").strip()
+                excerpt = (p.get("text") or p.get("content") or "").strip()
                 if excerpt:
                     excerpt = excerpt[:140] + ("…" if len(excerpt) > 140 else "")
                     body_lines.append(f"  • {excerpt} [{p.get('document_id', '?')}]")
@@ -459,7 +459,7 @@ class BriefEngine:
             trigger_event_id=event_id,
             trigger_event_type="equipment_tag_out",
             asset_id=asset_id,
-            recipient_user_id=f"site-{event_dict.get('site_id', 'unknown')}",
+            recipient_user_id=event_dict.get("assigned_technician_id") or f"site-{event_dict.get('site_id', 'unknown')}",
             priority="high",
             headline=headline,
             body="\n".join(body_lines),
@@ -534,7 +534,7 @@ class BriefEngine:
             trigger_event_id=event_id,
             trigger_event_type="inspection_complete",
             asset_id=asset_id,
-            recipient_user_id=f"site-{event_dict.get('site_id', 'unknown')}",
+            recipient_user_id=event_dict.get("assigned_technician_id") or f"site-{event_dict.get('site_id', 'unknown')}",
             priority="high",
             headline=headline,
             body="\n".join(body_lines),
@@ -813,7 +813,11 @@ class BriefEngine:
         tag-out brief silently shipped with no isolation devices. It read as "this asset has no
         topology" when the real meaning was "this query cannot match anything".
         """
-        rows = await self.graph.get_verified_topology_for_asset(asset_id)
+        aliases = await asyncio.to_thread(
+            lambda: self.db.table("asset_alias_map").select("alias")
+            .eq("canonical_asset_id", asset_id).eq("confirmed", True).execute()
+        )
+        rows = await self.graph.get_verified_topology_for_asset(asset_id, aliases=[r["alias"] for r in aliases.data or []])
         # A fixture, another plant's drawing or a replaced one never goes into an isolation brief.
         rows = await trusted_topology(self.db, asset_id, rows)
         if rows is None:
@@ -846,12 +850,12 @@ class BriefEngine:
         return result.data or []
 
     async def _get_open_moc(self, asset_id: str) -> list[dict[str, Any]]:
-        """DSQL query for open MoC items for this asset."""
+        """DSQL query for open MoC items for this asset: drafts and the ones waiting for approval."""
         result = await asyncio.to_thread(
             lambda: self.db.table("moc_items")
             .select("moc_id, description, status, created_at")
             .eq("asset_id", asset_id)
-            .eq("status", "draft")
+            .in_("status", ["draft", "pending_approval"])
             .order("created_at", desc=True)
             .limit(5)
             .execute()

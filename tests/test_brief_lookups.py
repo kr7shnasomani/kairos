@@ -6,7 +6,7 @@ announced "0 downstream dependencies found" when its permit, MoC and topology re
 
 import asyncio
 
-from api.models.event import PTWEvent, ShiftHandoverEvent
+from api.models.event import PTWEvent, ShiftHandoverEvent, WorkOrderEvent
 from api.services import brief_engine as be
 from api.services import tenant
 
@@ -29,7 +29,7 @@ def _engine(monkeypatch, **overrides):
     monkeypatch.setattr(be, "_resolve_source_documents", keep)
     for name in ("_ptw_regulatory_requirements", "_get_quarantine", "_asset_pid_topology", "_get_active_ptw_for_asset",
                  "_get_open_moc", "_get_asset_compliance_obligations", "_get_open_work_orders", "_get_active_alarms",
-                 "_get_open_conflicts"):
+                 "_get_open_conflicts", "_vector_search", "_es_procedures"):
         monkeypatch.setattr(engine, name, overrides.get(name, empty))
     return engine
 
@@ -190,3 +190,39 @@ def test_a_permit_brief_says_where_the_unlisted_regulations_are(monkeypatch):
 
     brief = asyncio.run(_engine(monkeypatch, _ptw_regulatory_requirements=five).assemble_ptw_brief(_ptw()))
     assert "and 2 more in the compliance register" in brief.body
+
+
+class _Rows:
+    """DSQL stand-in that applies `eq` and `in_`."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def eq(self, column, value):
+        return _Rows([r for r in self.rows if r[column] == value])
+
+    def in_(self, column, values):
+        return _Rows([r for r in self.rows if r[column] in values])
+
+    def __getattr__(self, _name):
+        return lambda *_a, **_k: self
+
+    def execute(self):
+        return type("R", (), {"data": self.rows})()
+
+
+def test_a_tag_out_counts_a_change_that_waits_for_approval():
+    engine = object.__new__(be.BriefEngine)
+    engine.db = _Rows([{"asset_id": "P-1", "status": s} for s in ("draft", "pending_approval", "approved", "rejected")])
+    assert [m["status"] for m in asyncio.run(engine._get_open_moc("P-1"))] == ["draft", "pending_approval"]
+
+
+def test_a_work_order_brief_quotes_the_similar_record(monkeypatch):
+    """The vector index stores the passage as `text`; the brief read `content` and printed a bare id."""
+    async def similar(*_a):
+        return [{"payload": {"document_id": "DOC-1", "text": "Seal face cracked after a dry start."}}]
+
+    engine = _engine(monkeypatch, _vector_search=similar)
+    event = WorkOrderEvent(source_system="SAP_PM", site_id="SITE_001", work_order_id="WO-1", asset_id="P-1",
+                           failure_code="LEAK", description="d", assigned_technician_id="u")
+    assert "Seal face cracked" in asyncio.run(engine.assemble_work_order_brief(event)).body

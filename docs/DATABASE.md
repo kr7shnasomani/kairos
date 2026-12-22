@@ -146,19 +146,17 @@ The database is named after the instance, not `neo4j`. Always open a session wit
 
 ### Files on S3
 
-**The live site has kept the original files on S3 since 13 December 2026.** [`tools/vault_bucket.sh`](../tools/vault_bucket.sh) makes the bucket and the access to it.
+The original files are on S3. [`tools/vault_bucket.sh`](../tools/vault_bucket.sh) makes the bucket and the access to it.
 
 - **`S3_VAULT_HOST`** is the bucket's address. `db.vault` in the code is that bucket (`api/s3_storage.py`).
-- **A file is written once.** S3 refuses a second write to the same path. The bucket also keeps old versions, so a deleted file can be brought back, and the API and the workers are not allowed to erase a version.
+- **A file is written once.** Kairos sends every file with `If-None-Match: *`, so S3 refuses a second write to the same path. The bucket itself has no such rule: another program with the same access could write over a file. The bucket also keeps old versions, so a deleted file can be brought back, and the API and the workers are not allowed to erase a version.
 - **Private.** Public access is blocked and plain HTTP is refused. No key is stored: Lambda and the server sign in with their AWS role. A browser gets a link that lasts an hour to read a file, or two hours to send one, good for a single file of the size it was asked for.
 - **`uploads/`** holds big files on their way in. What is left there goes after a day.
-- **`vault_url`** says where a file is. Rows from before 13 December 2026 hold an old web address instead, with the same path in it.
+- **`vault_url`** says where a file is, as `s3://` and its path in the bucket.
 - **Not locked.** S3 can also make files impossible to delete, even by the account's owner. That cannot be undone, so it waits for the owner ([status.md](./status.md#open-work)).
-- **Cost.** CloudFront's free plan covers 5 GB of S3 storage for the whole account, and the files take 0.05 GB. The plan has to hang on something: a distribution that is switched off and serves nothing, with its empty firewall list. Keep both. Requests are charged apart, about $0.005 per 1,000 uploads.
+- **Keep the switched-off CloudFront distribution and its empty firewall list.** They serve nothing, but the free plan that pays for this storage hangs on them ([DEPLOY.md](./DEPLOY.md#aws)).
 
 ### Aurora DSQL
-
-**The live site has kept its tables on Aurora DSQL since 13 December 2026.**
 
 - **`DSQL_ENDPOINT`** is the cluster's address. A development machine uses the same tables as the live site, as `DSQL_USER=admin` with your own AWS sign-in ([INFRA.md](./INFRA.md#start)).
 - **How.** The code asks with PostgREST's query builder (`db.table(...)`). `api/dsql.py` runs each question as one SQL statement, with PostgREST's answers and error codes and a limit of 1,000 rows a page.
@@ -169,7 +167,7 @@ The database is named after the instance, not `neo4j`. Always open a session wit
 
 ### Sign-in on Cognito
 
-**The live site has signed people in with Amazon Cognito since 14 December 2026.** [`tools/user_pool.sh`](../tools/user_pool.sh) makes the user pool and the access to it. The same people were carried over, with the same ids and passwords.
+[`tools/user_pool.sh`](../tools/user_pool.sh) makes the user pool and the access to it.
 
 - **`COGNITO_USER_POOL_ID` and `COGNITO_CLIENT_ID`** name the pool and the API's client in it. `db.auth` in the code is `api/cognito.py`.
 - **A person's name in the pool is their Kairos id,** the one that briefs and the audit log store. They sign in with their email.
@@ -177,7 +175,7 @@ The database is named after the instance, not `neo4j`. Always open a session wit
 - **The website never gets Cognito's access token.** With it, a visitor could change the public demo account's password or delete the account. It gets the ID token, which is good for an hour and only for this API, and a refresh token that only the API can use, because it needs the client's secret. The API reads that secret from Cognito; it is stored nowhere else.
 - **Wrong passwords.** Cognito locks an account for everyone after about five, for up to 15 minutes, wherever they came from, and this cannot be switched off. The
   demo password is public, so the API compares it itself (`NEXT_PUBLIC_DEMO_PASSWORD`) and never passes a wrong one on. For everyone else see [Accepted risks](./status.md#accepted-risks).
-- **Signing out** ends that sign-in and no other. The API remembers it in Redis until the token would have expired. If Redis does not answer, a signed-out token works until then.
+- **Signing out** ends that sign-in and no other. The API remembers it in Redis until the token would have expired. It tries three times, and answers 503 when it cannot save it. While Redis does not answer, a signed-out token works until it expires, an hour at most.
 - **A sign-in lasts 30 days** at most, then the person signs in again.
 - **Nobody can sign up or ask for a reset by email.** An administrator adds a person or sets a password. `NEW_UUID` is any new one, in small letters:
 
@@ -186,8 +184,6 @@ aws cognito-idp admin-create-user --user-pool-id POOL --username NEW_UUID --mess
   Name=email,Value=EMAIL Name=email_verified,Value=true Name=name,Value="NAME" Name=custom:role,Value=engineer Name=custom:site_id,Value=SITE_001
 aws cognito-idp admin-set-user-password --user-pool-id POOL --username NEW_UUID --permanent --password PASSWORD
 ```
-
-- **Cost.** Free up to 10,000 people a month, for good.
 
 ## Search stores
 

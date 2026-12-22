@@ -46,23 +46,6 @@
     "body": {
       "source_system": "PTW_WORKFLOW",
       "site_id": "SITE_DEMO",
-      "ptw_id": "PTW-DEMO-0800",
-      "work_area": "CDU pump house",
-      "asset_ids": [
-        "DEMO-P-1101A",
-        "DEMO-XV-1101",
-        "DEMO-XV-1102"
-      ],
-      "ptw_type": "isolation",
-      "issuing_engineer_id": "00000000-0000-0000-0000-00000000de40",
-      "occurred_at": "2026-10-03T11:36:35.377098+00:00"
-    }
-  },
-  {
-    "route": "/events/ptw",
-    "body": {
-      "source_system": "PTW_WORKFLOW",
-      "site_id": "SITE_DEMO",
       "ptw_id": "PTW-DEMO-0801",
       "work_area": "HDT compressor house",
       "asset_ids": [

@@ -19,6 +19,7 @@ from api.dependencies import (
     QdrantDep,
     SettingsDep,
     demo_llm_budget,
+    demo_search_cap,
     site_scope,
 )
 from api.models.document import (
@@ -119,7 +120,7 @@ async def pending_moc_warnings(db, sources: list[dict]) -> list[dict]:
     ]
 
 
-@router.get("/", response_model=SearchResponse, summary="Hybrid knowledge search")
+@router.get("/", dependencies=[Depends(demo_search_cap)], response_model=SearchResponse, summary="Hybrid knowledge search")
 async def search(
     settings: SettingsDep,
     current_user: CurrentUserDep,
@@ -182,7 +183,7 @@ async def search(
     )
 
 
-@router.get("/assets/{asset_id}", summary="Search within a specific asset's knowledge")
+@router.get("/assets/{asset_id}", dependencies=[Depends(demo_search_cap)], summary="Search within a specific asset's knowledge")
 async def search_asset(
     asset_id: str,
     current_user: CurrentUserDep,
@@ -255,7 +256,9 @@ async def _verified_topology_evidence(
     if not tags:
         return []
     results = await asyncio.gather(
-        *[graph.get_verified_topology_for_asset(t) for t in sorted(tags)],
+        *[graph.get_verified_topology_for_asset(
+            t, aliases=[a["alias"] for a in aliases or [] if a["canonical_asset_id"] == t]
+        ) for t in sorted(tags)],
         return_exceptions=True,
     )
     pinned = site_scope(user, None) if user else None
@@ -402,6 +405,9 @@ async def _server_evidence(
             # The client no longer runs its own search first, so the answer's sources must carry
             # what a source card shows: title, excerpt and the stored-file reference.
             "vault_url": vault_map.get(r.document_id),
+            # Told to the model and shown on the card: a past date can bring back a replaced version.
+            "status": r.status,
+            "occurred_at": r.occurred_at,
         }
         for r in results
     ]

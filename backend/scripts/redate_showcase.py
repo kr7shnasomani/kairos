@@ -29,7 +29,7 @@ log = structlog.get_logger(__name__)
 
 def run(settings: Settings, *, apply: bool) -> dict:
     sb = connect()
-    sc = files.read(files.showcase_root()).showcase  # only its ids are used: they do not depend on the user or the date
+    sc = files.read(files.showcase_root()).showcase  # its ids, and its dates as the starting point
     driver = GraphDatabase.driver(settings.NEO4J_URI, auth=(settings.NEO4J_USERNAME, settings.NEO4J_PASSWORD))
     try:
         return redate(sb, driver, sc, apply=apply)

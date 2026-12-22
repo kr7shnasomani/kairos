@@ -100,6 +100,7 @@ class VaultDocument(BaseModel):
     ingested_by_name: str | None = Field(None, description="Display name (or email) of the uploader, when resolvable")
     status: str = Field(..., description="active, superseded, archived, disputed")
     version_chain: str | None = Field(None, description="document_id this supersedes (new version → old version pointer)")
+    superseded_by: str | None = Field(None, description="document_id of the version that replaced this one, on a superseded document")
     asset_links: list[str] = Field(default_factory=list, description="Linked canonical asset IDs")
     # Layer 2 IAM-derived permission tags, stamped at ingestion (migration 017). Declared as a
     # `list[str]` before it was ever populated, which could not carry the structured tags the
@@ -174,6 +175,9 @@ class ExtractionResult(BaseModel):
     # "flagged explicitly in the extraction output" — as a marker, not a confidence penalty.
     extraction_path: str = "unknown"
     handwriting_suspect: bool = False
+    # Entity extraction stops at `NER_TEXT_BUDGET`; search indexes the whole text. Null when no text is indexed.
+    characters_read: int | None = Field(None, description="Characters read for names and tags")
+    characters_total: int | None = Field(None, description="Characters of text in the document")
 
 
 class SearchResult(BaseModel):
@@ -188,6 +192,7 @@ class SearchResult(BaseModel):
     retrieval_method: str = Field(..., description="exact, semantic, graph")
     is_quarantine: bool = False
     vault_url: str | None = None
+    occurred_at: str | None = Field(None, description="The document's own date; null when it carries none")
 
 
 class SearchResponse(BaseModel):

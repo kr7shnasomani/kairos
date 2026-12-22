@@ -50,6 +50,9 @@ async def main():
             mark_failed,
         ],
         workflow_runner=UnsandboxedWorkflowRunner(),
+        # The default is 100. A bulk upload would read that many files at once on a 4 GB server it shares
+        # with Elasticsearch; the rest wait in the queue, and no step's time limit runs while it waits.
+        max_concurrent_activities=4,
     )
 
     log.info("temporal_worker.started", queue=task_queue)

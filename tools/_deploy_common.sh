@@ -49,8 +49,9 @@ source_hash() {
   (cd "$ROOT" && git ls-files -co --exclude-standard -z "$@" |
     xargs -0 sh -c 'for f do [ ! -f "$f" ] || printf "%s\0" "$f"; done' _ | xargs -0 shasum | shasum | cut -c1-12)
 }
-frontend_hash() { source_hash frontend docs; } # what the website is built from
-backend_hash() { source_hash backend infra docker-compose.yml Makefile; } # what the server and Lambda are built from
+# Each with the scripts that deploy it, so an edit to one of those is a change to deploy too.
+frontend_hash() { source_hash frontend docs tools/{_deploy_common,deploy_frontend}.sh; } # what the website is built from
+backend_hash() { source_hash backend infra docker-compose.yml Makefile tools/{_deploy_common,deploy_backend,lambda_package,lambda_deploy,settings}.sh; } # what the server and Lambda are built from
 lambda_hash() { source_hash backend/{api,workers,workflows,connectors,requirements.txt} infra/{lambda,policies}; } # what is in the Lambda zips
 # What is live: each deploy records its hash, so GitHub and every machine see the same answer.
 deployed() { # backend|website

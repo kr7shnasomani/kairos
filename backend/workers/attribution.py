@@ -7,7 +7,7 @@ All three checks must confirm a genuine failure before any action is taken.
 
 import os
 import statistics
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -27,35 +27,57 @@ def _db():
     return connect()
 
 
+def previous_work_order(rows: list[dict[str, Any]]) -> str | None:
+    """The event of the work order before this one, from an asset's earlier work order events, newest first.
+    A work order can be reported again at closeout, so its report that carries close notes is preferred."""
+    if not rows:
+        return None
+
+    def body(row: dict[str, Any]) -> dict[str, Any]:
+        return row.get("payload") or {}
+
+    number = body(rows[0]).get("work_order_id")
+    reports = [r for r in rows if body(r).get("work_order_id") == number]
+    return str(next((r for r in reports if (body(r).get("close_notes") or "").strip()), reports[0])["event_id"])
+
+
 @celery_app.task(queue="attribution", name="workers.attribution.evaluate_outcome")
-def evaluate_outcome(event_id: str, asset_id: str) -> dict[str, Any]:
+def evaluate_outcome(event_id: str, asset_id: str, prior_event_id: str) -> dict[str, Any]:
     """
     Triggered when a second work order for the same asset arrives within 30 days.
     All three checks must confirm genuine failure before flagging for review.
-    """
-    log.info("attribution.started", event_id=event_id, asset_id=asset_id)
 
-    telemetry_check = _check_telemetry_baseline(asset_id, event_id)
-    failure_check = _check_failure_code_match(asset_id, event_id)
-    execution_check = _check_execution_compliance(event_id)
+    `event_id` is the new failure; `prior_event_id` is the maintenance being judged. What was done, how
+    the closeout read and how the sensors behaved after it are all questions about the earlier job.
+    """
+    log.info("attribution.started", event_id=event_id, asset_id=asset_id, prior_event_id=prior_event_id)
+
+    telemetry_check = _check_telemetry_baseline(asset_id, prior_event_id, event_id)
+    failure_check = _check_failure_code_match(event_id, prior_event_id)
+    execution_check = _check_execution_compliance(prior_event_id)
 
     # Fetched only when telemetry is demoted — no wasted query on an instrumented asset.
     attestation_check: dict[str, Any] = {"checked": False}
     if telemetry_check.get("evidence_role") == "supporting":
-        attestation_check = _check_closeout_attestation(event_id)
+        attestation_check = _check_closeout_attestation(prior_event_id)
 
     decision = _attribute(telemetry_check, attestation_check, failure_check, execution_check)
     genuine_failure = decision["genuine_failure"]
 
     result = {
         "event_id": event_id,
+        "prior_event_id": prior_event_id,
         "asset_id": asset_id,
         "telemetry_check": telemetry_check,
         "attestation_check": attestation_check,
         "failure_check": failure_check,
         "execution_check": execution_check,
         **decision,
-        "action": "flagged_for_review" if genuine_failure else "no_action",
+        "action": (
+            "flagged_for_review" if genuine_failure
+            else "no_action" if decision["conclusive"]
+            else "not_enough_evidence"
+        ),
     }
 
     if genuine_failure:
@@ -78,7 +100,41 @@ def evaluate_outcome(event_id: str, asset_id: str) -> dict[str, Any]:
     return result
 
 
-def _check_telemetry_baseline(asset_id: str, event_id: str) -> dict[str, Any]:
+def _report_time(row: dict[str, Any]) -> datetime:
+    return datetime.fromisoformat(row["occurred_at"].replace("Z", "+00:00"))
+
+
+def _repair_times(asset_id: str, prior_event_id: str, event_id: str) -> tuple[datetime, datetime, datetime]:
+    """When the judged work order was opened, when its repair was reported, and when the asset failed again."""
+    db = _db()
+    rows = (
+        db.table("operational_events").select("event_id, occurred_at, payload")
+        .in_("event_id", [prior_event_id, event_id]).execute()
+    ).data
+    by_event = {str(r["event_id"]): r for r in rows}
+    repair = by_event[prior_event_id]
+    first = (
+        db.table("operational_events").select("occurred_at")
+        .eq("asset_id", asset_id).eq("event_type", "work_order_created")
+        .eq("payload->>work_order_id", repair["payload"]["work_order_id"]).order("occurred_at").limit(1).execute()
+    ).data[0]
+    return _report_time(first), _report_time(repair), _report_time(by_event[event_id])
+
+
+def _readings(asset_id: str, tag: str, start: datetime, end: datetime) -> tuple[list[float], bool]:
+    """The sensor's values between two times (the connector returns the earliest 50), and whether they are made up."""
+    resp = httpx.get(f"{_GO_URL}/ot/query",
+                     params={"asset_id": asset_id, "tag": tag, "from": start.isoformat(), "to": end.isoformat()},
+                     headers={"X-Connector-Secret": os.getenv("CONNECTOR_SHARED_SECRET", "")},
+                     timeout=15)
+    resp.raise_for_status()
+    body = resp.json()
+    # A historian answers a sensor fault with a word or an object in place of the number.
+    values = [float(p["value"]) for p in body.get("data") or [] if isinstance(p.get("value"), int | float)]
+    return values, bool(body.get("mock"))
+
+
+def _check_telemetry_baseline(asset_id: str, prior_event_id: str, event_id: str) -> dict[str, Any]:
     """
     Post-maintenance telemetry check, gated on real instrumentation coverage.
 
@@ -87,7 +143,10 @@ def _check_telemetry_baseline(asset_id: str, event_id: str) -> dict[str, Any]:
     is demoted to *supporting* evidence and the work-order closeout attestation becomes primary —
     the brownfield constraint in architecture Layer 10.
 
-    When it is instrumented: checks whether the post-maintenance mean deviates > 2σ from baseline.
+    When it is instrumented: checks whether the mean after the repair is more than 2σ from the mean 15 to 30
+    days before the work order was opened, when the asset still ran normally.
+    shortcut: an asset that was already failing back then has no normal level to compare with; read further
+    back once a plant connects a historian and shows how long that lasts.
     """
     try:
         from api.services.http import run_with_client
@@ -117,42 +176,28 @@ def _check_telemetry_baseline(asset_id: str, event_id: str) -> dict[str, Any]:
 
     tag = cov["sensor_tags"][0]
 
-    # Use event occurred_at as the maintenance date for the query window
     try:
-        sb = _db()
-        row = sb.table("operational_events").select("occurred_at").eq("event_id", event_id).single().execute()
-        maint_date = datetime.fromisoformat(row.data["occurred_at"].replace("Z", "+00:00"))
-    except Exception:
-        maint_date = datetime.now(UTC) - timedelta(days=1)
-
-    query_from = maint_date.isoformat()
-    query_to = (maint_date + timedelta(days=30)).isoformat()
+        opened, repaired, failed_again = _repair_times(asset_id, prior_event_id, event_id)
+    except Exception as exc:
+        log.warning("attribution.event_times_unavailable", error=str(exc))
+        return {"evidence_role": "unavailable", "conclusive": False, "failed": False, "reason": "db_query_failed"}
 
     try:
-        resp = httpx.get(f"{_GO_URL}/ot/query",
-                       params={"asset_id": asset_id, "tag": tag, "from": query_from, "to": query_to},
-                       headers={"X-Connector-Secret": os.getenv("CONNECTOR_SHARED_SECRET", "")},
-                       timeout=15)
-        resp.raise_for_status()
-        ts = resp.json()
+        baseline, mock = _readings(asset_id, tag, opened - timedelta(days=30), opened - timedelta(days=15))
+        post, _ = _readings(asset_id, tag, repaired, failed_again)
     except Exception as exc:
         log.warning("attribution.historian_unreachable", error=str(exc))
         return {"evidence_role": "unavailable", "conclusive": False, "failed": False, "reason": "historian_unreachable"}
 
-    if ts.get("mock"):
+    if mock:
         return {"evidence_role": "unavailable", "conclusive": False, "failed": False, "reason": "historian_mock"}
 
-    data = ts.get("data", [])
-    values = [float(p["value"]) for p in data if "value" in p]
-    if len(values) < 10:
-        return {"evidence_role": "primary", "conclusive": False, "failed": False, "reason": "insufficient_data", "point_count": len(values)}
+    if min(len(baseline), len(post)) < 5:
+        return {"evidence_role": "primary", "conclusive": False, "failed": False, "reason": "insufficient_data",
+                "point_count": len(baseline) + len(post)}
 
-    # First half = baseline, second half = post-maintenance window
-    mid = len(values) // 2
-    baseline = values[:mid]
-    post = values[mid:]
     baseline_mean = statistics.mean(baseline)
-    baseline_std = statistics.stdev(baseline) if len(baseline) > 1 else 0.0
+    baseline_std = statistics.stdev(baseline)
     post_mean = statistics.mean(post)
 
     threshold = 2 * baseline_std if baseline_std > 0 else 0.5
@@ -248,6 +293,10 @@ def _attribute(telemetry: dict[str, Any], attestation: dict[str, Any],
     else:
         implicated, conclusive, source = False, False, "none"
 
+    # A `reason` means that check could not be made (no close notes, a failed read): not a "no".
+    if implicated and (execution.get("reason") or failure.get("reason")):
+        conclusive = False
+
     return {
         "primary_evidence": source,
         "conclusive": conclusive,
@@ -259,33 +308,22 @@ def _attribute(telemetry: dict[str, Any], attestation: dict[str, Any],
     }
 
 
-def _check_failure_code_match(asset_id: str, event_id: str) -> dict[str, Any]:
+def _check_failure_code_match(event_id: str, prior_event_id: str) -> dict[str, Any]:
     """
     Compares failure code families of the current WO and the prior WO for this asset.
     Same family = genuine recurrence pattern.
     """
     try:
-        sb = _db()
-        cutoff = (datetime.now(UTC) - timedelta(days=30)).isoformat()
         rows = (
-            sb.table("operational_events")
-            .select("event_id, payload")
-            .eq("asset_id", asset_id)
-            .eq("event_type", "work_order_created")
-            .gte("occurred_at", cutoff)
-            .order("occurred_at", desc=True)
-            .limit(5)
-            .execute()
+            _db().table("operational_events").select("event_id, payload")
+            .in_("event_id", [event_id, prior_event_id]).execute()
         ).data or []
     except Exception as exc:
         log.warning("attribution.failure_code_query_failed", error=str(exc))
         return {"matched": False, "reason": "db_query_failed"}
 
-    codes = []
-    for row in rows:
-        code = (row.get("payload") or {}).get("failure_code", "")
-        if code:
-            codes.append(code.upper())
+    by_event = {str(r["event_id"]): ((r.get("payload") or {}).get("failure_code") or "").upper() for r in rows}
+    codes = [c for c in (by_event.get(event_id), by_event.get(prior_event_id)) if c]
 
     if len(codes) < 2:
         return {"matched": False, "reason": "insufficient_work_orders", "codes_found": len(codes)}

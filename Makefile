@@ -219,15 +219,15 @@ reset-local: wipe-local seed load-dataset
 test: test-api test-connectors
 
 # The files in tests/unit.txt. The mounts are what the policy, workflow, schema and compose checks read;
-# without them those checks skip.
+# without them those checks skip, and KAIROS_UNIT_RUN turns a skip, or any use of the network, into a failure.
 test-unit:
-	docker compose run --rm --no-deps -e KAIROS_SKIP_TEST_CLEANUP=1 \
+	docker compose run --rm --no-deps -e KAIROS_SKIP_TEST_CLEANUP=1 -e KAIROS_UNIT_RUN=1 \
 		-v "$(CURDIR)/infra:/app/infra:ro" -v "$(CURDIR)/.github:/app/.github:ro" -v "$(CURDIR)/db:/app/db:ro" \
 		-v "$(CURDIR)/docs:/app/docs:ro" \
 		-v "$(CURDIR)/docker-compose.yml:/repo/docker-compose.yml:ro" \
 		-v "$(CURDIR)/docker-compose.override.yml:/repo/docker-compose.override.yml:ro" \
 		-v "$(CURDIR)/.env.example:/repo/.env.example:ro" \
-		kairos-backend-api pytest -q --timeout=120 @tests/unit.txt
+		kairos-backend-api pytest -q -rs --timeout=120 @tests/unit.txt
 
 test-api:
 	docker compose exec kairos-backend-api pytest tests/ -v --tb=short
@@ -235,8 +235,11 @@ test-api:
 test-connectors:
 	docker run --rm -v "$(CURDIR)/backend/connectors:/src" -w /src golang:1.26-alpine go test ./...
 
+# The mounts are what the check on the links in docs/ reads; without them it skips.
 test-frontend:
-	docker compose run --rm --no-deps kairos-frontend npx vitest run
+	docker compose run --rm --no-deps \
+		$(foreach p,docs backend benchmark db infra tests tools README.md .env.example,-v "$(CURDIR)/$(p):/$(p):ro") \
+		kairos-frontend npx vitest run
 
 # Per-layer smoke + latency table (append ARGS=--full for the slow LLM/VLM checks)
 verify:

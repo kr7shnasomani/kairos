@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDocumentStatus, ingestDocument } from "@/lib/api";
 import IngestPage from "./page";
@@ -103,5 +103,29 @@ describe("IngestPage", () => {
 
     await screen.findByText("DOC-2");
     expect(screen.queryByTestId("ingest-authority-capped")).not.toBeInTheDocument();
+  });
+
+  it("stops asking for the status after 5 minutes, and starts again on request", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(ingestDocument).mockResolvedValue({ document_id: "DOC-3", status: "accepted" } as never);
+      vi.mocked(getDocumentStatus).mockReset().mockResolvedValue({
+        data: { document_id: "DOC-3", stage: "ner", updated_at: "", details: null }, source: "live",
+      });
+      render(<IngestPage />);
+      fireEvent.change(screen.getByLabelText("Document file"), { target: { files: [new File(["x"], "m.pdf")] } });
+      fireEvent.click(screen.getByRole("button", { name: "Ingest document" }));
+      await act(() => vi.advanceTimersByTimeAsync(4 * 60_000));
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+      expect(getDocumentStatus).toHaveBeenCalledTimes(150);
+
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(getDocumentStatus).toHaveBeenCalledTimes(152);
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

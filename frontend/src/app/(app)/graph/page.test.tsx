@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import GraphPage from "./page";
 
-const mocks = vi.hoisted(() => ({ getKnowledgeGraph: vi.fn(), replace: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getKnowledgeGraph: vi.fn(), replace: vi.fn(), demo: false }));
 
 // A URL the page can change and re-read, so asset and date changes go through the address bar as in the app.
 const nav = vi.hoisted(() => {
@@ -19,6 +19,7 @@ vi.mock("@/lib/api", () => ({
   getKnowledgeGraph: mocks.getKnowledgeGraph,
   isNotFound: (e: unknown) => (e as { status?: number })?.status === 404,
 }));
+vi.mock("@/components/use-role", () => ({ useIsDemo: () => mocks.demo }));
 vi.mock("@/components/knowledge-graph", () => ({
   GraphCanvas: ({ assetId, state }: { assetId: string; state: { status: string } }) => (
     <div data-testid="knowledge-graph" data-asset={assetId} data-status={state.status} />
@@ -58,6 +59,7 @@ describe("GraphPage", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    mocks.demo = false;
   });
 
   it("fetches the graph once and shares it with the tiles, the canvas and the relationship list", async () => {
@@ -80,6 +82,16 @@ describe("GraphPage", () => {
     expect(screen.getByTestId("graph-summary")).toHaveTextContent("Pick an asset below");
     expect(screen.queryByTestId("knowledge-graph")).not.toBeInTheDocument();
     expect(mocks.getKnowledgeGraph).not.toHaveBeenCalled();
+  });
+
+  it("opens the demo on an asset with a full graph, unless the URL names another", async () => {
+    mocks.demo = true;
+    mocks.getKnowledgeGraph.mockResolvedValue({ data: { ...graph, asset_id: "DEMO-P-1101A", requested_id: "DEMO-P-1101A" }, source: "live" });
+    render(<GraphPage />);
+    await waitFor(() => expect(mocks.getKnowledgeGraph).toHaveBeenCalledWith("DEMO-P-1101A", undefined));
+
+    nav.set("asset=V-247");
+    await waitFor(() => expect(mocks.getKnowledgeGraph).toHaveBeenLastCalledWith("V-247", undefined));
   });
 
   it("opens the asset and date named in the URL, as the asset page's Open full graph link does", async () => {

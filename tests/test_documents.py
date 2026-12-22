@@ -295,8 +295,9 @@ async def test_supersede_of_high_authority_waits_for_an_approved_moc(admin_clien
     assert again.json()["moc_id"] == moc_id
     assert (await admin_client.get(f"/documents/{old_id}")).json()["status"] == "active"
 
-    # Approving the MoC lets the repeated request through.
-    assert (await admin_client.post(f"/governance/moc/{moc_id}/approve", json={})).status_code == 200
+    # Whoever asked cannot approve; someone else's approval lets the repeated request through.
+    assert (await admin_client.post(f"/governance/moc/{moc_id}/approve", json={})).status_code == 403
+    assert (await engineer_client.post(f"/governance/moc/{moc_id}/approve", json={})).status_code == 200
     applied = await admin_client.post(path, json=body)
     assert applied.status_code == 200
     assert applied.json()["status"] == "superseded"

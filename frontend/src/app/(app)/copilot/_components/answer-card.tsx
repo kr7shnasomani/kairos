@@ -43,7 +43,8 @@ export function Thinking({ reason }: { reason?: string | null } = {}) {
 
 /** Retrieval or synthesis failed. Shown instead of an answer — the copilot never
  *  substitutes fixture content for governed evidence. */
-export function AnswerError({ message, onRetry }: { message: string; onRetry: () => void }) {
+/** No `onRetry` while another question is being answered: the button waits, as Send does. */
+export function AnswerError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div data-testid="copilot-answer-error" role="alert" className="rounded-xl border border-line bg-surface p-4">
       <p className="flex items-center gap-2 text-body font-medium text-ink">
@@ -51,7 +52,7 @@ export function AnswerError({ message, onRetry }: { message: string; onRetry: ()
         No governed answer available.
       </p>
       <p className="mt-1 text-caption text-muted">{message}</p>
-      <Button variant="primary" onClick={onRetry} className="mt-3 min-h-11">Retry</Button>
+      <Button variant="primary" onClick={onRetry} disabled={!onRetry} className="mt-3 min-h-11">Retry</Button>
     </div>
   );
 }
@@ -76,7 +77,8 @@ export function Answer({ data, query = "", streaming, onRetry }: {
   // pushing the confidence meter and feedback buttons below the fold.
   // Open for a refusal, whose card says to verify against the sources: hiding them there left
   // nothing to verify against and no AuthorityBadge in view.
-  const [sourcesOpen, setSourcesOpen] = useState(data.refused || (data.safety_critical && !!data.answer && (data.confidence ?? 0) < 0.7));
+  // Null until the reader clicks: a refusal arrives after this card is first drawn, with the stream.
+  const [sourcesChoice, setSourcesChoice] = useState<boolean | null>(null);
 
   // Phase-2 trust loop. These buttons used to set local state only, so the rating the
   // architecture calls "direct input to outcome attribution and Layer 0" went nowhere.
@@ -104,6 +106,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
   const gateRefuses = !data.refused && !data.is_synthesizing && data.safety_critical && !!data.answer
     && !(confidence !== null && confidence >= 0.7) && !data.sources.some((s) => s.authority_level <= 3);
   const refused = data.refused || gateRefuses;
+  const sourcesOpen = sourcesChoice ?? (refused || (data.safety_critical && !!data.answer && (confidence ?? 0) < 0.7));
   // No claim without provenance: an answer that came back with no sources is not shown as one.
   const unsourced = !refused && !data.is_synthesizing && !!data.answer && data.sources.length === 0;
   const uncertain = !refused && !unsourced && confidence !== null && confidence < 0.7;
@@ -172,7 +175,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
 
       {/* Safety-critical refusal: the one shared RefusalCard, never a copilot-local variant. The
           backend refuses only safety-critical categories, so its heading always applies. The
-          sources render below, collapsed, under "verify directly". */}
+          sources render below, open, under "verify directly". */}
       {refused ? (
         <RefusalCard
           reason={data.refused ? data.refusal_reason : "Safety-critical question: the evidence is neither high-confidence nor from a regulation, standard or OEM source, so no answer is shown."}
@@ -223,7 +226,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
           <p className="mt-1 text-caption text-muted">
             {data.message || "The model returned nothing for this question. The retrieved sources are listed below."}
           </p>
-          {data.rate_limited && onRetry && <Button variant="primary" onClick={onRetry} className="mt-3 min-h-11">Retry</Button>}
+          {data.rate_limited && <Button variant="primary" onClick={onRetry} disabled={!onRetry} className="mt-3 min-h-11">Retry</Button>}
         </div>
       ) : SYNTHESIS_ENABLED ? (
         <div className="space-y-2">
@@ -248,7 +251,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
         <div>
           <button
             type="button"
-            onClick={() => setSourcesOpen((v) => !v)}
+            onClick={() => setSourcesChoice(!sourcesOpen)}
             aria-expanded={sourcesOpen}
             className="flex min-h-11 w-full items-center gap-1.5 text-micro font-bold uppercase tracking-[0.1em] text-muted hover:text-ink"
           >
@@ -263,7 +266,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
               // Title on its own line, then the id chip with its badges as one row, as on /rca. The
               // badges used to share the title's row and wrap alone onto a line of their own.
               <div
-                key={s.document_id}
+                key={`${s.document_id}-${i}`}
                 className="flex flex-col gap-1.5 rounded-lg border border-line bg-surface p-3"
               >
                 <p className="min-w-0 [overflow-wrap:anywhere]">
@@ -278,6 +281,10 @@ export function Answer({ data, query = "", streaming, onRetry }: {
                   <SourceChip quarantine={s.is_quarantine}>{s.document_id}</SourceChip>
                   <AuthorityBadge level={s.authority_level} />
                   {s.is_quarantine && <StatusBadge tone="caution">Unverified</StatusBadge>}
+                  {s.superseded && <StatusBadge tone="caution">Superseded</StatusBadge>}
+                  {s.occurred_at !== undefined && (
+                    <span className="tabular text-label text-muted">{s.occurred_at ? `Dated ${s.occurred_at.slice(0, 10)}` : "Date unknown"}</span>
+                  )}
                   {/* Retrieved but not cited: listed so the reader can check it, marked so it is
                       not mistaken for evidence the answer rests on. Meaningless on a refusal. */}
                   {s.cited === false && !refused && <StatusBadge tone="neutral">Not cited</StatusBadge>}

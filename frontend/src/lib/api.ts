@@ -289,7 +289,9 @@ export function safeNext(next: string | null | undefined): string | null {
   } catch {
     return null;
   }
-  if (url.origin !== window.location.origin || url.pathname.startsWith("/login")) return null;
+  // "/.//evil.example" stays on this origin but cleans to the path "//evil.example", which the next
+  // navigation reads as another site.
+  if (url.origin !== window.location.origin || url.pathname.startsWith("//") || url.pathname.startsWith("/login")) return null;
   return url.pathname + url.search + url.hash;
 }
 
@@ -825,7 +827,7 @@ export function requestQuarantineInfo(itemId: string, note: string) {
 
 type SynthesizePayload = {
   answer: string | null;
-  sources?: { document_id: string; authority_level: number; title?: string; text?: string; content?: string; vault_url?: string | null }[];
+  sources?: { document_id: string; authority_level: number; title?: string; text?: string; content?: string; vault_url?: string | null; status?: string; occurred_at?: string | null }[];
   /** 1-based numbers of the sources the answer cited. */
   sources_used?: number[];
   confidence?: number;
@@ -855,6 +857,8 @@ function finalizeAnswer(live: SynthesizePayload): CopilotAnswer {
     vault_url: s.vault_url ?? undefined,
     // Numbered from 1 in the order the model saw them. Without the list, every source counts.
     cited: live.sources_used ? cited.has(i + 1) : undefined,
+    superseded: s.status === "superseded",
+    occurred_at: s.occurred_at,
   }));
   if (!live.refused && !live.answer?.trim()) {
     return {
@@ -1521,6 +1525,9 @@ export interface DocumentExtraction {
   review_items: Array<{ item_id: string; content: string; review_status: string; submitted_at: string }>;
   extraction_path: string;
   handwriting_suspect: boolean;
+  /** Names and tags are read from the opening part of a long document. Null when no text is indexed. */
+  characters_read?: number | null;
+  characters_total?: number | null;
 }
 
 export async function getDocumentExtraction(documentId: string): Promise<Fetched<DocumentExtraction>> {

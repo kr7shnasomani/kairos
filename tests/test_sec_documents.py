@@ -776,10 +776,40 @@ async def test_a_supersede_whose_graph_step_fails_leaves_the_document_active(mon
 async def test_repeating_an_applied_supersede_re_flags_the_indexes(monkeypatch):
     """Its response asks for a re-run when an index was unreachable; that re-run answered 409."""
     db, store, call = _supersede(monkeypatch, old_status="superseded", chain="DOC-OLD")
+    db.tables["audit_log"] = [{"action": "document_superseded", "entity_id": "DOC-OLD", "details": {"moc_created": None}}]
     out = await call
     assert out["status"] == "superseded" and store.calls
     assert [a["action"] for a in db.inserted("audit_log")] == ["document_supersede_reapplied"]
     assert not db.inserted("moc_items")
+
+
+async def test_no_moc_exists_without_the_row_that_says_who_asked(supersede_env):
+    """The MoC was saved first. When the audit row then failed, approval found no requester and let the same
+    person approve their own change."""
+    db = _FailingInsert("audit_log")
+    db.tables = vault().tables
+    with pytest.raises(RuntimeError):
+        await supersede(db, "admin")
+    assert not db.inserted("moc_items")
+
+
+@pytest.mark.parametrize("recorded, action", [
+    (None, "document_superseded"),                              # the first try did not get as far as its audit row
+    ({"moc_created": "MOC-1"}, "document_supersede_reapplied"),  # it did, but the MoC it names was not saved
+])
+async def test_a_repeat_adds_the_moc_that_the_first_try_did_not_save(monkeypatch, recorded, action):
+    db, _store, call = _supersede(monkeypatch, old_status="superseded", chain="DOC-OLD")
+    if recorded:
+        db.tables["audit_log"] = [{"action": "document_superseded", "entity_id": "DOC-OLD", "details": recorded}]
+
+    async def blast(self, document_id):
+        return {"affected_count": 1, "affected": [{"edge": {"authority_level": 2}}]}
+
+    monkeypatch.setattr(docs.GraphService, "get_blast_radius", blast)
+    out = await call
+    [audit], [moc] = db.inserted("audit_log"), db.inserted("moc_items")
+    assert audit["action"] == action and audit["details"]["moc_created"] == moc["moc_id"] == out["moc_id"]
+    assert not recorded or moc["moc_id"] == "MOC-1"
 
 
 async def test_superseding_again_with_another_replacement_is_refused(monkeypatch):
@@ -840,6 +870,25 @@ async def test_the_worker_refuses_a_drawing_set_the_upload_route_could_not_count
                            activity_id="1", retry_state=None)
     failed.__cause__ = exc.value
     assert "Split it" in pipeline._failure_reason(failed)  # not "upload the same file again", which fails again
+
+
+def test_a_tiff_is_counted_only_to_one_past_the_page_limit():
+    """An 8 MB file can hold 80,000 empty pages, and counting them all took half a minute."""
+    import struct
+    import time
+
+    from api.services.ocr import MAX_PDF_PAGES, tiff_pages
+
+    tags = [(256, 3, 1, 1), (257, 3, 1, 1), (258, 3, 1, 1), (259, 3, 1, 1), (262, 3, 1, 1), (273, 4, 1, 8), (278, 3, 1, 1), (279, 4, 1, 1)]
+    size, pages = 2 + 12 * len(tags) + 4, 40_000
+    out = bytearray(b"II*\0" + struct.pack("<I", 16) + b"\0" * 8)
+    for i in range(pages):
+        out += struct.pack("<H", len(tags)) + b"".join(struct.pack("<HHII", *t) for t in tags)
+        out += struct.pack("<I", 16 + (i + 1) * size if i < pages - 1 else 0)
+    start = time.perf_counter()
+    assert tiff_pages(bytes(out)) == MAX_PDF_PAGES + 1
+    assert time.perf_counter() - start < 2
+    assert [tiff_pages(tiff_bytes(n)) for n in (1, 3)] == [1, 3]
 
 
 def test_every_page_of_a_tiff_is_read(monkeypatch):
@@ -1003,3 +1052,185 @@ def test_an_upload_link_is_only_given_for_a_size_within_the_limit(body, code):
 def test_an_upload_with_no_file_at_all_is_refused():
     client, _, _ = _upload_client({})
     assert client.post("/documents/ingest", data={"document_type": "procedure"}).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# External review, batch 2: ingestion steps that lost work quietly
+# ---------------------------------------------------------------------------
+
+async def test_a_failed_graph_link_fails_the_step_after_the_rest_is_written(monkeypatch):
+    """The step logged the failure and finished, so the document read "complete" with links missing."""
+    db = FakeDb(documents=[{"document_id": "DOC-1", "document_type": "procedure"}],
+                assets=[{"asset_id": "P-1"}, {"asset_id": "P-2"}])
+    linked, down = [], {"P-1"}
+
+    class Graph:
+        def __init__(self, _driver):
+            pass
+
+        async def merge_document_node(self, *_a, **_k):
+            return None
+
+        async def create_knowledge_edge(self, **kw):
+            if kw["source_id"] in down:
+                raise RuntimeError("graph busy")
+            linked.append(kw["source_id"])
+            return {"edge_id": "e", "conflict": None, "written": kw["source_id"] != "P-2"}
+
+    monkeypatch.setattr(pipeline, "_get_db", lambda: db)
+    monkeypatch.setattr(pipeline, "_get_neo4j_driver", lambda: None)
+    monkeypatch.setattr("api.services.graph.GraphService", Graph)
+    entities = [{"text": t, "entity_type": "ASSET_TAG", "confidence": 0.95} for t in ("P-1", "P-2")]
+    with pytest.raises(RuntimeError, match="1 graph link"):
+        await pipeline.link_to_graph("DOC-1", entities, None, 4, "job-1")
+    assert linked == ["P-2"]
+    down.clear()
+    out = await pipeline.link_to_graph("DOC-1", entities, None, 4, "job-1")
+    assert set(linked) == {"P-1", "P-2"}
+    assert out["edges_created"] == 1  # P-2 has no node in the graph, so nothing was written for it
+
+
+async def test_redis_down_does_not_fail_an_ingestion(monkeypatch):
+    def down():
+        raise ConnectionError("redis is down")
+
+    monkeypatch.setattr(pipeline, "_get_redis", down)
+    await pipeline._announce_review({"document_id": "DOC-1", "reason": "x"})
+
+
+@pytest.mark.parametrize("text, fits", [("a" * 1_800_000, True), ("a" * 2_000_000, False), ("प" * 400_000, False)])
+async def test_a_text_too_long_for_one_run_is_refused_with_its_reason(monkeypatch, text, fits):
+    """Temporal refuses a step result over 2 MB, so the run failed five times and then said "try again"."""
+    from temporalio.exceptions import ActivityError, ApplicationError
+
+    from api.services.ocr import OCRService
+
+    db = FakeDb(documents=[{"document_id": "DOC-1"}], extraction_jobs=[])
+    db.vault = SimpleNamespace(download=lambda _p: b"x")
+
+    async def read(self, *_a, **_k):
+        return {"text": text, "overall_confidence": 1.0, "block_count": 1, "extraction_method": "text"}
+
+    monkeypatch.setattr(pipeline, "_get_db", lambda: db)
+    monkeypatch.setattr(OCRService, "extract_text", read)
+    run = pipeline.run_ocr("DOC-1", "p", "text/plain", "job", "procedure")
+    if fits:
+        assert (await run)["text"] == text
+        return
+    with pytest.raises(ApplicationError) as exc:
+        await run
+    assert exc.value.non_retryable
+    failed = ActivityError("x", scheduled_event_id=1, started_event_id=1, identity="", activity_type="run_ocr",
+                           activity_id="1", retry_state=None)
+    failed.__cause__ = exc.value
+    assert "Split it" in pipeline._failure_reason(failed)
+
+
+async def test_a_step_that_runs_again_adds_no_second_audit_row():
+    """One document could leave five identical date-gap rows, one for each try."""
+    row = {"action": "ingest_lag_recorded", "entity_id": "DOC-1"}
+    db = FakeDb(audit_log=[])
+    await pipeline._audit_once(db, row)
+    db.tables["audit_log"] = db.inserted("audit_log")
+    await pipeline._audit_once(db, row)
+    await pipeline._audit_once(db, {**row, "entity_id": "DOC-2"})
+    assert [r["entity_id"] for r in db.inserted("audit_log")] == ["DOC-1", "DOC-2"]
+
+
+async def test_a_mention_writes_the_person_and_the_link():
+    """The backfill made the person and left them linked to nothing."""
+    graph, calls = GraphService(None, "neo4j"), []
+
+    async def node(node_id, props):
+        calls.append((node_id, props["name"]))
+
+    async def edge(**kw):
+        calls.append(kw)
+        return {"written": kw["target_id"] != "PERSON-NOBODY"}
+
+    graph.merge_person_node, graph.create_knowledge_edge = node, edge
+    with pytest.raises(RuntimeError, match="not linked"):  # counted as linked before, so nothing tried again
+        await graph.link_mention("DOC-1", "PERSON", "Nobody", source="backfill", valid_from=NOW, authority_level=4, confidence=0.9)
+    calls.clear()
+    await graph.link_mention("DOC-1", "PERSON", "R. Iyer", source="backfill", valid_from=NOW, authority_level=4, confidence=0.9)
+    (node_id, name), link = calls
+    assert name == "R. Iyer" and link["target_id"] == node_id and link["source_id"] == link["document_id"] == "DOC-1"
+    assert link["relationship_type"] == "MENTIONS_PERSON" and link["verification_status"] == "unverified"
+
+
+def test_the_backfill_dates_a_link_as_the_pipeline_does():
+    from scripts.backfill_graph_nodes import _valid_from
+
+    now, uploaded = datetime(2026, 12, 1, tzinfo=UTC), "2026-11-01T00:00:00+00:00"
+    assert _valid_from({"occurred_at": "2024-05-01T00:00:00+00:00", "ingested_at": uploaded}, now).year == 2024
+    assert _valid_from({"occurred_at": "3000-01-01T00:00:00+00:00", "ingested_at": uploaded}, now).month == 11
+    assert _valid_from({"occurred_at": None, "ingested_at": uploaded}, now).month == 11
+
+
+# =============================================================================
+# What the document page is told: what replaced it, and how much of it was read
+# =============================================================================
+
+class _Rows:
+    """Answers each table with the rows that match its `.eq` filters."""
+
+    def __init__(self, **tables):
+        self.tables = tables
+
+    def table(self, name):
+        q = _Rows(**self.tables)
+        q.rows = self.tables.get(name, [])
+        return q
+
+    def eq(self, col, value):
+        self.rows = [r for r in self.rows if col not in r or r[col] == value]
+        return self
+
+    def __getattr__(self, _name):
+        return lambda *a, **k: self
+
+    def execute(self):
+        return SimpleNamespace(data=self.rows)
+
+
+def _doc_row(document_id, status, version_chain=None):
+    return {
+        "document_id": document_id, "sha256_hash": "h", "file_name": "f.pdf", "file_size_bytes": 1, "mime_type": "application/pdf",
+        "document_type": "procedure", "authority_level": 4, "source_system": "upload", "ingested_at": "2026-01-01T00:00:00+00:00",
+        "ingested_by": "loader", "status": status, "version_chain": version_chain,
+    }
+
+
+async def test_a_superseded_document_names_the_version_that_replaced_it():
+    """The pointer is on the newer version, so the older one's page never said what replaced it."""
+    db = _Rows(documents=[_doc_row("DOC-OLD", "superseded"), _doc_row("DOC-NEW", "active", "DOC-OLD")])
+    old = await docs.get_document("DOC-OLD", user("engineer"), db)
+    new = await docs.get_document("DOC-NEW", user("engineer"), db)
+    assert (old.superseded_by, old.version_chain) == ("DOC-NEW", None)
+    assert (new.superseded_by, new.version_chain) == (None, "DOC-OLD")
+
+
+@pytest.mark.parametrize("hits, read, total", [
+    ([{"_source": {"content": "x" * 14_300}}], 2000, 14_300),
+    ([{"_source": {"content": "short"}}], 5, 5),
+    ([], None, None),  # a drawing, or a scan held for review: no text is indexed
+    (RuntimeError("search is down"), None, None),
+])
+async def test_extraction_says_how_much_of_the_document_was_read(monkeypatch, hits, read, total):
+    class Graph:
+        def __init__(self, *_a):
+            pass
+
+        async def get_blast_radius(self, _id):
+            return {"affected": []}
+
+    class Es:
+        async def search(self, **_kw):
+            if isinstance(hits, Exception):
+                raise hits
+            return {"hits": {"hits": hits}}
+
+    monkeypatch.setattr(docs, "GraphService", Graph)
+    db = _Rows(documents=[_doc_row("DOC-1", "active")])
+    out = await docs.get_extraction_results("DOC-1", user("engineer"), db, None, Es())
+    assert (out.characters_read, out.characters_total) == (read, total)

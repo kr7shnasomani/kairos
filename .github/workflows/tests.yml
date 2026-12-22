@@ -19,6 +19,7 @@ on:
       - 'db/**'
       - 'fixtures/**'
       - 'infra/**'
+      - 'tools/verify_authz_policy.sh'
       - 'docker-compose*.yml'
       - '.env.example'
       - 'Makefile'
@@ -66,6 +67,10 @@ jobs:
       # The files in tests/unit.txt: no datastore, no model provider.
       - name: Run unit tests
         run: make test-unit
+
+      # The unit tests read the policy as text. This asks OPA itself, for every role and action.
+      - name: Check who may do what
+        run: tools/verify_authz_policy.sh
 
       # The benchmark grader is deterministic logic (negation handling, Wilson intervals, the
       # run-validity verdict) and needs no stack, no secrets and no network — so it belongs in

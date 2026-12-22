@@ -2,7 +2,7 @@ import { SITE_URL } from "@/lib/site";
 import type { Metadata } from "next";
 import { Geist_Mono, Noto_Sans_Devanagari } from "next/font/google";
 import "./globals.css";
-import { CanvasTokensProvider } from "@/lib/graph-theme";
+import { CanvasTokensProvider } from "@/lib/canvas-tokens";
 import { dmSans, instrumentSans } from "./landing-fonts";
 
 const geistMono = Geist_Mono({

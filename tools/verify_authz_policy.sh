@@ -11,7 +11,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-OPA_IMAGE="openpolicyagent/opa:0.65.0"
+# The same build as infra/lambda/Dockerfile.
+OPA_IMAGE="openpolicyagent/opa:0.65.0-static@sha256:cffd2be0a8bd0804964a41441bc45978956917371b7819c2651231d708fad5b2"
 
 # role:action:expected
 CASES=(
@@ -96,22 +97,21 @@ CASES=(
   ""
 )
 
-fail=0
-pass=0
+# One container for the whole table: OPA answers every case, and prints the ones it decides differently.
+json=""
+count=0
 for case in "${CASES[@]}"; do
   [ -z "$case" ] && continue
-  role="${case%%:*}"; rest="${case#*:}"; action="${rest%%:*}"; want="${rest##*:}"
-  got=$(echo "{\"user\":{\"role\":\"$role\"},\"action\":\"$action\"}" \
-    | docker run --rm -i -v "$PWD/infra/policies:/policies:ro" "$OPA_IMAGE" \
-        eval -d /policies -I 'data.kairos.authz.allow' 2>&1 \
-    | grep -o '"value": [a-z]*' | head -1 | awk '{print $2}')
-  if [ "$got" = "$want" ]; then
-    pass=$((pass + 1))
-  else
-    fail=$((fail + 1))
-    printf 'FAIL  %-14s %-22s want=%s got=%s\n' "$role" "$action" "$want" "${got:-<no decision>}"
-  fi
+  IFS=: read -r role action want <<< "$case"
+  json+="${json:+,}{\"role\":\"$role\",\"action\":\"$action\",\"want\":$want}"
+  count=$((count + 1))
 done
-
-echo "authz policy: $pass passed, $fail failed"
-[ "$fail" -eq 0 ] || exit 1
+# shellcheck disable=SC2016
+wrong=$(printf '[%s]' "$json" | docker run --rm -i --network none -v "$PWD/infra/policies:/policies:ro" "$OPA_IMAGE" \
+  eval -d /policies -I --format raw 'concat("\n", [line | c := input[_]
+    asked := {"user": {"role": c.role}, "action": c.action} # named first: written inside `with` it reads as nobody
+    got := [a | a := data.kairos.authz.allow with input as asked]
+    got != [c.want]
+    line := sprintf("FAIL  %v:%v want=%v got=%v", [c.role, c.action, c.want, got])])') || { echo "OPA could not run: $wrong" >&2; exit 2; }
+[ -z "$wrong" ] || { echo "$wrong"; exit 1; }
+echo "authz policy: $count passed"

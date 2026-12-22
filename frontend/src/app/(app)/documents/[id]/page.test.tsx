@@ -69,4 +69,21 @@ describe("DocumentDetailPage", () => {
     vi.mocked(getDocument).mockRejectedValueOnce(new Error("/documents/DOC-GONE → HTTP 404"));
     await expect(DocumentDetailPage({ params: Promise.resolve({ id: "DOC-GONE" }) })).rejects.toThrow("NEXT_NOT_FOUND");
   });
+
+  // `version_chain` points from the new version to the old one; the page read it the other way round,
+  // so the new version showed as superseded and the old one never said what replaced it.
+  it.each([
+    ["DOC-NEW", { status: "active", version_chain: "DOC-OLD" }, { status: "superseded" }],
+    ["DOC-OLD", { status: "superseded", superseded_by: "DOC-NEW" }, { status: "active", version_chain: "DOC-OLD" }],
+  ])("puts the old version first when opened from %s", async (id, own, other) => {
+    const { data } = await getDocument("DOC-1");
+    vi.mocked(getDocument).mockImplementation(async (asked) => ({
+      data: { ...data!, ...(asked === id ? own : other), document_id: asked } as NonNullable<typeof data>, source: "live",
+    }));
+    render(await DocumentDetailPage({ params: Promise.resolve({ id }) }));
+
+    const chain = screen.getByRole("heading", { name: "Version chain" }).parentElement!;
+    expect(chain.textContent).toMatch(/DOC-OLD.*Superseded.*DOC-NEW.*Active/);
+    expect(screen.queryAllByText(/^Superseded by/)).toHaveLength(id === "DOC-OLD" ? 1 : 0);
+  });
 });

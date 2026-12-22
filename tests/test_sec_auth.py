@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from fastapi.security import HTTPAuthorizationCredentials
 
 from api import dependencies as deps
+from api.cognito import AuthInvalidJwtError
 from api.config import Settings, get_settings
 from api.dependencies import resolve_token
 from api.routers import auth as auth_router
@@ -447,31 +448,38 @@ def test_cognito_fk_violation_does_not_echo_row_details():
 
 
 class _Sb:
-    def __init__(self, fail=False):
+    def __init__(self, fail=None):
         self.calls, self.fail = [], fail
         self.auth = SimpleNamespace(session_id=self._session_id)
 
     def _session_id(self, token):
         self.calls.append(token)
         if self.fail:
-            raise RuntimeError("session already gone")
+            raise self.fail
 
 
 def _creds(token="tok-1"):
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
 
-def test_logout_revokes_session_and_drops_cache():
+def test_logout_revokes_session_and_drops_cache(monkeypatch):
+    kept = []
+
+    async def remember(session_id, _settings):
+        kept.append(session_id)
+
+    monkeypatch.setattr(deps, "_remember_ended", remember)
     sb = _Sb()
     deps._auth_cache_put("tok-1", {"user_id": "u"}, ttl=60)
     out = asyncio.run(auth_router.logout(sb, _settings(), credentials=_creds()))
     assert out == {"status": "ok"}
-    assert sb.calls == ["tok-1"]  # tests/test_cognito.py checks what ending it does
+    assert (sb.calls, len(kept)) == (["tok-1"], 1)  # tests/test_cognito.py checks what ending it does
     assert deps._auth_cache_get("tok-1") is None
 
 
-def test_logout_is_ok_even_when_revoke_fails():
-    assert asyncio.run(auth_router.logout(_Sb(fail=True), _settings(), credentials=_creds())) == {"status": "ok"}
+def test_logout_is_ok_when_there_is_no_session_to_end():
+    sb = _Sb(fail=AuthInvalidJwtError("not ours"))
+    assert asyncio.run(auth_router.logout(sb, _settings(), credentials=_creds())) == {"status": "ok"}
 
 
 def test_logout_requires_a_token():
@@ -506,7 +514,12 @@ def test_health_detailed_rejects_anonymous_callers():
     assert _health_client(debug_bypass=False).get("/health/detailed").status_code == 401
 
 
-def test_health_detailed_accepts_a_signed_in_caller():
+def test_health_detailed_accepts_a_signed_in_caller(monkeypatch):
+    def down(*_):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(health_router, "get_temporal_client", down)
+    monkeypatch.setattr(health_router, "shared_client", down)
     r = _health_client(debug_bypass=False).get(
         "/health/detailed", headers={"Authorization": "Bearer internal-test-key"}
     )

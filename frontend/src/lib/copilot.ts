@@ -19,6 +19,10 @@ export interface CopilotSource {
   vault_url?: string;
   /** Whether the answer cited this source. Undefined when the model reported no citation list. */
   cited?: boolean;
+  /** A newer version has replaced it since. Only an answer for a past date can draw on one. */
+  superseded?: boolean;
+  /** The document's own date: null when it carries none, undefined for a source that is not a document. */
+  occurred_at?: string | null;
 }
 
 /** An engineering conflict on a cited asset that is awaiting MoC sign-off. */

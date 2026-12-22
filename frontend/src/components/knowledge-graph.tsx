@@ -136,7 +136,7 @@ const edgeTypes = { floating: FloatingEdge };
 
 const ASPECT = 1.75; // ellipse width over height
 const STAGGER = 1.3; // every second ring-one node sits this much further out
-const RING_GAP = 150;
+const RING_GAP = 110; // room for a card between the rings; any more and a usual graph does not fit its canvas
 const ARC = NODE_W + 6; // px of ring one node needs along the ring
 const KIND_ORDER = ["Asset", "Document", "Event"];
 
@@ -147,9 +147,14 @@ function circularMean(angles: number[]): number {
   );
 }
 
-/** Spread desired angles so neighbours keep `minGap` radians apart; order is preserved. */
+/** Spread desired angles so neighbours keep `minGap` radians apart; order is preserved. The ring is cut
+ *  at its widest empty stretch: cut at a fixed angle, the cards either side of it never saw each other. */
 function spreadAngles(desired: number[], minGap: number): number[] {
-  const order = desired.map((a, i) => [a, i] as const).sort((x, y) => x[0] - y[0]);
+  const turn = 2 * Math.PI;
+  const sorted = desired.map((a, i) => [a, i] as const).sort((x, y) => x[0] - y[0]);
+  const gapAfter = sorted.map(([a], k) => (k + 1 < sorted.length ? sorted[k + 1][0] : sorted[0][0] + turn) - a);
+  const cut = gapAfter.indexOf(Math.max(...gapAfter)) + 1;
+  const order = [...sorted.slice(cut), ...sorted.slice(0, cut).map(([a, i]) => [a + turn, i] as const)];
   const out = new Array<number>(desired.length);
   let prev = -Infinity;
   for (const [a, i] of order) {
@@ -441,17 +446,17 @@ const TOOL_BTN =
 function GraphToolbar({ full, layoutKey, fitOptions, onToggleFull, onRearrange }: { full: boolean; layoutKey: number; fitOptions: typeof FULL_FIT | typeof READABLE_FIT; onToggleFull: () => void; onRearrange: () => void }) {
   const { fitView } = useReactFlow();
   const measured = useNodesInitialized();
-  const fit = useCallback(() => void fitView({ ...fitOptions, duration: 250 }), [fitView, fitOptions]);
+  const fit = useCallback((options: typeof FULL_FIT) => void fitView({ ...options, duration: 250 }), [fitView]);
   // Fit once every card has been measured (fitting earlier works from zero-sized cards and zooms far
   // too wide), and again whenever the canvas changes size or the layout is reset.
   useEffect(() => {
     if (!measured) return;
-    const t = window.setTimeout(fit, 120);
+    const t = window.setTimeout(() => fit(fitOptions), 120);
     return () => window.clearTimeout(t);
-  }, [measured, full, layoutKey, fit]);
+  }, [measured, full, layoutKey, fit, fitOptions]);
   return (
     <Panel position="bottom-right" className="flex gap-2">
-      <button type="button" onClick={fit} title="Fit the whole graph in view" className={TOOL_BTN}>Fit</button>
+      <button type="button" onClick={() => fit(FULL_FIT)} title="Fit the whole graph in view" className={TOOL_BTN}>Fit</button>
       <button type="button" onClick={onRearrange} title="Put every node back where it started" className={TOOL_BTN}>Rearrange</button>
       <button type="button" onClick={onToggleFull} title={full ? "Exit full screen (Esc)" : "Full screen"} className={TOOL_BTN}>
         <Icon name={full ? "arrows-in" : "arrows-out"} size={14} />

@@ -232,7 +232,7 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
         <button
           type="button"
           onClick={actions.onOpenUser}
-          aria-label="Open user menu"
+          aria-label={`Open user menu, ${actions.accountInitials} ${actions.accountName} ${role.replace(/_/g, " ")}`}
           className="rail-link flex min-w-0 flex-1 items-center gap-3 px-2 py-1 text-left transition-colors hover:text-ink"
         >
           <span className="grid size-8 shrink-0 place-items-center rounded-full bg-surface-2 text-label font-bold text-ink">{actions.accountInitials}</span>
@@ -254,12 +254,12 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
 }
 
 /** The account menu: who is signed in, and sign-out. */
-function AccountMenu({ open, onClose, name, role, onSignOut }: { open: boolean; onClose: () => void; name: string; role: string; onSignOut: () => void }) {
+function AccountMenu({ open, panelRef, onClose, name, role, onSignOut }: { open: boolean; panelRef: React.RefObject<HTMLDivElement | null>; onClose: () => void; name: string; role: string; onSignOut: () => void }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50" role="dialog" aria-label="User menu">
+    <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="User menu">
       <button className="absolute inset-0" aria-label="Close user menu" onClick={onClose} />
-      <div className="sidebar-scope absolute right-4 top-16 w-64 border border-line p-2 shadow-xl animate-[overlay-in_150ms_ease-out] lg:bottom-3 lg:left-[calc(var(--rail-w)+0.5rem)] lg:right-auto lg:top-auto">
+      <div ref={panelRef} tabIndex={-1} className="sidebar-scope absolute right-4 top-16 w-64 border border-line p-2 shadow-xl outline-none animate-[overlay-in_150ms_ease-out] lg:bottom-3 lg:left-[calc(var(--rail-w)+0.5rem)] lg:right-auto lg:top-auto">
         <div className="flex items-start justify-between gap-3 px-3 py-2"><div className="min-w-0"><p className="truncate text-sm font-semibold">{name}</p><p className="text-caption text-muted">{role.replace(/_/g, " ")}</p></div><ThemeToggle className="-mr-1 -mt-1 shrink-0" /></div>
         <Link href="/settings" onClick={onClose} className="flex items-center gap-2.5 px-3 py-2 text-sm transition-colors hover:bg-surface-2"><SharedIcon name="gear-six" className="size-4 text-muted" />System Settings</Link>
         {ADMIN_VIEW_ROLES.includes(role as Role) && (
@@ -335,6 +335,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Unsent offline writes of a user who asked to sign out, which would delete them.
   const [unsent, setUnsent] = useState(0);
   const drawerRef = useRef<HTMLDivElement>(null);
+  const accountRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const pathname = usePathname();
 
@@ -460,9 +461,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => { alive = false; };
   }, [user]);
 
-  // The mobile menu drawer moves focus in, traps Tab, closes on Escape and hands focus back to
-  // whatever opened it. It used to handle Escape only, leaving focus on <body>.
+  // The mobile menu drawer and the account menu move focus in, trap Tab, close on Escape and hand
+  // focus back to whatever opened them.
   useModalFocus(mobileDrawerOpen, drawerRef, setMobileDrawerOpen);
+  useModalFocus(accountOpen, accountRef, setAccountOpen);
 
   const role: Role = user?.role ?? "engineer";
 
@@ -670,7 +672,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* No mobile bottom tab bar. `BottomTabs` was deleted on 2026-08-15 — it had been
           commented out since the mobile UX was deferred, so it was neither shipped nor
           removed. Mobile navigates via the hamburger sidebar; recover from git if revived. */}
-      <AccountMenu open={accountOpen} onClose={() => setAccountOpen(false)} name={user?.email ?? "Kairos user"} role={role} onSignOut={signOut} />
+      <AccountMenu open={accountOpen} panelRef={accountRef} onClose={() => setAccountOpen(false)} name={user?.email ?? "Kairos user"} role={role} onSignOut={signOut} />
       {unsent > 0 && (
         <Modal title="Unsent Answers" onClose={() => setUnsent(0)}>
           <p className="text-body text-muted">
@@ -702,7 +704,7 @@ function useModalFocus(open: boolean, panelRef: React.RefObject<HTMLDivElement |
         const last = focusable[focusable.length - 1];
         if (!first || !last) {
           event.preventDefault();
-        } else if (event.shiftKey && document.activeElement === first) {
+        } else if (event.shiftKey && (document.activeElement === first || document.activeElement === panelRef.current)) {
           event.preventDefault();
           last.focus();
         } else if (!event.shiftKey && document.activeElement === last) {

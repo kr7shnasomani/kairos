@@ -39,6 +39,11 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
                 <StatusBadge tone="info">{x.extraction_path === "ocr" ? "Read from image (OCR)" : x.extraction_path === "pdf" ? "PDF, text layer or OCR" : "Native text"}</StatusBadge>
                 <span className="tabular">{x.entities.length} entities, {x.graph_edges_created} graph edges written at extraction</span>
               </div>
+              {x.characters_read != null && x.characters_total != null && x.characters_read < x.characters_total && (
+                <p data-testid="read-in-part" className="mt-3 text-caption text-muted">
+                  <span className="font-semibold text-caution-ink">Read in part.</span> Names and equipment tags were looked for in the first {x.characters_read.toLocaleString("en-GB")} of {x.characters_total.toLocaleString("en-GB")} characters. Search and the Copilot use the whole text.
+                </p>
+              )}
               {x.entities.length === 0 ? (
                 <p className="mt-3 text-caption text-muted">Extraction found no entities in this document.</p>
               ) : (

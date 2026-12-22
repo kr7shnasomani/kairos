@@ -32,10 +32,18 @@ geometry from pixels needs a vision model and is the upgrade path. Add it when a
 defeats this, not before.
 """
 
+import json
+import os
 import re
+import subprocess
+import sys
 from typing import Any
 
+import structlog
+
 from api.services.tenant import PIPELINE_SUBMITTER
+
+log = structlog.get_logger(__name__)
 
 # "Pressure tested:  16.2 bar" / "Inspector - R. Mehta". Value must be non-empty.
 #
@@ -149,19 +157,52 @@ def combine_fields(table_fields: list[dict[str, Any]], line_fields: list[dict[st
     return table_fields + extra
 
 
+# A 62 KB PDF can hold a million lines, or one drawing repeated inside itself, and the library reads all of it
+# into memory before it answers: 2.3 GB. So tables are read in a process of their own, which stops at these
+# limits without taking the API with it. (On Lambda the API has no PDF library, so no table is read there.) The largest corpus form takes under a second.
+_MAX_TABLE_SECONDS = 20
+_MAX_TABLE_MEMORY = 800_000_000
+_MAX_TABLE_TEXT = 2_000_000
+
+
+def _print_tables() -> None:
+    """The child process: a PDF on stdin, one line of JSON per page on stdout."""
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_AS, (_MAX_TABLE_MEMORY, _MAX_TABLE_MEMORY))
+    out, sys.stdout = sys.stdout, sys.stderr  # the PDF library prints its own notices
+    import fitz
+
+    from api.services.ocr import MAX_PDF_PAGES
+
+    left = _MAX_TABLE_TEXT
+    with fitz.open(stream=sys.stdin.buffer.read(), filetype="pdf") as doc:
+        if doc.page_count > MAX_PDF_PAGES:  # the OCR path refuses these; table reading did not
+            return
+        for page in doc:
+            line = json.dumps([t.extract() for t in page.find_tables().tables])
+            left -= len(line)
+            if left < 0:
+                return
+            print(line, file=out, flush=True)
+
+
 def extract_tables(pdf_bytes: bytes) -> list[list[list[str | None]]]:
-    """The cell text of every table in a digital PDF. Empty for a scan or an unreadable file."""
-    import fitz  # lazy: the Celery worker imports this module per task
-
+    """The cell text of every table in a digital PDF, up to the page where a limit stopped it. Empty for a
+    scan or an unreadable file, which falls back to the line parser."""
     try:
-        from api.services.ocr import MAX_PDF_PAGES
-
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-            if doc.page_count > MAX_PDF_PAGES:  # the OCR path refuses these; table reading did not
-                return []
-            return [t.extract() for page in doc for t in page.find_tables().tables]
-    except Exception:  # noqa: BLE001 — a PDF the library cannot read falls back to the line parser
-        return []
+        done = subprocess.run(
+            [sys.executable, "-c", "from api.services.forms import _print_tables; _print_tables()"],
+            input=pdf_bytes, capture_output=True, timeout=_MAX_TABLE_SECONDS,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)},
+        )
+        printed, stopped = done.stdout, done.returncode
+    except subprocess.TimeoutExpired as exc:
+        printed, stopped = exc.stdout or b"", "time"
+    if stopped:
+        log.warning("forms.tables_stopped", reason=stopped)
+    # A line cut off in the middle has no line end yet.
+    return [table for line in printed.split(b"\n")[:-1] for table in json.loads(line)]
 
 
 def quarantine_items_for(

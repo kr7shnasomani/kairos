@@ -1712,10 +1712,11 @@ def test_the_audit_export_is_a_read_of_the_audit_log_for_policy():
 
 
 def test_detailed_health_reports_a_temporal_outage_instead_of_failing(monkeypatch):
-    async def unreachable(_settings):
+    def unreachable(*_):
         raise RuntimeError("Failed client connect: dns error")
 
     monkeypatch.setattr(health_router, "get_temporal_client", unreachable)
+    monkeypatch.setattr(health_router, "shared_client", unreachable)
     app = FastAPI()
     app.include_router(health_router.router, prefix="/health")
     app.dependency_overrides[deps.get_current_user] = lambda: ADMIN

@@ -54,7 +54,10 @@ async def _generate(item_id: str) -> dict[str, Any]:
 
     from api.cloud import connect
     from api.config import Settings
+    from api.services.corpus import interview_material
+    from api.services.graph import GraphService
     from api.services.llm import LLMService
+    from api.services.tenant import is_demo_id
 
     settings = Settings()
     db = connect()
@@ -73,48 +76,28 @@ async def _generate(item_id: str) -> dict[str, Any]:
     equipment_family = item["equipment_family"]
     session_id = item["session_id"]
 
-    # Query Neo4j for known vs unknown failure modes for this equipment family
+    programme = await asyncio.to_thread(
+        lambda: db.table("offboarding_sessions").select("personnel_id").eq("id", session_id).single().execute()
+    )
+
+    # What the vault already holds on this equipment family, in the expert's own plant
     driver = AsyncGraphDatabase.driver(
         settings.NEO4J_URI,
         auth=(settings.NEO4J_USERNAME, settings.NEO4J_PASSWORD),
     )
-    known: list[str] = []
-    unknown: list[str] = []
-    now = datetime.now(UTC).isoformat()
     try:
-        async with driver.session(database=settings.NEO4J_DATABASE) as neo4j_session:
-            result = await neo4j_session.run(
-                """
-                MATCH (a:Asset)-[r]->(n)
-                WHERE toLower(a.equipment_class) = toLower($equip_family)
-                  AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
-                  AND r.authority_level <= 3
-                  AND r.valid_from <= $as_of
-                RETURN coalesce(n.name, n.title) AS mode,
-                       r.confidence AS confidence,
-                       r.verification_status AS vstatus
-                ORDER BY r.confidence DESC
-                LIMIT 25
-                """,
-                equip_family=equipment_family,
-                as_of=now,
-            )
-            async for rec in result:
-                mode = rec["mode"]
-                if not mode:
-                    continue
-                if rec["vstatus"] == "verified" and (rec["confidence"] or 0) >= 0.7:
-                    known.append(mode)
-                else:
-                    unknown.append(mode)
+        documents = await GraphService(driver, settings.NEO4J_DATABASE).interview_documents(
+            equipment_class=equipment_family, showcase=is_demo_id(programme.data["personnel_id"]),
+        )
     finally:
         await driver.close()
+    known, unknown = await interview_material(db, documents)
 
     context_items: list[dict[str, Any]] = [
-        {"text": f"Known fact: {m}", "confidence": 0.9, "authority_level": 2}
+        {"text": f"Verified document on file: {m}", "confidence": 0.9, "authority_level": 2}
         for m in known
     ] + [
-        {"text": f"Knowledge gap: {m}", "confidence": 0.4, "authority_level": 4}
+        {"text": f"Document on file that nobody has verified: {m}", "confidence": 0.4, "authority_level": 4}
         for m in unknown
     ]
     if not context_items:
@@ -127,8 +110,8 @@ async def _generate(item_id: str) -> dict[str, Any]:
     llm = LLMService(settings)
     prompt = (
         f"You are interviewing a retiring expert about {equipment_family} equipment. "
-        f"Known facts: {known or ['none documented']}. "
-        f"Knowledge gaps: {unknown or ['none identified']}. "
+        f"Verified documents on file: {known or ['none']}. "
+        f"Documents on file that nobody has verified: {unknown or ['none']}. "
         "Generate 5 questions a retiring engineer would uniquely know — focus on failure attribution accuracy, "
         "non-obvious operating conditions, and historical incidents not fully documented."
     )

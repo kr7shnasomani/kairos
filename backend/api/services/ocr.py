@@ -150,12 +150,20 @@ def _decode_text(data: bytes) -> str:
 
 
 def tiff_pages(file_bytes: bytes) -> int | None:
-    """Pages in a TIFF, 1 for any other image, None when it cannot be opened."""
+    """Pages in a TIFF (counted to one past the limit), 1 for any other image, None when it cannot be opened."""
     from PIL import Image
 
     try:
         with Image.open(io.BytesIO(file_bytes)) as img:
-            return getattr(img, "n_frames", 1) if img.format == "TIFF" else 1
+            if img.format != "TIFF":
+                return 1
+            # Not `n_frames`: it walks every page, and an 8 MB file can hold 80,000 empty ones (33 s).
+            for page in range(1, MAX_PDF_PAGES + 1):
+                try:
+                    img.seek(page)
+                except EOFError:
+                    return page
+            return MAX_PDF_PAGES + 1
     except Exception as exc:  # noqa: BLE001 - whatever is wrong with the file, its pages are unknown
         log.warning("ocr.image_unreadable", error=str(exc))
         return None

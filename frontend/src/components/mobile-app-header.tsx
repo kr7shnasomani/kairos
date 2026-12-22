@@ -22,7 +22,7 @@ export function MobileAppHeader({ onOpenMenu, onOpenSearch, onCreate, onOpenUser
       {onCreate && (
         <Button type="button" variant="primary" onClick={onCreate} aria-label="Ingest document" className="size-10 shrink-0 px-0 sm:size-11"><Icon name="plus" className="size-5" /></Button>
       )}
-      <button type="button" onClick={onOpenUser} aria-label="Open user menu" className="grid size-9 shrink-0 place-items-center rounded-full bg-surface-2 text-label font-bold text-muted">{userInitial}</button>
+      <button type="button" onClick={onOpenUser} aria-label={`Open user menu, ${userInitial}`} className="grid size-9 shrink-0 place-items-center rounded-full bg-surface-2 text-label font-bold text-muted">{userInitial}</button>
     </header>
   );
 }

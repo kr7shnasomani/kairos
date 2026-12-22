@@ -18,6 +18,10 @@ The `dataset/` directory is a purpose-built, internally-consistent corpus that s
 | `02_Document_Corpus/` | 14 PDFs + a P&ID PNG — OEM manuals/bulletins, SOPs, inspection records, PTW, regulatory excerpts |
 | `03_Multiformat_Variants/` | Handwritten, scanned/degraded, and Hinglish variants — OCR and multi-script stress |
 | `04_Events_And_Quarantine/` | Event JSONs (work order, PTW, shift handover, recurring failure), quarantine items, and a field voice note (`.mp3` + transcript) |
+| `05_Governance_And_Handover/` | Briefs and their feedback, change requests (MoC), interviews and off-boarding sessions, as JSON |
+| `demo-ingest/` | 18 PDFs to upload by hand in a demo. No loader reads them |
+
+Files named `showcase_*` in these folders belong to [the showcase plant](#the-showcase-plant-the-demo-logins-data).
 
 ## The narrative it encodes
 

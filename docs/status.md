@@ -1,11 +1,11 @@
 # Project status
 
 What is open, what is decided, what is accepted, and what will bite you. Nothing else: finished work lives in git, figures in
-[`benchmark/RESULTS.md`](../benchmark/RESULTS.md), tests in [`TESTS.md`](./TESTS.md), hosting in [`DEPLOY.md`](./DEPLOY.md).
+[`benchmark/RESULTS.md`](../benchmark/RESULTS.md), tests in [`TESTS.md`](./TESTS.md), hosting, costs and limits in [`DEPLOY.md`](./DEPLOY.md).
 **Delete a row when it is done.** Link to a section here, never to a row.
 
-**Today (13 December 2026):** every layer is built and live at [kairos.deterium.xyz](https://kairos.deterium.xyz). The API and the connector run
-on AWS Lambda, the rest of the backend on one EC2 server.
+**Today:** every layer is built and live at [kairos.deterium.xyz](https://kairos.deterium.xyz), all on AWS: the website on Amplify, the API and the connector on
+Lambda, search and the background workers on one EC2 server.
 
 - [Open work](#open-work)
 - [Settled decisions](#settled-decisions)
@@ -22,8 +22,7 @@ on AWS Lambda, the rest of the backend on one EC2 server.
 
 | What | Why it waits |
 |---|---|
-| Close the old Supabase and Vercel accounts | No code uses them since 14 December 2026. Supabase's GitHub app still adds a check until the owner removes it in GitHub's settings. The old tables, files and users are still in Supabase, untouched, and closing deletes them for good |
-| Find the money for the server | Redis Cloud, Elasticsearch, Celery and Temporal stay where they are (owner's decisions), so the server stays too: about $24 a month once the AWS credit ends, about 11 April 2027 |
+| Find the money for the server | Redis Cloud, Elasticsearch, Celery and Temporal stay where they are (owner's decisions), so the server stays too. [When the credit ends and what it costs then](./DEPLOY.md#what-ends-and-when) |
 | Lock the [files on S3](./DATABASE.md#files-on-s3) so nobody can delete one, not even the account's owner | It can never be undone. Lock each vault file as it is stored, not the whole bucket: the holding folder has to empty itself |
 | Apply `db/migrations/020_document_hash_per_plant.sql` | Schema change on the live tables, to adapt for DSQL first. Until then, a file a demo visitor uploads first cannot be uploaded to the real plant (409) |
 | Rotate the Qdrant key | Owner does it later |
@@ -36,15 +35,16 @@ on AWS Lambda, the rest of the backend on one EC2 server.
 
 | What | Detail |
 |---|---|
-| Re-run the benchmark before quoting it | The figures come from Nemotron 3 Super; a fallback answer now comes from Nemotron 3 Ultra. It spends model credits |
-| Run the stack tests | Updated for the October 2026 access rules and never run since, because they write to the stores |
+| Raise Pillow when a version fixes CVE-2026-137940, and drop the `--ignore-vuln` in `deps-audit.yml` | None did on 22 December 2026. The fault is in `ImageMath`, which nothing here calls |
+| Re-run the benchmark before quoting it | The figures come from Nemotron 3 Super; a fallback answer now comes from Nemotron 3 Ultra, search now counts a long document once, and the model is now told each source's date and status. It spends model credits |
+| Drop the old web-address form from `vault_storage_path` (`routers/documents.py`) and its four tests | Every row in `documents` now holds an `s3://` address |
+| Run the stack tests | Not run since the access rules, the tables, the files and sign-in changed, because they write to the stores |
 | Leave showcase off-boarding sessions out of `generate_due_questions` (`backend/workers/offboarding.py`) | They spend model calls on demo people |
 | Precompute busy assets in Redis (`ARCHITECTURE.md` §7) | Only when a `PROFILE` on real data shows the need |
 | Send server logs to Grafana | Traces and metrics go there; logs stay on the server |
 | Replace the phone-size use-case screenshots | Too small to read. Parked by the owner |
 
-**It costs money while it runs.** With `NEBIUS_TOKEN_FACTORY_API_KEY` set, every answer, RCA run and change draft bills Nebius. Comment the line out to use the free
-NVIDIA model instead.
+**It costs money while it runs.** With `NEBIUS_TOKEN_FACTORY_API_KEY` set, every answer, RCA run and change draft bills Nebius ([prices](./DEPLOY.md#models)).
 
 ---
 
@@ -66,6 +66,7 @@ Do not reopen these without new facts.
 | Form fields are extracted only on request | A model call per document is not worth it |
 | The connector has no `/ot/coverage`, and the graph has no nodes for blast-radius results | Both showed invented data |
 | Token Factory serves Nemotron 3 Super, NVIDIA NIM serves Ultra for free | Super answers 404 on this NVIDIA key |
+| No paid backup of the tables (Aurora DSQL point-in-time recovery stays off) | Nothing is paid for while a free way exists. A bad write cannot be undone, except from a copy saved by hand |
 
 ---
 
@@ -82,8 +83,8 @@ Where the build still differs from [`ARCHITECTURE.md`](./ARCHITECTURE.md). A lay
 | 4 Graph | Timestamp drift is detected and flagged, never corrected, because there is no live historian. `CAUSED_BY` edges are not written |
 | 5 Plant data | The historian is simulated unless `PI_WEBAPI_BASE_URL` is set. OPC-UA, Honeywell and GraphQL are not written |
 | 6 Quarantine | Items have no assigned owner |
-| 7 Governance | The circuit breaker does not consider how mature a deployment is |
-| 8 Events | The 30-day alert-volume gate reports and never blocks |
+| 7 Governance | The circuit breaker does not consider how mature a deployment is. An overdue item is marked escalated and written to the audit log, but nobody is notified |
+| 8 Events | The 30-day alert-volume gate reports and never blocks. A brief waits in the inbox until its reader opens the page: no email, text or phone notification |
 | 10 Attribution | A confirmed failure is recorded but lowers no document's authority |
 | 12 Deployment | Moving between phases is a setting (`KAIROS_PHASE`), not automatic |
 
@@ -97,9 +98,11 @@ Reviewed and accepted for a demo of about five users. Look again before a real c
 
 **Access**
 - Tokens live in the browser's `localStorage`, and the page policy allows inline scripts (Next.js needs them), so a script injection could read one.
-- A signed-out token works for up to 60 seconds more (`AUTH_CACHE_TTL_SECONDS`).
+- A signed-out token works for up to 60 seconds more (`AUTH_CACHE_TTL_SECONDS`). It works until it expires, an hour at most, while Redis is down or when the person signed out offline.
+- Sign-in has no second step (MFA is off in `tools/user_pool.sh`). Only an administrator can add an account.
 - Someone who knows a person's email can keep that person from signing in, for up to 15 minutes at a time, with wrong passwords from several addresses (Cognito's own lock). The demo login is protected.
 - The connector and the workers share one admin identity (`INTERNAL_API_KEY`).
+- The connector has a public address, because the API and the server both call it. Its only lock is `CONNECTOR_SHARED_SECRET`.
 - `/docs` and `/openapi.json` are public. `/health/detailed` and `/health/connectors` are open to every signed-in role.
 - `/annotations` is open to every role. The audit log has no site column, so it is not limited to a site.
 - The demo role sees real names on the Push-Volume Gate.
@@ -114,13 +117,14 @@ Reviewed and accepted for a demo of about five users. Look again before a real c
 - A change approval that loses a race answers 409 but has already closed the conflict.
 
 **Demo login**
-- Its caps are per address, with no overall limit. A request that fails validation still counts against them, and a file over 4 MB counts twice.
+- A script that keeps signing in can hold all 30 API copies with long AI requests for about 7 minutes an hour, until the shared 120 actions run out. A tighter limit would also stop a room of judges.
+- Except for AI actions and uploads, its caps have no overall limit. A request that fails validation still counts against them, and a file over 4 MB counts twice.
 
 **Interface**
 - Work queued offline stays on the device after a session expires, until the same user signs in or signs out.
 - A missing record opened by link shows the "not found" page with status 200.
 
-The codes in the `tests/test_sec_*.py` headers (H1, M4, L9 and so on) come from the September 2026 security review. Each test states the rule it protects.
+The codes in the `tests/test_sec_*.py` headers (H1, M4, L9 and so on) come from a security review. Each test states the rule it protects.
 
 ---
 

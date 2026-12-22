@@ -48,7 +48,7 @@ from api.services.brief_engine import BriefEngine, raised_deviation_open
 from api.services.event_bus import EventBusService
 from api.services.identity import display_name, display_names
 from api.utils.failure_families import failure_family
-from workers.attribution import evaluate_outcome
+from workers.attribution import evaluate_outcome, previous_work_order
 from workers.brief_assembly import assemble_brief
 
 log = structlog.get_logger(__name__)
@@ -177,6 +177,31 @@ async def _materialise_event_node(
     )
 
 
+async def _repair_before(db, payload: WorkOrderEvent) -> str | None:
+    """The event of the asset's previous work order in the last 30 days, which this new failure puts in doubt.
+    None when this work order was reported before: its closeout is not a new failure."""
+    def lookup() -> str | None:
+        reported = (
+            db.table("operational_events").select("event_id")
+            .eq("asset_id", payload.asset_id).eq("event_type", payload.event_type)
+            .eq("payload->>work_order_id", payload.work_order_id).neq("event_id", payload.event_id)
+            .limit(1).execute()
+        )
+        if reported.data:
+            return None
+        earlier = (
+            db.table("operational_events").select("event_id, payload")
+            .eq("asset_id", payload.asset_id).eq("event_type", payload.event_type)
+            .filter("payload->>work_order_id", "neq", payload.work_order_id)
+            .gte("occurred_at", (payload.occurred_at - timedelta(days=30)).isoformat())
+            .lte("occurred_at", payload.occurred_at.isoformat())
+            .order("occurred_at", desc=True).limit(20).execute()
+        )
+        return previous_work_order(earlier.data or [])
+
+    return await asyncio.to_thread(lookup)
+
+
 @router.post("/work-order", dependencies=[Depends(demo_llm_budget)], summary="Ingest work order event", status_code=status.HTTP_202_ACCEPTED)
 async def ingest_work_order(
     payload: WorkOrderEvent,
@@ -209,7 +234,7 @@ async def ingest_work_order(
         return {"status": "deduplicated", "event_id": payload.event_id,
                 "message": "Identical event received within dedup window."}
 
-    event_dict = payload.model_dump(mode="json")
+    event_dict = tenant.own_brief(current_user, payload.model_dump(mode="json"))
 
     # --- Recurrence detection (before insert so we can set event_subtype) ---
     recurring_detected = False
@@ -302,18 +327,8 @@ async def ingest_work_order(
 
     # Attribution: if this asset had a prior WO in the last 30 days, evaluate outcome
     try:
-        cutoff = (datetime.now(UTC) - timedelta(days=30)).isoformat()
-        count_result = await asyncio.to_thread(
-            lambda: db.table("operational_events")
-            .select("event_id", count="exact")
-            .eq("asset_id", payload.asset_id)
-            .eq("event_type", payload.event_type)
-            .filter("payload->>work_order_id", "neq", payload.work_order_id)  # a re-report is not an outcome
-            .gte("occurred_at", cutoff)
-            .execute()
-        )
-        if (count_result.count or 0) > 0:
-            evaluate_outcome.delay(str(payload.event_id), payload.asset_id)
+        if prior_event_id := await _repair_before(db, payload):
+            evaluate_outcome.delay(str(payload.event_id), payload.asset_id, prior_event_id)
             log.info("attribution.enqueued", event_id=str(payload.event_id), asset_id=payload.asset_id)
     except Exception as exc:
         log.warning("attribution.enqueue_failed", error=str(exc))
@@ -688,56 +703,63 @@ async def resolve_deviation_flag(
     if not claim.data:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This flag was resolved by someone else first.")
 
-    # Release the asset's briefs, unless another person's flag on it is still open: that flag holds them.
-    unfrozen_count = 0
-    if asset_id and not await asyncio.to_thread(raised_deviation_open, db, asset_id):
-        unfreeze_result = await asyncio.to_thread(
-            lambda: db.table("briefs")
-            .update({"delivery_frozen": False})
-            .eq("asset_id", asset_id)
-            .eq("delivery_frozen", True)
-            .execute()
-        )
-        unfrozen_count = len(unfreeze_result.data or [])
-
-    # Create MoC item if topology change confirmed
-    moc_id = None
-    if payload.moc_warranted:
-        moc_id = f"MOC-{shortuuid.uuid()[:8].upper()}"
+    moc_id = f"MOC-{shortuuid.uuid()[:8].upper()}" if payload.moc_warranted and payload.resolution == "promoted" else None
+    try:
+        # Release the asset's briefs, unless another person's flag on it is still open: that flag holds them.
+        release = asset_id and not await asyncio.to_thread(raised_deviation_open, db, asset_id)
+        held = []
+        if release:
+            held = (await asyncio.to_thread(
+                lambda: db.table("briefs").select("brief_id").eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
+            )).data or []
+        # Before the MoC: approval reads the requester from this row, so a MoC must never exist without it.
         await asyncio.to_thread(
-            lambda mid=moc_id: db.table("moc_items").insert({
-                "moc_id": mid,
-                "asset_id": asset_id,
-                "description": f"Physical deviation confirmed: {item.get('content', '')}. {payload.notes or ''}".strip(),
-                "conflicting_sources": [],
-                "blast_radius": [],
-                "status": "draft",
+            lambda: db.table("audit_log").insert({
+                "action": "deviation_flag_resolved",
+                "entity_type": "quarantine_item",
+                "entity_id": item_id,
+                "performed_by": reviewer_id,
+                "details": {
+                    "asset_id": asset_id,
+                    "resolution": payload.resolution,
+                    "moc_warranted": payload.moc_warranted,
+                    "moc_id": moc_id,
+                    "notes": payload.notes,
+                    "briefs_unfrozen": len(held),
+                },
             }).execute()
         )
+        if moc_id:
+            await asyncio.to_thread(
+                lambda: db.table("moc_items").insert({
+                    "moc_id": moc_id,
+                    "asset_id": asset_id,
+                    "description": f"Physical deviation confirmed: {item.get('content', '')}. {payload.notes or ''}".strip(),
+                    "conflicting_sources": [],
+                    "blast_radius": [],
+                    "status": "draft",
+                }).execute()
+            )
+    except Exception:
+        # Back to the queue, briefs still held, so the person can try again.
+        await asyncio.to_thread(
+            lambda: db.table("quarantine_items").update({"review_status": "pending", "reviewer_id": None, "reviewed_at": None})
+            .eq("item_id", item_id).eq("review_status", payload.resolution).execute()
+        )
+        raise
 
-    await asyncio.to_thread(
-        lambda: db.table("audit_log").insert({
-            "action": "deviation_flag_resolved",
-            "entity_type": "quarantine_item",
-            "entity_id": item_id,
-            "performed_by": reviewer_id,
-            "details": {
-                "asset_id": asset_id,
-                "resolution": payload.resolution,
-                "moc_warranted": payload.moc_warranted,
-                "moc_id": moc_id,
-                "notes": payload.notes,
-                "briefs_unfrozen": unfrozen_count,
-            },
-        }).execute()
-    )
+    if release:
+        await asyncio.to_thread(
+            lambda: db.table("briefs").update({"delivery_frozen": False})
+            .eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
+        )
 
     log.info("events.deviation_flag_resolved", item_id=item_id, resolution=payload.resolution, moc_id=moc_id)
     return {
         "status": "resolved",
         "item_id": item_id,
         "resolution": payload.resolution,
-        "briefs_unfrozen": unfrozen_count,
+        "briefs_unfrozen": len(held),
         "moc_id": moc_id,
     }
 
@@ -865,7 +887,7 @@ async def ingest_tag_out(
     )
 
     window_secs = settings.LATE_ARRIVAL_WINDOW_MINUTES * 60
-    task = assemble_brief.apply_async(args=[payload.event_type, event_dict], countdown=window_secs)
+    task = assemble_brief.apply_async(args=[payload.event_type, tenant.own_brief(current_user, event_dict)], countdown=window_secs)
 
     await bus.mark_seen(payload.asset_id, payload.event_type, business_id=payload.event_id)
 
@@ -1008,7 +1030,7 @@ async def ingest_inspection_complete(
 
     if trigger_brief:
         stream_id = await bus.publish(settings.REDIS_STREAM_WORK_ORDERS, event_dict)
-        task = assemble_brief.apply_async(args=["inspection_complete", event_dict], countdown=0)
+        task = assemble_brief.apply_async(args=["inspection_complete", tenant.own_brief(current_user, event_dict)], countdown=0)
         brief_task_id = task.id
     else:
         stream_id = await bus.publish(settings.REDIS_STREAM_INSPECTIONS, event_dict)

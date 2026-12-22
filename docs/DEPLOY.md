@@ -12,10 +12,10 @@ Search and the background workers run on one AWS EC2 server. Both are in Mumbai 
 | Open a shell on the server | `ssh kairos-ssm` ([§17](#17-ssh-without-an-ip-rule-session-manager)) |
 | Read the API's log | `aws logs tail /aws/lambda/kairos-api --follow --region ap-south-1` |
 
-Sections 4 to 12 build the whole thing from nothing. Skip them for daily work.
+**What each service costs, its free limit and how long it lasts: [§2](#2-services-limits-and-cost).** Sections 4 to 12 build the whole thing from nothing. Skip them for daily work.
 
 1. [What runs where](#1-what-runs-where)
-2. [Size and cost](#2-size-and-cost)
+2. [Services, limits and cost](#2-services-limits-and-cost)
 3. [Before you start](#3-before-you-start)
 4. [Stop surprise charges](#4-stop-surprise-charges)
 5. [Get an HTTPS name with DuckDNS](#5-get-an-https-name-with-duckdns)
@@ -62,9 +62,87 @@ search loses exact tag and part-number matches.
 
 ---
 
-## 2. Size and cost
+## 2. Services, limits and cost
 
-AWS on-demand prices for Mumbai, a month of 730 hours, checked on 28 September 2026.
+Every outside service Kairos uses: what it does, what it costs, how much of its free allowance is used, and when it runs out.
+**Checked on 20 December 2026.**
+
+### In short
+
+- **Running cost: $24.35 a month ($0.80 a day)**, all of it for one AWS server. An AWS credit pays it, so nothing is charged to the card today.
+- **The credit lasts until about 11 April 2027.** Every other hosting service is inside a free allowance with room to spare.
+- **Answers cost a little on top.** The main language model is paid per use, about $0.002 an answer ([Models](#models)). A free model takes over when its key is removed.
+- **Size today:** a demonstration for about five people, 503 documents. Nothing here is sized for a working plant; that plan is in
+  [`ARCHITECTURE.md` §7](./ARCHITECTURE.md#7-scalability-day-one-to-enterprise-scale).
+
+### What ends, and when
+
+| Date | What happens | What it means |
+|---|---|---|
+| About 11 April 2027 | The AWS credit is used up ($89.95 left, $0.80 a day) | The server is charged to the card: $24.35 a month, about $292 a year. The rest stays free |
+| 14 September 2027 | Any AWS credit still left expires | Nothing, if it is used up by then |
+| 16 October 2027 | The domain `deterium.xyz` expires | Renew it at Gen.xyz, or the website's address stops working |
+| No date | The Nebius balance runs out | Answers move to the free NVIDIA model by themselves. The balance is shown only in the Nebius account |
+
+The free allowances on this page have no end date. They start again every month, or last as long as the service is used.
+
+### AWS
+
+All in Mumbai (`ap-south-1`), on the Paid plan. Two budget alerts watch the spending ([§4](#4-stop-surprise-charges)).
+
+| Service | What it does here | Free | Used | Past the limit |
+|---|---|---|---|---|
+| **EC2** `t3a.medium`, 30 GB disk, one public address | Elasticsearch, Temporal, Celery and the background workers | Nothing | $24.35 a month, from the credit | |
+| **Lambda** | The API with its permission rules, and the plant data connector | 400,000 GB-seconds and 1 million requests a month | About 33% and 10%, nearly all of it the call that keeps copies ready | Billed. [How to stop a flood](#risks) |
+| **Amplify** (Basic plan) | The website | 5 processor hours, 400 GB-hours of memory, 1 million requests, 100 GB sent a month | 40 processor seconds serve about 1,300 server calls, so about half a million fit | The site pauses until next month. It never bills |
+| **Aurora DSQL** | The tables | 100,000 units of work (DPU) and 1 GB a month | About 11% and 3 MB | Billed: in the US, $8 per million units and $0.33 per GB a month. The Mumbai price is not confirmed |
+| **S3** | The original files | 5 GB, through CloudFront's free plan | 0.05 GB | Billed. Uploads are charged apart, about $0.005 per 1,000 |
+| **Cognito** | Sign-in | 10,000 people a month | 6 accounts | $0.015 a person |
+| **Parameter Store and KMS** | The live settings, and the key that encrypts them | Settings free, 20,000 key requests a month | About 9,000 in December, mostly from deploys | $0.03 per 10,000 |
+| **CloudWatch** | Logs, kept 7 to 14 days, and 4 alarms | 5 GB a month, 10 alarms | About 0.01 GB, 4 alarms | Billed |
+| **SNS** | Emails the alarms | 1,000 emails a month | A few | Billed |
+
+### Other hosting
+
+| Service | What it does here | Plan and limit | Used | If the limit is reached, or it is left idle |
+|---|---|---|---|---|
+| **Neo4j Aura** Free | The knowledge graph | 200,000 nodes, 400,000 relationships | 1,769 and 3,940 (1%) | Pauses after 72 idle hours. Deleted for good after 30 paused days. The daily `uptime.yml` job queries it to prevent that |
+| **Qdrant Cloud** Free | Document vectors for search by meaning | 1 GB memory, 4 GB disk; about 1 million vectors of 768 numbers | 503 vectors of 1,024 numbers. Two other projects share the cluster | Suspended after a week unused, deleted three weeks later. No job of its own keeps it awake |
+| **Redis Cloud** Free | Cache, counters, job queue | 30 MB, 30 connections, one database | 4 MB, 12 connections | New connections or writes fail. The next plan is $5 a month. It has no encryption in transit and keeps nothing on disk |
+| **Grafana Cloud** Free | Traces and metrics | 10,000 series, 50 GB of traces a month, kept 14 days | 2,401 series (24%), 0.14 GB | |
+| **GitHub** | Code, checks, deploys | Free for a public repository | | A private one has a monthly limit of minutes |
+| **Google Analytics** | Counts visits to the landing page only | Free | | |
+| **DuckDNS, Let's Encrypt** | The server's name and certificate | Free | | |
+| **Gen.xyz** | The domain | Paid once a year | | |
+
+Elasticsearch, Temporal, OPA and Caddy are open software that Kairos runs itself, so they have no bill of their own.
+
+### Models
+
+| Model | Used for | Served by | Price and limit |
+|---|---|---|---|
+| **Nemotron 3 Super 120B** | Answers, root-cause analysis, change drafts | Nebius Token Factory | **Paid:** $0.30 per million tokens read, $0.90 per million written |
+| Nemotron 3 Ultra 550B | The same, when Nebius is down or has no key | NVIDIA NIM | Free trial |
+| Nemotron 3 Nano Omni 30B | Finding names, tags and values in documents | NVIDIA NIM | Free trial |
+| Nemotron OCR v2 | Reading scans | NVIDIA NIM | Free trial |
+| Nemotron 3.5 Super VL 120B | Reading engineering drawings | NVIDIA NIM | Free trial |
+| Jina embeddings v3 | Turning text into vectors | Jina AI | 10 million tokens free per key, then $0.05 per million. 100 requests a minute on a free key |
+| Whisper large v3 | Voice notes to text | Groq | $0.111 an hour of audio on the paid plan. A free account has [its own limits](https://console.groq.com/settings/limits) |
+| Llama 3.1 70B | Third choice for answers | OpenRouter | $0.72 per million tokens, read or written |
+| Gemini 2.5 Flash-Lite | Fourth choice for answers | Google | Free tier, or $0.10 read and $0.40 written per million |
+
+- **The cost of an answer.** 5,000 tokens read and 500 written is $0.002. This is an example, not a measurement: Kairos does not record token counts. The
+  written part is capped at 4,096 tokens, so it never passes $0.004.
+- **Demo visitors** share a limit of 120 model actions an hour, and one sign-in gets 40 of them. Signing in again starts a new 40, so only the shared limit stops a script.
+- **NVIDIA's free access is a trial.** Its [terms](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf) allow testing and evaluation, not production.
+  A real plant needs an NVIDIA subscription, a paid provider or its own hardware.
+- **To pay nothing for answers,** remove `NEBIUS_TOKEN_FACTORY_API_KEY`. No code changes.
+
+The order in which models are tried is in `backend/api/services/model_providers.py`.
+
+### Server size
+
+AWS on-demand prices for Mumbai, a month of 730 hours.
 
 | Item | t3a.medium (**live**) | t4g.large | c7i-flex.large |
 |---|---|---|---|
@@ -75,19 +153,24 @@ AWS on-demand prices for Mumbai, a month of 730 hours, checked on 28 September 2
 | 1 public IPv4 | $3.65 | $3.65 | $3.65 |
 | **A month (a day)** | **$24.35 ($0.80)** | **$39.09 ($1.29)** | **$68.29 ($2.28)** |
 
-**The credit runs out first.** $95.92 was left on 13 December 2026, so about **11 April 2027** at $0.80 a day. It expires on
-14 September 2027. The account is on the Paid plan: after the credit, the card is charged. That is why the backend is moving
-to free services (§18).
+**Memory.** At rest the containers use 1.3 GiB and the whole machine 2.1 GiB of 3.7 GiB. Elasticsearch takes more than half of the containers' share.
+With the API on the server too, the machine reached 2.4 GiB under load.
 
-**Memory.** Measured under load while the API was still there: containers 1.93 GiB, the whole machine 2.37 GiB of 3.7 GiB. Without it,
-at rest, the containers use 1.1 GiB.
-
-- 4 GiB is the smallest size that works. A 2 GiB server was tested and does not fit, even without the small services.
+- A 2 GiB server does not fit, even without the small services.
 - Elasticsearch must keep its 512 MB heap (`docker-compose.yml`); on its default it grows to fill the machine.
 - Measure on the server, never on a laptop: Celery starts one process per processor, so a laptop shows far more.
 
 **t3a.medium is burstable.** It sustains 20% of each processor and the stack averages about 4%. Its credit mode is `standard`,
 so a long burst slows down instead of costing more. Watch `CPUCreditBalance` during a bulk load.
+
+### Where to check again
+
+| Figure | Where |
+|---|---|
+| AWS credit and spending | [Credits](https://console.aws.amazon.com/billing/home#/credits), [free allowances](https://console.aws.amazon.com/billing/home#/freetier) |
+| AWS prices | [Lambda](https://aws.amazon.com/lambda/pricing/), [DSQL](https://aws.amazon.com/rds/aurora/dsql/pricing/), [Cognito](https://aws.amazon.com/cognito/pricing/), [KMS](https://aws.amazon.com/kms/pricing/), [CloudFront plans](https://aws.amazon.com/cloudfront/pricing/) |
+| Stores | [Neo4j](https://neo4j.com/docs/aura/quotas-and-limits/), [Qdrant](https://qdrant.tech/documentation/cloud/create-cluster/), [Redis](https://redis.io/pricing/), [Grafana](https://grafana.com/pricing/) |
+| Models | [Nebius](https://nebius.com/models/nvidia/nemotron-3-super-120b-a12b), [Groq](https://console.groq.com/docs/speech-to-text), [Jina](https://jina.ai/api-dashboard/pricing/), [Gemini](https://ai.google.dev/gemini-api/docs/pricing), [OpenRouter](https://openrouter.ai/meta-llama/llama-3.1-70b-instruct) |
 
 ---
 
@@ -211,7 +294,7 @@ These must differ from a development `.env`. Make each random value with `openss
 | `S3_VAULT_HOST` | the bucket's address | Where the files are ([DATABASE.md](./DATABASE.md#files-on-s3)). Same |
 | `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID` | the pool's id and its client's, printed by `tools/user_pool.sh` | Who may sign in ([DATABASE.md](./DATABASE.md#sign-in-on-cognito)). Same |
 | `CORS_ORIGINS` | `["https://kairos.deterium.xyz","https://kairos.amplify.app"]` | Every address the website is served from |
-| `RATE_LIMIT_PER_MINUTE` | `600` | Per address. The website's own page renders come from a few shared addresses, so the default 120 is too low |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Per address, the default. The website's own page renders come from a few shared addresses, so do not set it lower |
 | `KAIROS_DOMAIN` | `kairos-deterium.duckdns.org` | Caddy's certificate |
 
 ---
@@ -255,16 +338,12 @@ curl -s -o /dev/null -w '%{http_code}\n' https://es.kairos-deterium.duckdns.org/
 
 ## 12. The website on Amplify
 
-The website is on the free Basic plan of the new AWS Amplify (`aws amplifygen3`), since 14 December 2026. `make deploy-frontend` builds it in
+The website is on the free Basic plan of the new AWS Amplify ([limits](#aws)). `make deploy-frontend` builds it in
 Docker and uploads the finished files; a push to `main` runs the same script. `tools/deploy_frontend.sh --preview` sends the same build
 to a separate preview address first.
 
-| Free each month, for the whole AWS account | Used |
-|---|---|
-| 5 processor hours | 40 seconds for about 1,300 server calls, so roughly half a million calls |
-| 400 GB-hours of memory, 1 million requests, 100 GB sent | Not close |
-
-At a limit the site pauses until the next month. It never bills.
+**The `aws amplifygen3` commands below** are missing from older AWS CLIs, which answer "Found invalid choice". Update the CLI, or use the image named in
+`tools/deploy_frontend.sh`, as the script does.
 
 **Settings** are fixed at build time, and the script supplies them: the API's address from `tools/_deploy_common.sh`, and the files' address, the demo
 login and the Google Analytics id from Parameter Store. Change one with `printf %s "$value" | tools/settings.sh set NAME website`, then deploy. The API holds the demo login too
@@ -308,11 +387,23 @@ The server is connected to the stores that hold the golden dataset, which has no
 
 **Roll back:** the steps are in the header of `tools/deploy_backend.sh`.
 
+**When something breaks, AWS emails you.** [`tools/alarms.sh`](../tools/alarms.sh) sets four alarms, each checked every 5 minutes, and a second email says when it is over:
+
+| Alarm | Means |
+|---|---|
+| `kairos-api-crashes` | The API crashed 3 times, or cannot start |
+| `kairos-api-errors` | Visitors got 5 server errors |
+| `kairos-connector-errors` | The connector failed once |
+| `kairos-server-down` | The server failed its checks for 10 minutes, or is switched off |
+
+They do not see one container that stops while the server runs: `make sync-check` does. To change the address, run `tools/alarms.sh EMAIL SERVER_INSTANCE_ID` with the new one, click the
+link AWS sends, and remove the old one under SNS → Subscriptions.
+
 **Stop for a while:** EC2 → Instances → `kairos-backend` → Instance state → Stop. The disk and the address still cost $0.21 a day.
 Nothing is lost. The website stays up, but search loses exact matches, and documents, voice notes and briefs wait until it is back.
 
 **Start again:** Instance state → Start, then wait two minutes. Every container starts by itself. After a long pause also check the AWS credit,
-that Qdrant is not paused, and that `.github/workflows/uptime.yml` is enabled: it queries Neo4j daily, which otherwise
+that Qdrant is not paused, and that `.github/workflows/uptime.yml` and `deps-audit.yml` are enabled. The first queries Neo4j daily, which otherwise
 pauses after 3 idle days, and GitHub turns scheduled workflows off after 60 days without activity.
 
 **Restart after updates.** Security updates install themselves but a new kernel needs a restart, about 2 minutes of downtime:
@@ -366,7 +457,7 @@ A push to `main` starts `.github/workflows/deploy.yml`:
 
 1. The tests, the linters and the website's build and package checks. If one fails, nothing is deployed.
 2. It compares the code with what is live (`/kairos/deployed/` in Parameter Store) and runs `tools/deploy_backend.sh`, `tools/deploy_frontend.sh`,
-   both or neither. They are the scripts `make deploy-backend` and `make deploy-frontend` run, so a deploy by hand gives the same result.
+   both or neither. An edit to one of the scripts that deploy a part counts as a change to it. They are the scripts `make deploy-backend` and `make deploy-frontend` run, so a deploy by hand gives the same result.
 
 Each run shows under **Deployments → Production** on GitHub. A second push waits for the first deploy to finish. To deploy again without a commit, use
 **Run workflow** on the Deploy workflow. To go back, revert the commit and push.
@@ -378,7 +469,7 @@ It cannot change any role, or reach the tables, files or users through AWS. The 
 approves a run, so whoever can push to `main` can reach everything the server can. Give write access to this repository only to people you trust with
 the live system, and have them use two-factor sign-in.
 
-`tools/github_access.sh` creates all of this and can be run again. A deploy that changes the policy of a Lambda role stops on GitHub with
+`tools/github_access.sh` creates all of this and can be run again. A deploy that adds a Lambda role or changes the policy of one stops on GitHub with
 `AccessDenied`: run `tools/lambda_deploy.sh` by hand once. To take the access away, delete the role `kairos-github-deploy` in IAM.
 
 ---
@@ -412,15 +503,8 @@ The deploy scripts use this alias when it exists. To take access away, deactivat
 
 ## 18. AWS Lambda
 
-**Why.** The server is paid from a credit that ends around April 2027 (§2). The goal is $0 a month with nothing a user can notice.
-
-| Part | State |
-|---|---|
-| 1. Redis on Redis Cloud, settings in Parameter Store | Live |
-| 2. The API with OPA (`kairos-api`) and the connector (`kairos-connector`) on Lambda | Live |
-| 3. [The switch](#the-switch): the website uses them | Done on 13 December 2026 |
-| 4. Remove the API, OPA and connector containers from the server | Done on 13 December 2026 |
-| 5. Elasticsearch, Temporal and Celery | They stay on the server. After the AWS credit ends, about 11 April 2027, it costs about $24 a month: see [status.md](status.md#open-work) |
+The API with OPA (`kairos-api`) and the Go connector (`kairos-connector`) run here, inside Lambda's free allowance ([§2](#aws)).
+Elasticsearch, Temporal and Celery have to run all the time, so they stay on the server.
 
 ```
 Browser ──► AWS Amplify (website)
@@ -448,11 +532,14 @@ tools/lambda_deploy.sh    # create or update the functions, their roles, logs an
 | Memory, timeout | 1,769 MB (one processor), 100 s | 256 MB, 30 s |
 | Copies at most | 30 | 5 |
 | Address | Streams, for the Copilot | Plain |
+| AWS role | `kairos-lambda`: the tables, the files, sign-in and its log | `kairos-connector`: its log only |
 | Own settings | [`infra/lambda/api.env`](../infra/lambda/api.env) | [`infra/lambda/connector.env`](../infra/lambda/connector.env) |
 
 - Settings come from Parameter Store. `/kairos/server/NAME` is a line of the server's `.env`; `/kairos/lambda/NAME` replaces it for Lambda.
 - Two limits are close: the unzipped API is 231 MB of 262 MB, and its settings use 3.9 KB of 4 KB. The scripts refuse a package over the limit and leave out settings that only repeat a default.
-- The PDF library does not fit, so the worker counts a drawing's pages instead of the upload.
+- A deploy sends the settings and libraries first and the code second. For the few seconds between, the old code runs with the new settings, which it ignores if it does not know them.
+- Each deploy keeps the newest three versions of every library package and deletes the older ones.
+- The PDF library does not fit, so the worker counts a drawing's pages instead of the upload, and a form's fields are read from its lines of text, not from its tables.
 - The API reports to Grafana as `kairos-api-lambda`. Sleeping copies send their traces when they next wake, so Grafana counts late.
 
 ### What Lambda does differently
@@ -485,21 +572,18 @@ Neither has a lock of its own, so Caddy is the lock ([`infra/caddy/stores`](../i
 
 `tools/store_access.sh --yes` makes or replaces both keys, then `tools/lambda_deploy.sh` gives Lambda its half. `--off` closes both addresses.
 
-### The switch
+### First time, and going back
 
-Done on 13 December 2026, in these steps. The demo login, every page of the app, System Health (11 of 11 APIs, 8 of 8 dependencies)
-and a Copilot answer worked on the live site, with no failed call.
+After the first `tools/lambda_deploy.sh`:
 
 1. `tools/lambda_deploy.sh --open` lets anyone call both functions and prints their addresses. The API checks sign-in itself, the connector its shared secret.
-2. Put the API's address in `API_URL` in `tools/_deploy_common.sh`, then `make deploy-backend`.
-3. `make deploy-frontend`, which builds that address into the website.
-4. Import both files in `infra/grafana/dashboards-import/` over the live dashboards, which still count request metrics Lambda does not send.
-5. Check `make sync-check`, the connector status page, a demo login and one Copilot answer.
+2. Put the API's address in `API_URL` in `tools/_deploy_common.sh`, then run `make deploy-backend` and `make deploy-frontend`, which builds it into the website.
+3. Import both files in `infra/grafana/dashboards-import/`.
+4. Check `make sync-check`, the connector status page, a demo login and one Copilot answer.
 
-Then the old containers went: `PROD_API` is blank in the Makefile, and `make prod-api-stop` on the server removed them. Caddy stays, as the lock.
-Loading a dataset or starting with empty Elasticsearch indices needs `make prod-api` on the server for a while, then `make prod-api-stop`.
+Loading a dataset or starting with empty Elasticsearch indices needs the API on the server for a while: `make prod-api` there, then `make prod-api-stop`.
 
-**Way back:**
+**To run the API on the server again:**
 
 1. Name the three services in `PROD_API` (the Makefile says which), put `https://kairos-deterium.duckdns.org` in `API_URL`, and run `make deploy-backend`.
 2. `make deploy-frontend`.
@@ -513,6 +597,5 @@ Loading a dataset or starting with empty Elasticsearch indices needs `make prod-
   aws lambda put-function-concurrency --function-name kairos-api --reserved-concurrent-executions 0 --region ap-south-1
   ```
 
-- **Free allowances:** 400,000 GB-seconds and 1 million requests a month on Lambda (the wake-up call uses about a quarter); 30 connections and 30 MB on Redis Cloud.
-- **Redis Cloud's free plan** has no encryption in transit and keeps nothing on disk, so a restart there loses queued jobs and counters.
+- **A restart of Redis Cloud** loses queued jobs and counters, because its free plan keeps nothing on disk.
 - **Elasticsearch and Temporal are still on the server.** If it stops, search loses exact matches and documents are not processed.

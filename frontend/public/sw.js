@@ -1,14 +1,18 @@
 // Kairos Service Worker — shell cache + selective API data cache.
 // Navigations: network-first (fresh HTML + current chunk hashes always win online;
-// cache is offline fallback only). Static assets: stale-while-revalidate.
+// cache is offline fallback only). Static assets: stale-while-revalidate, oldest dropped past a limit.
 // API GETs: network-first; the cache is an offline fallback only, and is keyed per signed-in user
 // (the Bearer token's `sub`) so one user's data is never served to another. Write queue lives in idb.ts.
 // A saved copy carries the time it was saved, and the page is told when it was given one, so the shell
 // can say the data may be out of date. Sign-out posts {type:"LOGOUT"}, which deletes every cache.
 // Registered in production only (app-shell.tsx) — in dev a cached shell fights HMR.
 
-// v4: entries carry SAVED_AT. v3: v2 also held Next's page-data (RSC) responses.
-const SHELL = "kairos-shell-v4";
+// v5: pages only. v4 also held the static files, which nothing removed. v3: v2 also held Next's page-data (RSC) responses.
+const SHELL = "kairos-shell-v5";
+// Scripts, styles, fonts and images. Every release adds files under new names, so only the ones used last are
+// kept: a build has about 100, so this holds the current one and the one before it.
+const STATIC = "kairos-static-v1";
+const MAX_STATIC = 250;
 // v3: entries carry SAVED_AT. v2: v1 held unkeyed, cache-first entries that any user could be served.
 const DATA = "kairos-data-v3";
 const SAVED_AT = "x-kairos-saved-at";
@@ -36,12 +40,18 @@ self.addEventListener("activate", (e) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k !== SHELL && k !== DATA).map((k) => caches.delete(k)),
+          keys.filter((k) => k !== SHELL && k !== STATIC && k !== DATA).map((k) => caches.delete(k)),
         ),
       )
       .then(() => self.clients.claim()),
   );
 });
+
+// `put` moves a file to the end of the list, so the front holds the ones not used for longest.
+async function dropOldest(cache) {
+  const keys = await cache.keys();
+  await Promise.all(keys.slice(0, -MAX_STATIC).map((k) => cache.delete(k)));
+}
 
 // `sub` of the JWT the page sent, or null when there is none to key the cache on.
 function bearerSub(request) {
@@ -134,10 +144,10 @@ self.addEventListener("fetch", (e) => {
 
   // Static assets (hashed, immutable): stale-while-revalidate
   e.respondWith(
-    caches.open(SHELL).then((cache) =>
+    caches.open(STATIC).then((cache) =>
       cache.match(request).then((cached) => {
         const fresh = fetch(request).then((res) => {
-          if (res.ok) cache.put(request, res.clone());
+          if (res.ok) cache.put(request, res.clone()).then(() => dropOldest(cache));
           return res;
         });
         return cached ?? fresh;

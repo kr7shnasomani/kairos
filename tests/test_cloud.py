@@ -46,6 +46,8 @@ def test_a_write_is_never_replayed(flaky):
 
 
 def test_each_store_is_the_one_on_aws(monkeypatch):
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")  # else botocore asks the machine for its AWS role
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
     monkeypatch.setattr(cloud, "get_settings", lambda: SimpleNamespace(
         S3_VAULT_HOST="b.s3.ap-south-1.amazonaws.com", COGNITO_USER_POOL_ID="ap-south-1_Test", COGNITO_CLIENT_ID="c"))
     db = cloud.connect()

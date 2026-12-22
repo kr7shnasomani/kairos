@@ -95,8 +95,8 @@ _NAME_CONTEXT = re.compile(
     rf"|\b(?i:mr|mrs|shri|smt)(?:\.{_S}*|{_S}+)(?P<name1>{_ANY_CASE_WORD}(?:{_NEXT}{_ANY_CASE_WORD})?)"
     rf"|\b(?i:{_BY}|{_NAME_LABEL}){_S}*:{_S}*(?P<name2>{_ANY_CASE_WORD}(?:{_NEXT}{_ANY_CASE_WORD}){{0,3}})"
     rf"|\b(?i:{_BY}|{_NAME_LABEL}|{_ROLE})(?:{_S}*:{_S}*|{_S}+[-–—]{_S}+)(?P<name3>{_NAME})"
-    # A table cell, a value on the line under its label, or no separator at all ("Approved by Ravi Kumar").
-    rf"|\b(?i:{_BY})(?:{_S}*\|{_S}*(?!{_HEADING})(?P<name4>{_NAME})|(?:{_S}*:?{_S}*\r?\n{_S}*|{_S}+)(?!{_HEADING})(?P<name5>{_FULL_NAME}))"
+    # A table cell, a value under its label (room for a signature may be left between), or no separator at all ("Approved by Ravi Kumar").
+    rf"|\b(?i:{_BY})(?:{_S}*\|{_S}*(?!{_HEADING})(?P<name4>{_NAME})|(?:{_S}*(?::{_S}*)?(?:\r?\n{_S}*){{1,4}}|{_S}+)(?!{_HEADING})(?P<name5>{_FULL_NAME}))"
 )
 
 # One word of a known name, vowel signs and accents included; an underscore separates words.
@@ -197,10 +197,11 @@ class PIIService:
         merged: list[dict[str, Any]] = []
         for s in spans:
             if merged and s["start"] < merged[-1]["end"]:
-                if s["end"] > merged[-1]["end"]:
-                    merged[-1] |= {"end": s["end"], "text": text[merged[-1]["start"] : s["end"]]}
+                merged[-1]["end"] = max(merged[-1]["end"], s["end"])
             else:
                 merged.append(s)
+        for s in merged:  # once, at the end: re-cutting a growing span per overlap was quadratic
+            s["text"] = text[s["start"] : s["end"]]
         return merged
 
     def redact(self, text: str, person_names: Iterable[str] = ()) -> dict[str, Any]:

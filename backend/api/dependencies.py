@@ -308,16 +308,27 @@ async def _session_ended(client, token: str, settings: Settings) -> bool:
         return False
 
 
-async def end_session(client, token: str, refresh_token: str | None, settings: Settings) -> None:
-    """Sign one Cognito session out: its refresh token is revoked, and its ID tokens are refused until they expire."""
+async def _remember_ended(session_id: str, settings: Settings) -> None:
+    """Tried three times here, because the browser has left the page by the time an error could reach it."""
     from api.cognito import TOKEN_S
 
+    for pause in (0.5, 1, None):
+        try:
+            await (await get_redis(settings)).set(_ended_key(session_id), 1, ex=TOKEN_S)
+            return
+        except aioredis.RedisError:
+            if pause is None:
+                raise
+            await asyncio.sleep(pause)
+
+
+async def end_session(client, token: str, refresh_token: str | None, settings: Settings) -> None:
+    """Sign one Cognito session out: its refresh token is revoked, and its ID tokens are refused until they expire."""
     try:
         if refresh_token:
             await asyncio.to_thread(client.auth.revoke, refresh_token)
     finally:
-        session_id = await asyncio.to_thread(client.auth.session_id, token)
-        await (await get_redis(settings)).set(_ended_key(session_id), 1, ex=TOKEN_S)
+        await _remember_ended(await asyncio.to_thread(client.auth.session_id, token), settings)
 
 
 _MAX_TOKEN_CHARS = 8192
@@ -526,10 +537,39 @@ async def showcase_read_fence(request: Request, settings: SettingsDep, db: DbDep
 _DEMO_LLM_COST = {"/search/rca-pack": 6}
 
 
+# One visitor's part of the hourly budget, so a long visit does not use up everybody's. Counted per sign-in and
+# never per address: a panel of judges on one network would share an address. A script that signs in again starts
+# a new count, and only the shared limit stops it, at DEMO_LLM_ACTIONS_PER_HOUR.
+DEMO_LLM_ACTIONS_PER_SIGN_IN = 40
+
+
+async def _sign_in(request: Request) -> str | None:
+    """The sign-in behind the request (a refreshed token keeps it), None when it cannot be read."""
+    token = bearer_token(request)
+    if not token:
+        return None
+    try:
+        return await asyncio.to_thread(connect().auth.session_id, token)
+    except Exception as exc:  # noqa: BLE001 - the shared and per-address counts still apply
+        log.warning("demo_cap.sign_in_unread", error=str(exc))
+        return None
+
+
+async def _spend(redis, windows: list[tuple[str, int, int]], cost: int = 1) -> bool:
+    """Count one demo action in each (key, seconds, limit) window; False at the first one that is full."""
+    for key, ttl, limit in windows:
+        used = await (redis.incrby(key, cost) if cost > 1 else redis.incr(key))
+        if used == cost:
+            await redis.expire(key, ttl)
+        if used > limit:
+            return False
+    return True
+
+
 async def demo_llm_budget(
-    current_user: CurrentUserDep, redis: RedisDep, settings: SettingsDep, request: Request = None,  # type: ignore[assignment]
+    current_user: CurrentUserDep, redis: RedisDep, settings: SettingsDep, request: Request,
 ) -> None:
-    """Cap the demo role's model-backed actions per hour, shared by every demo login.
+    """Cap the demo role's model-backed actions per hour: per sign-in, then for every demo login together.
 
     The demo account is public, so a visitor could otherwise spend the provider quota. Only the
     demo role is counted; a real account is never limited here. Redis failing must not take the
@@ -539,30 +579,34 @@ async def demo_llm_budget(
         return
     key = f"kairos:demo_budget:{int(time.time() // 3600)}"
     # The routed path: `request.url.path` is rebuilt from the Host header, so a crafted Host paid 1, not 6.
-    cost = _DEMO_LLM_COST.get(request.scope["path"], 1) if request is not None else 1
+    cost = _DEMO_LLM_COST.get(request.scope["path"], 1)
+    windows = [(key, 3600, settings.DEMO_LLM_ACTIONS_PER_HOUR)]
+    if sign_in := await _sign_in(request):
+        windows.insert(0, (f"{key}:{sign_in}", 3600, DEMO_LLM_ACTIONS_PER_SIGN_IN))
     try:
-        used = await (redis.incrby(key, cost) if cost > 1 else redis.incr(key))
-        if used == cost:
-            await redis.expire(key, 3600)
+        allowed = await _spend(redis, windows, cost)
     except Exception as exc:  # noqa: BLE001
         log.warning("demo_budget.redis_unavailable", error=str(exc))
         return
-    if used > settings.DEMO_LLM_ACTIONS_PER_HOUR:
+    if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="The demo has reached its hourly limit for AI-backed actions. Try again later.",
         )
 
 
-# Per-IP caps on the demo role's storage and promote actions (review C21). The demo password ships in
-# the public bundle, and the model budget above never counted these: a script could fill the showcase
-# vault (the shared 500 MB bucket) or promote every showcase quarantine item. Uploads fail closed when
-# Redis is down, because storage is what is at stake; promote fails open, like the model budget.
+# Caps on what the demo role stores or spends outside the model budget (review C21). The demo password
+# ships in the public bundle, so a script could fill the showcase vault or promote every showcase item.
+# The sign-in cap is what one visitor meets; the address cap leaves room for a room of judges on one
+# network, and stops a script that signs in again for each batch. Uploads fail closed when Redis is
+# down, because storage is what is at stake; the others fail open, like the model budget.
 _DEMO_CAPS = {
-    "upload": {"per_ip_hour": 10, "per_day": 100, "fail_closed": True},
-    "promote": {"per_ip_hour": 30, "per_day": None, "fail_closed": False},
-    # Off-boarding answers each add a review-queue row; fails open like promote.
-    "answer": {"per_ip_hour": 30, "per_day": None, "fail_closed": False},
+    "upload": {"sign_in": 20, "address": 50, "day": 100, "fail_closed": True},
+    "promote": {"sign_in": 60, "address": 300},
+    "answer": {"sign_in": 60, "address": 300},  # each off-boarding answer adds a review-queue row
+    "bulk import": {"sign_in": 10, "address": 50},
+    "search": {"sign_in": 300, "address": 1500},  # every search embeds the question with a paid model
+    "export": {"sign_in": 60, "address": 300},  # a masked export can call the name-finding model
 }
 
 
@@ -575,28 +619,27 @@ def _demo_cap(kind: str):
         from api.middleware.ratelimit import client_ip
 
         now = time.time()
-        windows = [(f"kairos:demo_cap:{kind}:ip:{client_ip(request)}:{int(now // 3600)}", 3600, cap["per_ip_hour"])]
-        if cap["per_day"]:
-            windows.append((f"kairos:demo_cap:{kind}:day:{int(now // 86400)}", 86400, cap["per_day"]))
+        prefix, hour = f"kairos:demo_cap:{kind.replace(' ', '_')}", int(now // 3600)
+        windows = [(f"{prefix}:ip:{client_ip(request)}:{hour}", 3600, cap["address"])]
+        if sign_in := await _sign_in(request):
+            windows.insert(0, (f"{prefix}:sign_in:{sign_in}:{hour}", 3600, cap["sign_in"]))
+        if "day" in cap:
+            windows.append((f"{prefix}:day:{int(now // 86400)}", 86400, cap["day"]))
         try:
-            for key, ttl, limit in windows:
-                used = await redis.incr(key)
-                if used == 1:
-                    await redis.expire(key, ttl)
-                if used > limit:
-                    raise HTTPException(
-                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                        detail=f"The demo has reached its limit for this action ({kind}). Try again later.",
-                    )
-        except HTTPException:
-            raise
+            allowed = await _spend(redis, windows)
         except Exception as exc:  # noqa: BLE001
             log.warning("demo_cap.redis_unavailable", kind=kind, error=str(exc))
-            if cap["fail_closed"]:
+            if cap.get("fail_closed"):
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Demo uploads are paused for a moment. Try again shortly.",
                 ) from None
+            return
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"The demo has reached its limit for this action ({kind}). Try again later.",
+            )
 
     return _check
 
@@ -604,6 +647,9 @@ def _demo_cap(kind: str):
 demo_upload_cap = _demo_cap("upload")
 demo_promote_cap = _demo_cap("promote")
 demo_answer_cap = _demo_cap("answer")
+demo_bulk_cap = _demo_cap("bulk import")
+demo_search_cap = _demo_cap("search")
+demo_export_cap = _demo_cap("export")
 
 
 # Authority 1-3 (regulatory, engineering, OEM) outranks everything in retrieval and clears the safety

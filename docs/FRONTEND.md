@@ -28,7 +28,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 |---|---|
 | `/` | The landing page |
 | `/login` | Sign in, and the demo button when `NEXT_PUBLIC_DEMO_EMAIL` and `NEXT_PUBLIC_DEMO_PASSWORD` were set at build time |
-| `/docs`, `/docs/[...slug]` | This documentation. Login names, addresses and cloud ids are removed before it is shown |
+| `/docs`, `/docs/[...slug]` | This documentation. Login names, addresses and cloud ids are removed before it is shown. A link to a file the site does not publish goes to GitHub |
 
 ### Daily work
 
@@ -65,7 +65,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | `/documents` | The vault, 100 a page |
 | `/documents/[id]` | One document: its versions, what was read from it, replace it, export it without personal data, release or reject a poor scan |
 | `/documents/[id]/topology` | Check a drawing, part by part |
-| `/documents/ingest` | Upload, and follow the processing |
+| `/documents/ingest` | Upload, and follow the processing. It stops asking after 5 minutes and offers "Check again" |
 | `/documents/compare` | Two documents side by side |
 | `/projects` | Documents and maintenance per kind of equipment |
 | `/offboarding`, `/offboarding/[sessionId]` | Interviews with people who are leaving |
@@ -113,6 +113,7 @@ const briefs = useFetch(() => getBriefs(), []);
 - The server inside Docker reaches the API at `API_INTERNAL_URL`, the browser at `NEXT_PUBLIC_API_URL`. `API_BASE` picks the right one. Never write an address in code.
 - `NEXT_PUBLIC_*` values are fixed when the site is built. Change one, then build again.
 - Put every id in a path through `encodeURIComponent`.
+- The root layout loads on every page, so nothing it imports may import React Flow. The canvas colours are in `lib/canvas-tokens.tsx` for that reason, and the parts that need React Flow in `lib/graph-theme.tsx`.
 
 ### Things the API says that a page must show
 
@@ -127,6 +128,7 @@ const briefs = useFetch(() => getBriefs(), []);
 
 A few more choices that look odd without the reason:
 
+- **When a write fails, show the reason the API gave** (`plainError` in `lib/utils.ts`). "Check your connection" is only for a lost connection.
 - **On `restart`, throw away the text so far.** Another model is answering, and the two must not be joined.
 - **`submitAnswerFeedback()` returns `false` and does not throw.** A rating that fails must not cover the answer.
 - **`lib/rca.ts` has sample data (`rcaFor`) for tests only.** Never import it into `api.ts`.
@@ -206,6 +208,7 @@ The service worker (`public/sw.js`) runs only in a production build. In developm
 
 - Pages and data come from the network first. The saved copy is used only when there is no network, and is kept per user.
 - Only interview answers are queued offline (`lib/idb.ts`). They are sent when the page loads, the network returns or the tab is opened again, and only for the person who wrote them.
+- Scripts, styles and pictures are kept apart from the pages (`STATIC`), and only the last 250 used. A build has about 100, so old releases drop out by themselves.
 - After a change to `sw.js`, raise the number in `SHELL`, or people keep the old one.
 - It is registered with the API's address in its name. A browser holds a worker to the security headers it was installed with, so a new API address needs a new
   worker. The page reloads once when the new one takes over.

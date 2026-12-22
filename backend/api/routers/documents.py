@@ -28,6 +28,7 @@ from api.dependencies import (
     SettingsDep,
     TemporalDep,
     allowed_authority,
+    demo_export_cap,
     demo_llm_budget,
     demo_upload_cap,
     require_role,
@@ -39,7 +40,7 @@ from api.services.corpus import is_test_artifact
 from api.services.graph import GraphService, entities_from_edges, person_names_from_edges
 from api.services.identity import display_name
 from api.services.metrics import ingestion_duration
-from api.services.ner import NERService
+from api.services.ner import NER_TEXT_BUDGET, NERService
 from api.services.pid import sheet_count
 from api.services.pii import PIIService
 from api.services.topology import TopologyGraphUnavailable, TopologyVerificationService, as_fixture, is_fixture
@@ -573,6 +574,7 @@ async def get_extraction_results(
     current_user: CurrentUserDep,
     db: DbDep,
     driver: Neo4jDep,
+    es: ElasticsearchDep,
 ) -> ExtractionResult:
     """
     Returns structured extraction results: extracted entities, confidence scores,
@@ -582,6 +584,9 @@ async def get_extraction_results(
     `document_id` — rather than re-running NER, so the view shows exactly what entered the graph.
     Low-confidence entities never reach the graph; they are the quarantine rows whose
     `session_context.document_id` names this document.
+
+    `characters_read` below `characters_total` means names and tags were looked for in the opening
+    part of the document only. Search always covers the whole text.
     """
     doc_result = await asyncio.to_thread(
         lambda: db.table("documents").select("document_id, mime_type").eq("document_id", document_id).execute()
@@ -629,8 +634,24 @@ async def get_extraction_results(
     mime = (doc_result.data[0] or {}).get("mime_type", "") if doc_result.data else ""
     went_through_ocr = mime.startswith("image/") or mime == "application/pdf"
 
+    # The text length is not stored, so it is measured on the indexed copy: the same text the pipeline read.
+    # A drawing or a held scan has none.
+    characters: int | None = None
+    try:
+        found = await es.search(
+            index=f"{settings.ELASTICSEARCH_INDEX_DOCUMENTS},{tenant.demo_store(settings.ELASTICSEARCH_INDEX_DOCUMENTS)}",
+            body={"query": {"term": {"document_id": document_id}}, "size": 1, "_source": ["content"]},
+            ignore_unavailable=True,
+        )
+        if hits := found["hits"]["hits"]:
+            characters = len(hits[0]["_source"].get("content") or "")
+    except Exception as exc:  # noqa: BLE001 (the entities still show without it)
+        log.warning("document.extraction_length_unavailable", document_id=document_id, error=str(exc))
+
     return ExtractionResult(
         document_id=document_id,
+        characters_read=min(characters, NER_TEXT_BUDGET) if characters is not None else None,
+        characters_total=characters,
         extraction_model=f"{settings.NVIDIA_NIM_NER_MODEL} + {settings.NVIDIA_NIM_OCR_MODEL}",
         entities=entities,
         graph_edges_created=job.get("graph_edges") or 0,
@@ -1117,6 +1138,14 @@ async def get_document(
     # that are not auth users, so a failed lookup keeps the id rather than failing the read.
     ingested_by_name = await display_name(db, doc["ingested_by"])
 
+    # The pointer lives on the newer version, so the older one has to look it up.
+    superseded_by = None
+    if doc["status"] == "superseded":
+        newer = await asyncio.to_thread(
+            lambda: db.table("documents").select("document_id").eq("version_chain", document_id).limit(1).execute()
+        )
+        superseded_by = newer.data[0]["document_id"] if newer.data else None
+
     return VaultDocument(
         document_id=doc["document_id"],
         sha256_hash=doc["sha256_hash"],
@@ -1132,6 +1161,7 @@ async def get_document(
         ingested_by_name=ingested_by_name,
         status=doc["status"],
         version_chain=doc.get("version_chain"),
+        superseded_by=superseded_by,
         asset_links=asset_links,
         # Was hardcoded `[]` — the field existed on the response model and was never populated
         # from anything, so the artifact always reported no access tags.
@@ -1140,7 +1170,7 @@ async def get_document(
     )
 
 
-@router.post("/{document_id}/redacted", summary="Export a document's text with PII redacted (DPDP)")
+@router.post("/{document_id}/redacted", dependencies=[Depends(demo_export_cap)], summary="Export a document's text with PII redacted (DPDP)")
 async def get_redacted_document(
     document_id: str,
     current_user: CurrentUserDep,
@@ -1158,7 +1188,6 @@ async def get_redacted_document(
     NER again takes up to two minutes, so it is only the fallback for a document that never reached the
     graph. Structured identifiers are matched by pattern.
     """
-    await tenant.guard_row(db, current_user, "documents", document_id)  # demo: showcase documents only
     # The document may be real or showcase; the id is unique across both, so look in both.
     result = await es.search(
         index=f"{settings.ELASTICSEARCH_INDEX_DOCUMENTS},{tenant.demo_store(settings.ELASTICSEARCH_INDEX_DOCUMENTS)}",
@@ -1343,6 +1372,16 @@ async def supersede_document(
             if moc_status is None:
                 moc_blast = await GraphService(driver).get_blast_radius(document_id)
                 new_row = new_result.data[0]
+                # Before the MoC: approval reads the requester from this row, so a MoC must never exist without it.
+                await asyncio.to_thread(
+                    lambda: db.table("audit_log").insert({
+                        "action": "document_supersede_requested",
+                        "entity_type": "document",
+                        "entity_id": document_id,
+                        "performed_by": actor,
+                        "details": {"new_document_id": new_document_id, "moc_id": moc_id},
+                    }).execute()
+                )
                 await asyncio.to_thread(
                     lambda: db.table("moc_items").insert({
                         "moc_id": moc_id,
@@ -1356,15 +1395,6 @@ async def supersede_document(
                         "conflicting_sources": [{"old": document_id, "new": new_document_id}],
                         "blast_radius": moc_blast.get("affected", [])[:50],  # cap payload size
                         "status": "pending_approval",
-                    }).execute()
-                )
-                await asyncio.to_thread(
-                    lambda: db.table("audit_log").insert({
-                        "action": "document_supersede_requested",
-                        "entity_type": "document",
-                        "entity_id": document_id,
-                        "performed_by": actor,
-                        "details": {"new_document_id": new_document_id, "moc_id": moc_id},
                     }).execute()
                 )
                 log.info("document.supersede_requested", old=document_id, new=new_document_id, moc_id=moc_id)
@@ -1430,9 +1460,37 @@ async def supersede_document(
         edge.get("edge", {}).get("authority_level", 5) <= 3
         for edge in blast.get("affected", [])
     )
+    # A repeat finishes what the first try left undone: the MoC that its audit row names may be missing.
+    recorded = await asyncio.to_thread(
+        lambda: db.table("audit_log").select("details").eq("action", "document_superseded")
+        .eq("entity_id", document_id).limit(1).execute()
+    ) if reapply else None
+    first = not (recorded and recorded.data)
     moc_id = approved_moc_id
-    if moc_required and approved_moc_id is None and not reapply:
+    if approved_moc_id is None and not first:
+        moc_id = (recorded.data[0].get("details") or {}).get("moc_created")
+    elif moc_required and approved_moc_id is None:
         moc_id = f"MOC-{shortuuid.uuid()[:8].upper()}"
+
+    # Before the MoC: approval reads the requester from this row, so a MoC must never exist without it.
+    await asyncio.to_thread(
+        lambda: db.table("audit_log").insert({
+            "action": "document_superseded" if first else "document_supersede_reapplied",
+            "entity_type": "document",
+            "entity_id": document_id,
+            "performed_by": actor,
+            "details": {
+                "new_document_id": new_document_id,
+                "edges_closed": closed_count,
+                "blast_radius_count": blast["affected_count"],
+                "moc_created": moc_id,
+            },
+        }).execute()
+    )
+
+    if moc_id and approved_moc_id is None and not (await asyncio.to_thread(
+        lambda: db.table("moc_items").select("moc_id").eq("moc_id", moc_id).execute()
+    )).data:
         await asyncio.to_thread(
             lambda: db.table("moc_items").insert({
                 "moc_id": moc_id,
@@ -1447,22 +1505,6 @@ async def supersede_document(
                 "status": "draft",
             }).execute()
         )
-
-    # Audit trail
-    await asyncio.to_thread(
-        lambda: db.table("audit_log").insert({
-            "action": "document_supersede_reapplied" if reapply else "document_superseded",
-            "entity_type": "document",
-            "entity_id": document_id,
-            "performed_by": actor,
-            "details": {
-                "new_document_id": new_document_id,
-                "edges_closed": closed_count,
-                "blast_radius_count": blast["affected_count"],
-                "moc_created": moc_id,
-            },
-        }).execute()
-    )
 
     log.info(
         "document.superseded",

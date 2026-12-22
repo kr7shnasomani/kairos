@@ -36,12 +36,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install driver
-        run: pip install --disable-pip-version-check "neo4j>=6,<7"
+        # The version the API runs, checked against its hash: the next step holds the Aura password.
+        run: |
+          awk '/^[a-z]/ { keep = /^(neo4j|pytz)==/ } keep' backend/requirements.txt > "$RUNNER_TEMP/driver.txt"
+          pip install --disable-pip-version-check --require-hashes -r "$RUNNER_TEMP/driver.txt"
 
       - name: Run keep-alive query
         env:
@@ -112,12 +118,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install driver
-        run: pip install --disable-pip-version-check "neo4j>=6,<7"
+        # The version the API runs, checked against its hash: the next step holds the Aura password.
+        run: |
+          awk '/^[a-z]/ { keep = /^(neo4j|pytz)==/ } keep' backend/requirements.txt > "$RUNNER_TEMP/driver.txt"
+          pip install --disable-pip-version-check --require-hashes -r "$RUNNER_TEMP/driver.txt"
 
       - name: Query, idle past Aura's window, reuse the same pool
         env:

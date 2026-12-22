@@ -70,10 +70,10 @@ At its core Kairos is a pipeline: raw industrial artifacts go in one end, and go
 flowchart TB
     CLIENT["Point of action<br/>Next.js · field and desktop"]
     CORE["Application core<br/>FastAPI · OPA · Auth"]
-    ORCH["Async orchestration<br/>Temporal · Celery · Go · Redis Streams"]
+    ORCH["Async orchestration<br/>Temporal · Celery · Go connector"]
     SVC["Intelligence services<br/>Perception · Synthesis · Governance"]
     DATA[("Knowledge and data stores<br/>Neo4j · Qdrant · Elasticsearch · Aurora DSQL · S3 · Cognito")]
-    EXT["Model plane<br/>NVIDIA NIM · Groq · Jina"]
+    EXT["Model plane<br/>Nebius · NVIDIA NIM · Groq · Jina"]
     HUM(["Human authority<br/>review · promote · sign off"])
     OBS["Observability<br/>OTEL to Grafana Cloud"]
 
@@ -128,9 +128,11 @@ For the full design, including the 13-layer breakdown, knowledge-graph mechanics
 |---|---|
 | **Backend** | FastAPI (Python 3.12), Temporal (durable workflows), Celery (task queues), Go (Gin) OT connectors |
 | **Datastores** | Neo4j Aura (graph, cloud), Qdrant Cloud (vector), Elasticsearch (exact), Redis Cloud (streams/cache), Aurora DSQL (tables), Amazon S3 (files), Amazon Cognito (sign-in) |
-| **AI models** | NVIDIA NIM (LLM · NER · OCR), Groq Whisper (STT), Jina (embeddings). Cloud-only, no local weights. Synthesis runs on Nemotron 3 through a provider cascade (`services/model_providers.py`): Nebius Token Factory serving Super 120B (live since 25 Oct), then NVIDIA NIM serving Ultra 550B, then the fallbacks OpenRouter (Llama 3.1 70B), Gemini and Ollama. A tier with no key is skipped |
+| **AI models** | Nebius Token Factory (LLM), NVIDIA NIM (LLM fallback · NER · OCR · drawings), Groq Whisper (STT), Jina (embeddings). Cloud-only, no local weights. Synthesis runs on Nemotron 3 through a provider cascade (`services/model_providers.py`): Nebius Token Factory serving Super 120B, then NVIDIA NIM serving Ultra 550B, then the fallbacks OpenRouter (Llama 3.1 70B), Gemini and Ollama. A tier with no key is skipped |
 | **Frontend** | Next.js 16, React 19, Tailwind CSS v4, TypeScript (strict) |
-| **Platform** | Docker Compose, AWS ([Lambda](./docs/DEPLOY.md#18-aws-lambda) for the API, [Amplify](./docs/DEPLOY.md#12-the-website-on-amplify) for the website, EC2 for search and workers), OPA (authz), AWS Parameter Store (secrets), OpenTelemetry → Grafana Cloud (traces + metrics) |
+| **Platform** | Docker Compose, AWS ([Lambda](./docs/DEPLOY.md#18-aws-lambda) for the API, [Amplify](./docs/DEPLOY.md#12-the-website-on-amplify) for the website, EC2 for search and workers), OPA (authz), AWS Parameter Store (secrets), OpenTelemetry → Grafana Cloud (traces + metrics), GitHub Actions (checks, and a deploy on every push to `main`) |
+
+Prices, free limits, current use and how long it all lasts: **[docs/DEPLOY.md § 2](./docs/DEPLOY.md#2-services-limits-and-cost)**.
 
 ## Quick Start
 
@@ -144,14 +146,19 @@ git clone https://github.com/kr7shnasomani/kairos.git
 cd kairos
 cp .env.example .env          # add your AWS, Neo4j, Qdrant, NVIDIA NIM and Jina keys (Groq for voice notes)
 
-# 2. Boot the full platform
+# 2. Make your AWS stores, and put the names these print in .env (docs/INFRA.md, First time on AWS)
+tools/vault_bucket.sh YOUR-BUCKET http://localhost:3000   # files
+tools/user_pool.sh                                        # sign-in
+make init-dsql                                            # tables
+
+# 3. Boot the full platform
 make dev
 
-# 3. Prepare your stores (writes to the ones named in .env)
+# 4. Prepare your stores (writes to the ones named in .env)
 make init-all
 make seed                     # regulations and user accounts
 
-# 4. Load the sample documents (ARGS=--fast: records and events only)
+# 5. Load the sample documents (ARGS=--fast: records and events only)
 make load-dataset
 ```
 
@@ -212,9 +219,7 @@ Working rules:
   download. Fetch it once with `npx puppeteer browsers install` (see `deck/README.md`).
 - Keep the dependency list short. Every package is code that runs on your machine.
 
-**Exception: security patches.** A fix for a published advisory can be newer than 7 days, as Next.js
-16.4.3 was: it was one day old when Kairos moved to it on 24 October 2026 to clear a critical remote
-code execution advisory. Such a version may be installed before the 7 days are up only when all of
+**Exception: security patches.** A fix for a published advisory can be newer than 7 days. Such a version may be installed before the 7 days are up only when all of
 these hold:
 
 1. It fixes a published advisory (a GHSA or CVE, reported by `npm audit`, pip-audit or Dependabot)

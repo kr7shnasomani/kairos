@@ -84,7 +84,7 @@ flowchart TB
 flowchart TB
     subgraph SHELL["App shell"]
         ROLE["use-role.ts<br/>one central guard, not per page"]
-        NAV["every page · 5 roles"]
+        NAV["every page · 6 roles"]
         ROLE --> NAV
     end
 
@@ -138,7 +138,7 @@ flowchart TB
     MW --> DEP
 
     subgraph DEP["Request dependencies"]
-        TOK["resolve_token · ES256<br/>one verifier, cached"]
+        TOK["resolve_token · RS256<br/>one verifier, cached"]
         SITE["site_scope<br/>from the token, never the query string"]
         TOK --> SITE
     end

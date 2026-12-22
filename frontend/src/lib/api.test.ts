@@ -350,7 +350,7 @@ describe("empty lists and the stream error frame", () => {
   it("asks the server once, and keeps its titles, citations and the reason text is withheld", async () => {
     const sse =
       'event: status\ndata: {"stage":"synthesizing","reason":"Safety-critical category"}\n\n' +
-      'event: done\ndata: {"answer":"ok","sources":[{"document_id":"D-1","title":"OEM manual","text":"Torque 40 Nm","authority_level":3,"vault_url":"v"},{"document_id":"D-2","title":"Field note","text":"x","authority_level":5}],"sources_used":[1],"confidence":0.9,"refused":false,"safety_critical":true}\n\n';
+      'event: done\ndata: {"answer":"ok","sources":[{"document_id":"D-1","title":"OEM manual","text":"Torque 40 Nm","authority_level":3,"vault_url":"v","status":"superseded","occurred_at":null},{"document_id":"D-2","title":"Field note","text":"x","authority_level":5}],"sources_used":[1],"confidence":0.9,"refused":false,"safety_critical":true}\n\n';
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response(sse, { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     const onSources = vi.fn();
@@ -364,6 +364,7 @@ describe("empty lists and the stream error frame", () => {
     expect(onSources).toHaveBeenCalledWith(expect.objectContaining({ is_synthesizing: true, status_reason: "Safety-critical category" }));
     expect(answer.sources.map((x) => [x.title, x.excerpt, x.cited])).toEqual([["OEM manual", "Torque 40 Nm", true], ["Field note", "x", false]]);
     expect(answer.sources[0].vault_url).toBe("v");
+    expect(answer.sources.map((x) => [x.superseded, x.occurred_at])).toEqual([[true, null], [false, undefined]]);
   });
 });
 

@@ -43,11 +43,11 @@ The full page list is in [`FRONTEND.md`](./FRONTEND.md). These are the ones wher
 | `/documents/ingest` | A new file reaches "complete", and search finds it |
 | `/documents/[id]/topology` | The drawing counts as verified only after the last element is confirmed |
 | `/documents/compare` | Two documents show their differences |
-| `/graph` | An earlier date shows fewer facts |
+| `/graph` | The demo opens on `DEMO-P-1101A`; a real account picks an asset. An earlier date shows fewer facts |
 | `/rca` | A result takes up to 90 seconds. Every cause names a real document |
 | `/compliance/audit-pack` | The pack is a draft until someone signs it |
 | `/governance/quarantine` | Reliability can promote an item. An engineer cannot |
-| `/governance/moc/[id]` | An engineer can approve. A field worker cannot |
+| `/governance/moc/[id]` | An engineer can approve. A field worker cannot, nor can whoever asked for the change |
 | `/governance/circuit-breaker`, `/overview/cross-site` | With no data, they say so instead of showing examples |
 | `/overview/plant-state` | A new state is still there after a reload |
 | `/field/voice/[workOrderId]` | The recording becomes text, and lands in quarantine |

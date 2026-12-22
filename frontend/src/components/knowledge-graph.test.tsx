@@ -206,6 +206,18 @@ describe("buildRFNodes layout", () => {
     }
   });
 
+  it("keeps outer cards apart on the left, where the angle wraps from +180 to -180 degrees", () => {
+    const people = ["D8", "D8", "D8", "D9", "D9"].map((doc, i) => ({ doc, person: node(`L${i}`, "Person") }));
+    const nodes = buildRFNodes({
+      ...graph,
+      nodes: [...graph.nodes, ...people.map((p) => p.person)],
+      edges: [...graph.edges, ...people.map((p) => edge(`l-${p.person.id}`, p.doc, p.person.id))],
+    });
+    for (const a of nodes) for (const b of nodes) {
+      if (a.id < b.id) expect(overlaps(a.position, b.position), `${a.id} overlaps ${b.id}`).toBe(false);
+    }
+  });
+
   it("places a person shared by two documents between them", () => {
     const nodes = buildRFNodes(graph);
     const angle = (id: string) => Math.atan2(pos(nodes, id).y, pos(nodes, id).x);

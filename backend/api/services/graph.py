@@ -3,6 +3,7 @@ Graph service — Neo4j temporal graph operations (Layer 4).
 All write operations enforce the six mandatory edge properties.
 """
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
@@ -10,7 +11,7 @@ import structlog
 from neo4j import AsyncDriver
 
 from api.services.corpus import REAL_ASSET_CYPHER
-from api.services.tenant import DEMO_VISIBLE_CYPHER, SITE_PIN_CYPHER
+from api.services.tenant import DEMO_PREFIX, DEMO_VISIBLE_CYPHER, SITE_PIN_CYPHER
 from api.services.timeline import as_utc
 
 log = structlog.get_logger(__name__)
@@ -168,8 +169,8 @@ class GraphService:
             asset_id = record["asset_id"]
 
             if asset_data.get("parent_asset_id"):
-                await session.run(
-                    parent_cypher,
+                await self._write(
+                    session, parent_cypher,
                     parent_asset_id=asset_data["parent_asset_id"],
                     asset_id=asset_id,
                 )
@@ -312,6 +313,12 @@ class GraphService:
         "Organisation": "org_id",
     }
 
+    @staticmethod
+    async def _write(session, cypher: str, **params: Any) -> None:
+        """Run a write that returns nothing, and read its result. The driver drops an error that comes in after
+        the query was accepted, unless someone reads the result: the write was lost and nothing knew."""
+        await (await session.run(cypher, **params)).consume()
+
     async def merge_document_node(self, document_id: str, props: dict[str, Any] | None = None) -> None:
         """MERGE a Document node into Neo4j (idempotent). Called before creating edges to it."""
         cypher = """
@@ -319,8 +326,8 @@ class GraphService:
         ON CREATE SET d += $props, d.created_at = $created_at
         """
         async with self.driver.session(database=self.database) as session:
-            await session.run(
-                cypher,
+            await self._write(
+                session, cypher,
                 document_id=document_id,
                 props=props or {},
                 created_at=datetime.now(UTC).isoformat(),
@@ -343,8 +350,8 @@ class GraphService:
         ON CREATE SET c += $props, c.created_at = $created_at
         """
         async with self.driver.session(database=self.database) as session:
-            await session.run(
-                cypher,
+            await self._write(
+                session, cypher,
                 concept_id=concept_id,
                 props=props or {},
                 created_at=datetime.now(UTC).isoformat(),
@@ -394,8 +401,8 @@ class GraphService:
         """
         try:
             async with self.driver.session(database=self.database) as session:
-                await session.run(
-                    cypher,
+                await self._write(
+                    session, cypher,
                     event_id=str(event_id),
                     event_type=event_type,
                     occurred_at=occurred_at,
@@ -433,8 +440,8 @@ class GraphService:
         ON CREATE SET p += $props, p.created_at = $created_at
         """
         async with self.driver.session(database=self.database) as session:
-            await session.run(
-                cypher,
+            await self._write(
+                session, cypher,
                 person_id=person_id,
                 props=props or {},
                 created_at=datetime.now(UTC).isoformat(),
@@ -460,12 +467,59 @@ class GraphService:
         ON CREATE SET o += $props, o.created_at = $created_at
         """
         async with self.driver.session(database=self.database) as session:
-            await session.run(
-                cypher,
+            await self._write(
+                session, cypher,
                 org_id=org_id,
                 props=props or {},
                 created_at=datetime.now(UTC).isoformat(),
             )
+
+    async def link_mention(
+        self, document_id: str, entity_type: str, name: str, *, source: str,
+        valid_from: datetime, authority_level: int, confidence: float,
+    ) -> None:
+        """MERGE the PERSON / ORGANIZATION node a document names, and the edge that links the two."""
+        node_id = self.entity_node_id(entity_type, name)
+        props = {"name": name, "source": source}
+        if entity_type == "PERSON":
+            await self.merge_person_node(node_id, props)
+            label, rel = "Person", "MENTIONS_PERSON"
+        else:
+            await self.merge_organisation_node(node_id, props)
+            label, rel = "Organisation", "MENTIONS_ORGANISATION"
+        edge = await self.create_knowledge_edge(
+            source_id=document_id, source_label="Document", target_id=node_id, target_label=label,
+            relationship_type=rel, valid_from=valid_from, authority_level=authority_level,
+            document_id=document_id, confidence=confidence, verification_status="unverified",
+        )
+        if not edge["written"]:
+            raise RuntimeError(f"{document_id} or {node_id} is not in the graph, so they were not linked")
+
+    async def interview_documents(
+        self, *, asset_id: str | None = None, equipment_class: str | None = None, showcase: bool = False, limit: int = 25
+    ) -> list[dict[str, Any]]:
+        """The current authority 1 to 3 documents of one asset, or of a whole equipment class in one plant (the
+        real one, or the showcase), with whether any of their links is verified. Document nodes carry no name:
+        callers read it from the vault."""
+        cypher = """
+        MATCH (a:Asset)-[r:KNOWLEDGE_EDGE]->(d:Document)
+        WHERE (a.asset_id = $asset_id OR (toLower(a.equipment_class) = toLower($equipment_class)
+               AND (a.asset_id STARTS WITH $demo_prefix) = $showcase))
+          AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
+          AND datetime(r.valid_from) <= datetime()
+          AND r.authority_level <= 3
+        WITH d.document_id AS document_id, max(r.confidence) AS confidence,
+             max(CASE WHEN r.verification_status = 'verified' AND r.confidence >= 0.7 THEN 1 ELSE 0 END) AS verified
+        RETURN document_id, verified = 1 AS verified
+        ORDER BY verified DESC, confidence DESC, document_id
+        LIMIT $limit
+        """
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(
+                cypher, asset_id=asset_id, equipment_class=equipment_class, showcase=showcase,
+                demo_prefix=DEMO_PREFIX, limit=limit,
+            )
+            return [dict(r) async for r in result]
 
     async def detect_conflict(
         self,
@@ -618,7 +672,7 @@ class GraphService:
         SET r.valid_to = $valid_to, r.verification_status = 'superseded'
         """
         async with self.driver.session(database=self.database) as session:
-            await session.run(cypher, edge_id=edge_id, valid_to=valid_to.isoformat())
+            await self._write(session, cypher, edge_id=edge_id, valid_to=valid_to.isoformat())
 
     async def close_validity_windows_for_document(self, document_id: str, valid_to: datetime) -> int:
         """
@@ -640,8 +694,12 @@ class GraphService:
         self,
         asset_tag: str,
         limit: int = 500,
+        aliases: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """Engineer-verified P&ID elements on the drawing that contains `asset_tag`, each once.
+
+        `aliases` are the asset's confirmed aliases: a drawing often prints the plant's own tag ("P-101")
+        for an asset registered under another id ("EQ-101").
 
         `limit` is a ceiling no drawing should reach, and reaching it raises: it used to be 20, and the
         rows are ordered by type, so a larger drawing lost its isolation valves without a word.
@@ -663,7 +721,7 @@ class GraphService:
         cypher = """
         MATCH (d:Document)-[:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]
               ->(anchor:Concept)
-        WHERE toUpper(anchor.label) = toUpper($asset_tag)
+        WHERE toUpper(anchor.label) IN $labels
         WITH DISTINCT d
         MATCH (d)-[r:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]->(c:Concept)
         WHERE r.verification_status = 'verified'
@@ -683,7 +741,7 @@ class GraphService:
         """
         try:
             async with self.driver.session(database=self.database) as session:
-                result = await session.run(cypher, asset_tag=asset_tag, limit=limit)
+                result = await session.run(cypher, labels=[t.upper() for t in (asset_tag, *aliases)], limit=limit)
                 rows = [dict(r) async for r in result]
             if len(rows) >= limit:
                 raise RuntimeError(f"more than {limit} verified elements; the list would be incomplete")
@@ -899,8 +957,9 @@ class GraphService:
         MATCH (e:Event)
         WHERE (e.asset_id = $asset_id
                OR EXISTS { MATCH (a:Asset {asset_id: $asset_id})-[]->(e) })
-          AND e.occurred_at >= $window_start
-          AND ($window_end IS NULL OR e.occurred_at < $window_end)
+          // As times, not text: events keep their source's own offset, and "+05:30" sorts wrongly against "+00:00".
+          AND datetime(e.occurred_at) >= datetime($window_start)
+          AND ($window_end IS NULL OR datetime(e.occurred_at) < datetime($window_end))
         RETURN DISTINCT
             e.event_id   AS event_id,
             e.event_type AS event_type,
@@ -908,7 +967,7 @@ class GraphService:
             e.description AS description,
             e.document_id AS document_id,
             e.source      AS source
-        ORDER BY e.occurred_at DESC
+        ORDER BY datetime(occurred_at) DESC
         LIMIT $limit
         """
         async with self.driver.session(database=self.database) as session:

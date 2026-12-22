@@ -304,6 +304,12 @@ def test_live_events_are_valid_for_the_real_api_and_name_the_demo_user_as_recipi
     assert DEMO_USER in recipients
 
 
+def test_no_permit_gets_two_briefs(sc):
+    """The event route writes a brief, so a permit both seeded and sent showed twice in the inbox."""
+    sent = {b["ptw_id"] for route, b in sc.live_events if route == "/events/ptw"}
+    assert sent and not sent & {b["ptw_id"] for b in sc.briefs}
+
+
 # --- the loader's safety rails -----------------------------------------------------------------
 
 def test_the_loader_writes_nothing_without_apply_and_the_confirmation():
@@ -375,7 +381,7 @@ def test_redate_moves_only_the_loaders_rows_forward_by_whole_days_and_keeps_spac
 
     now = ANCHOR + timedelta(days=40, hours=3)
     stored = {t: [dict(r) for r in rows] for t, rows in sc.tables().items() if t in rd.PRIMARY_KEY}
-    delta, writes = rd.plan(stored, now)
+    delta, writes = rd.plan(stored, sc.tables(), now)
     assert delta.days >= 38 and delta.seconds == 0  # a whole number of days
     newest = max(datetime.fromisoformat(r["occurred_at"]) for r in writes["operational_events"])
     assert timedelta(0) <= (now - newest) - timedelta(days=1) < timedelta(days=1)  # newest event lands on yesterday
@@ -395,9 +401,33 @@ def test_redate_is_a_no_op_when_the_plant_is_already_current_and_on_a_same_day_r
     from scripts.showcase import redate as rd
 
     stored = {t: [dict(r) for r in rows] for t, rows in sc.tables().items() if t in rd.PRIMARY_KEY}
-    assert rd.plan(stored, ANCHOR) == (timedelta(0), {})
-    _, writes = rd.plan(stored, ANCHOR + timedelta(days=10))
-    assert rd.plan(writes, ANCHOR + timedelta(days=10)) == (timedelta(0), {})  # shifted once, nothing left to shift
+    assert rd.plan(stored, sc.tables(), ANCHOR) == (timedelta(0), {})
+    _, writes = rd.plan(stored, sc.tables(), ANCHOR + timedelta(days=10))
+    assert rd.plan(writes, sc.tables(), ANCHOR + timedelta(days=10)) == (timedelta(0), {})  # shifted once, nothing left to shift
+
+
+@pytest.mark.parametrize("days_later", [0, 1])
+def test_a_redate_that_stopped_half_way_is_finished_not_repeated(sc, days_later):
+    """One shift was computed for every table, so the rows a failed run had already moved moved twice."""
+    from scripts.showcase import redate as rd
+
+    now = ANCHOR + timedelta(days=10)
+    files = {t: rows for t, rows in sc.tables().items() if t in rd.PRIMARY_KEY}
+    _, first = rd.plan(files, files, now)
+    # Stopped after the briefs and the first 100 events; and a visitor has since moved an interview.
+    stored = {**files, "briefs": first["briefs"],
+              "operational_events": first["operational_events"][:100] + files["operational_events"][100:]}
+    moved = rd.shift_row("offboarding_session_items", files["offboarding_session_items"][0], timedelta(days=300))
+    stored["offboarding_session_items"] = [moved, *files["offboarding_session_items"][1:]]
+
+    later = now + timedelta(days=days_later)
+    _, writes = rd.plan(stored, files, later)
+    final = {t: {r[rd.PRIMARY_KEY[t]]: r for r in [*stored[t], *writes.get(t, [])]} for t in stored}
+    _, whole = rd.plan(files, files, later)
+    for table, rows in whole.items():
+        for row in rows:
+            key = row[rd.PRIMARY_KEY[table]]
+            assert final[table][key] == (moved if key == moved["id"] else row), table
 
 
 def test_redate_handles_dates_nulls_and_odd_values():

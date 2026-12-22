@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { docsRoot, getDoc, listDocs } from "@/lib/docs";
+import { getDoc, listDocs } from "@/lib/docs";
 import { renderMarkdown } from "@/lib/markdown";
 
 type Params = { slug: string[] };
@@ -41,7 +41,6 @@ export default async function DocPage({ params }: { params: Promise<Params> }) {
     file: doc.meta.file,
     slugs: new Set(listDocs().map((d) => d.slug)),
     diagrams: renderedDiagrams(),
-    root: docsRoot() ?? undefined,
   });
   return (
     <div className="mx-auto max-w-5xl xl:grid xl:grid-cols-[minmax(0,1fr)_200px] xl:gap-12">

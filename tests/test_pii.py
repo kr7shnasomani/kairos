@@ -61,7 +61,7 @@ def test_detection_is_linear_on_a_crafted_document():
 
     start = time.perf_counter()
     PIIService().detect("a." * 200_000)
-    assert time.perf_counter() - start < 1.0
+    assert time.perf_counter() - start < 5  # about 90 s before; 0.6 s now, more on a busy machine
     assert PIIService().redact("mail ravi.k@plant.example now")["redacted_text"].count("plant.example") == 0
 
 
@@ -108,3 +108,24 @@ def test_many_people_sharing_a_first_name_do_not_stall_the_export():
     start = time.perf_counter()
     PIIService().detect("Ravi " * 20_000, [f"Ravi Person{i}" for i in range(5_000)])
     assert time.perf_counter() - start < 5  # 19.5 s before
+
+
+def test_a_long_run_of_spaces_after_a_label_is_read_once():
+    """Two optional runs of spaces side by side tried every split: 16,000 spaces took 2.7 seconds."""
+    import time
+
+    start = time.perf_counter()
+    found = PIIService().detect("Prepared by" + " " * 60_000 + "x")
+    assert found == [] and time.perf_counter() - start < 1
+    assert PIIService().detect("Prepared by" + "\n" * 60_000 + "x") == [] and time.perf_counter() - start < 2
+
+
+def test_a_name_on_the_line_under_its_label_is_masked_with_or_without_a_colon():
+    for text in ("Prepared by\nRavi Kumar", "Prepared by  \nRavi Kumar", "Prepared by :  \n  Ravi Kumar", "Prepared by" + " " * 200 + "\nRavi Kumar",
+                 "Approved by\n\nRavi Kumar", "Approved by:\r\n \r\n\r\n  Ravi Kumar"):
+        assert "Ravi" not in PIIService().redact(text)["redacted_text"], text
+
+
+def test_names_that_overlap_in_a_chain_are_masked_as_one():
+    out = PIIService().detect("Ravi Kumar Ravi", ["Ravi Kumar", "Kumar Ravi"])
+    assert [(s["text"], s["start"], s["end"]) for s in out] == [("Ravi Kumar Ravi", 0, 15)]
