@@ -22,7 +22,7 @@ COPY --from=connectors . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bootstrap ./cmd/connector && cp -r fixtures /out/
 
 # ---- builder: Lambda's own image, so every library matches the machine it will run on ----
-FROM public.ecr.aws/lambda/python:3.12@sha256:ba92c8f2bdeb994bb22bc4d04d18967adedee1e8c621415090fcf9bd7e1959fa AS builder
+FROM public.ecr.aws/lambda/python:3.15@sha256:cb07232b2c06ad9e488d0f14b1837fc4c86151e5d5b6f215c7c0eecfa58c4811 AS builder
 
 # hadolint ignore=DL3041
 RUN dnf install -y binutils findutils zip && dnf clean all
@@ -73,7 +73,7 @@ RUN mkdir -p native/python /out \
     && du -sb --total native python opa adapter function | tail -1 | cut -f1 > /out/unzipped-bytes
 
 # ---- check: the zips laid out as Lambda lays them out, on Lambda's image ----
-FROM public.ecr.aws/lambda/python:3.12@sha256:ba92c8f2bdeb994bb22bc4d04d18967adedee1e8c621415090fcf9bd7e1959fa AS check
+FROM public.ecr.aws/lambda/python:3.15@sha256:cb07232b2c06ad9e488d0f14b1837fc4c86151e5d5b6f215c7c0eecfa58c4811 AS check
 COPY --from=builder /build/native/python /opt/python
 COPY --from=builder /build/python /opt/python
 COPY --from=builder /build/opa /opt
