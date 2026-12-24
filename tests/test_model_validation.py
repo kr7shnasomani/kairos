@@ -59,11 +59,8 @@ def test_model_gate_passes_its_model_to_the_ner_service():
     from scripts import run_model_validation
     from workers import model_validation
 
-    for module in (run_model_validation, model_validation):
-        src = inspect.getsource(module)
-        assert "NERService(model=model_name)" in src, (
-            f"{module.__name__} must construct NERService with the requested model"
-        )
+    assert "NERService(model=model_name)" in inspect.getsource(model_validation)
+    assert "_run_gate(args.model_name" in inspect.getsource(run_model_validation)  # one run, two callers
 
 
 # =============================================================================
@@ -323,3 +320,11 @@ def test_a_regressed_run_does_not_become_the_baseline():
         {"details": {"validity": "VALID", "passed": True, "f1": 0.80}},
     ]
     assert _latest_valid_baseline(rows)[0]["details"]["f1"] == 0.80
+
+
+def test_a_run_where_one_asset_class_got_worse_is_not_a_baseline():
+    from workers.model_validation import _latest_valid_baseline
+
+    good = {"validity": "VALID", "passed": True, "f1": 0.8}
+    rows = [{"details": {**good, "regressed_asset_classes": ["pump"]}}, {"details": {**good, "regressed_asset_classes": []}}]
+    assert _latest_valid_baseline(rows) == rows[1:]

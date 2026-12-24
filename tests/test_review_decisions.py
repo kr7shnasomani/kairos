@@ -19,11 +19,12 @@ async def test_the_feedback_recheck_is_written_before_the_reply(monkeypatch):
 
     written = []
 
-    async def slow_recheck(brief_id, *_a):
+    async def slow_recheck(_db, brief, *_a):
         await asyncio.sleep(0.01)
-        written.append(brief_id)
+        written.append(brief["brief_id"])
+        return "item-1"
 
-    monkeypatch.setattr(briefs, "_recheck_brief_sources", slow_recheck)
+    monkeypatch.setattr(briefs, "queue_recheck", slow_recheck)
     monkeypatch.setattr(briefs, "_may_read", lambda *_a: True)
     db = SimpleNamespace(table=lambda _n: Table([{"brief_id": "B-1"}]))
     out = await briefs.submit_feedback("B-1", BriefFeedback(rating="incorrect"), {"user_id": "u1"}, db)

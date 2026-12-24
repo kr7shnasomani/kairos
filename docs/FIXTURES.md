@@ -20,6 +20,8 @@ never answer with an empty result, because that would look like a sensor with no
 `MockHistorianClient` in `backend/connectors/internal/ot/client.go`. It returns 50 points over 30 days around 1.8 mm/s, all inside the normal range. So a repair check that uses
 it always says the machine recovered.
 
+The failure analysis page shows these readings under a "Simulated" label and does not give them to the model.
+
 ## Equipment list
 
 `backend/connectors/fixtures/sample_assets.json`, read by `POST /eam/sync` while `EAM_ODS_ENDPOINT` is empty. `EAM_FIXTURE_PATH` names another file.

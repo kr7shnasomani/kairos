@@ -3,14 +3,19 @@
 import { PageHeader } from "@/components/ui";
 import { SystemTabs } from "@/components/system-tabs";
 import { ThemeToggle, ContrastToggle } from "@/components/theme-toggle";
+import { AlertsToggle } from "@/components/alerts-toggle";
+import { useRole } from "@/components/use-role";
 
 export default function SettingsPage() {
+  // The auditor role is read-only: it gets no briefs and the API refuses its device.
+  const role = useRole();
+  const canGetAlerts = role !== null && role !== "compliance";
   return (
     <div data-testid="settings-workspace" className="mx-auto max-w-[1400px]">
       <SystemTabs />
       <PageHeader
         title="System Settings"
-        info="Tune how Kairos looks on this device: theme and contrast. These are stored in this browser, so they follow the device and not your account."
+        info="Tune how Kairos looks on this device, and whether it may alert you here. These are stored in this browser, so they follow the device and not your account."
       />
 
       <section data-testid="settings-panel" aria-labelledby="settings-display" className="mt-8 max-w-3xl rounded-xl border border-line bg-surface p-5 shadow-sm sm:p-8">
@@ -36,6 +41,13 @@ export default function SettingsPage() {
           </div>
         </div>
       </section>
+
+      {canGetAlerts && (
+        <section aria-labelledby="settings-alerts" className="mt-4 max-w-3xl rounded-xl border border-line bg-surface p-5 shadow-sm sm:p-8">
+          <h2 id="settings-alerts" className="font-display text-title font-medium text-ink">Alerts</h2>
+          <div className="mt-1"><AlertsToggle /></div>
+        </section>
+      )}
     </div>
   );
 }

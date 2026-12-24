@@ -60,7 +60,7 @@ def test_dev_connector_port_is_loopback_only():
 
 
 def test_connector_callers_send_the_shared_secret():
-    for rel in ("backend/workers/attribution.py", "backend/api/routers/health.py"):
+    for rel in ("backend/api/services/ot_readings.py", "backend/api/routers/health.py"):
         assert "X-Connector-Secret" in _read(rel), rel
 
 

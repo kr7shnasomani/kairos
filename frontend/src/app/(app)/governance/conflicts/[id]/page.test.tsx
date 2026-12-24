@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ getConflictDetail: vi.fn(), resolveConflict: v
 vi.mock("@/lib/api", () => ({
   getConflictDetail: mocks.getConflictDetail,
   resolveConflict: mocks.resolveConflict,
-  getMocList: vi.fn(async () => ({ data: { items: [{ moc_id: "MOC-1", conflict_id: "c-2", status: "draft" }], total: 1 }, source: "live" })),
+  getMocList: vi.fn(async () => ({ data: { items: [{ moc_id: "MOC-1", conflict_id: "c-2", status: "draft" }, { moc_id: "MOC-3", conflict_id: "c-3", status: "rejected" }], total: 2 }, source: "live" })),
 }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "c-1" }), usePathname: () => "/governance/conflicts/c-1" }));
 vi.mock("@/components/lazy", () => ({ BlastRadiusPanel: ({ documentId }: { documentId: string }) => <div>Blast radius {documentId}</div> }));
@@ -72,6 +72,16 @@ describe("ConflictDetailPage", () => {
     render(<ConflictDetailPage />);
 
     expect(await screen.findByRole("link", { name: "Open the MoC" })).toHaveAttribute("href", "/governance/moc/MOC-1");
+  });
+
+  it("closes an engineering conflict here once its change was rejected", async () => {
+    mocks.getConflictDetail.mockResolvedValue({ data: conflict({ conflict_id: "c-3", track: "engineering" }), source: "live" });
+    mocks.resolveConflict.mockResolvedValue({});
+    render(<ConflictDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Close the conflict" }));
+    await waitFor(() => expect(mocks.resolveConflict).toHaveBeenCalledWith("c-3", { decision: "change_rejected", note: undefined }));
+    expect(await screen.findByText("Resolved. The old value stands.")).toBeInTheDocument();
   });
 
   it("does not offer resolution to a role that cannot resolve", async () => {

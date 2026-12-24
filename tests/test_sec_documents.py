@@ -447,12 +447,13 @@ async def test_an_approved_moc_lets_the_supersession_apply(supersede_env):
     assert {"status": "superseded"} in db.updated("documents")
 
 
-async def test_a_rejected_moc_blocks_the_supersession(supersede_env):
+async def test_asking_again_after_a_rejection_opens_a_new_moc(supersede_env):
+    """The rejection stays, and nothing is closed until the new MoC is approved."""
     moc_id = docs.supersede_moc_id("DOC-OLD", "DOC-NEW")
     db = vault(old_authority=1, moc_items=[{"moc_id": moc_id, "status": "rejected"}])
-    with pytest.raises(HTTPException) as exc:
-        await supersede(db, "admin")
-    assert exc.value.status_code == 409 and FakeGraph.closed == []
+    body, response = await supersede(db, "admin")
+    assert response.status_code == 202 and FakeGraph.closed == []
+    assert body["moc_id"] == db.inserted("moc_items")[0]["moc_id"] == f"{moc_id}-2"
 
 
 async def test_an_operational_document_still_supersedes_immediately(supersede_env):

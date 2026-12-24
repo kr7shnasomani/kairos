@@ -86,6 +86,7 @@ class OtCoverageService:
         verified_loops = 0
         total_loops = 0
         source_documents: list[str] = []
+        sensor_documents: list[str] = []  # the drawings that gave `sensor_tags`
 
         for document_id in documents:
             topology = await self._topology_for_document(document_id)
@@ -100,6 +101,8 @@ class OtCoverageService:
                 if statuses.get(element_id, {}).get("verification_status") != "verified":
                     continue  # a candidate reading is not a sensor
                 verified_loops += 1
+                if document_id not in sensor_documents:
+                    sensor_documents.append(document_id)
                 for tag in loop.get("instruments") or []:
                     if tag and tag not in sensor_tags:
                         sensor_tags.append(str(tag))
@@ -129,6 +132,7 @@ class OtCoverageService:
             # "this equipment has no sensors".
             "derived_from": "verified_pid_topology",
             "source_documents": source_documents,
+            "sensor_documents": sensor_documents,
             "unverified_topology_present": total_loops > verified_loops,
         }
         log.info(

@@ -595,6 +595,19 @@ async def demo_llm_budget(
         )
 
 
+async def demo_visitor(current_user: CurrentUserDep, request: Request) -> str | None:
+    """Which demo sign-in this is, None for a real account. All demo logins share one hour of alerts, so each has a
+    share of it (`push._demo_has_room`): one visitor used it all, and the others' devices stayed silent."""
+    if not tenant.is_demo_user(current_user):
+        return None
+    from api.middleware.ratelimit import client_ip
+
+    return await _sign_in(request) or client_ip(request)
+
+
+DemoVisitorDep = Annotated[str | None, Depends(demo_visitor)]
+
+
 # Caps on what the demo role stores or spends outside the model budget. The demo password
 # ships in the public bundle, so a script could fill the showcase vault or promote every showcase item.
 # The sign-in cap is what one visitor meets; the address cap leaves room for a room of judges on one
@@ -606,6 +619,7 @@ _DEMO_CAPS = {
     "answer": {"sign_in": 60, "address": 300},  # each off-boarding answer adds a review-queue row
     "bulk import": {"sign_in": 10, "address": 50},
     "search": {"sign_in": 300, "address": 1500},  # every search embeds the question with a paid model
+    "alerts": {"sign_in": 120, "address": 1500},  # asked for on every visit, and a new browser is sent one alert
     "export": {"sign_in": 60, "address": 300},  # a masked export can call the name-finding model
 }
 
@@ -650,6 +664,7 @@ demo_answer_cap = _demo_cap("answer")
 demo_bulk_cap = _demo_cap("bulk import")
 demo_search_cap = _demo_cap("search")
 demo_export_cap = _demo_cap("export")
+demo_alerts_cap = _demo_cap("alerts")
 
 
 # Authority 1-3 (regulatory, engineering, OEM) outranks everything in retrieval and clears the safety

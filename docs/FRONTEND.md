@@ -34,7 +34,8 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 
 | Address | What it is for |
 |---|---|
-| `/briefs` | A person's briefs, grouped by priority |
+| `/briefs` | A person's briefs, grouped by priority. "Waiting for You" above them lists a reviewer's questions and interviews about finished jobs |
+| `/briefs/saved`, `/assets/saved` | The brief or asset kept on this device, for reading without a signal. The service worker opens them; nothing links to them |
 | `/briefs/[id]` | One brief: acknowledge it, countersign a permit, rate it, record what happened on the job |
 | `/copilot` | Ask a question, get an answer with sources, rate it |
 | `/assets` | The equipment list, with open work orders and compliance gaps |
@@ -43,7 +44,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | `/assets/bootstrap` | Confirm equipment and names found by the system |
 | `/events` | All events, with filters and a 14-day chart, and forms to send one |
 | `/events/[id]` | One event: its brief, related events, acknowledge it |
-| `/field/deviation` | Report something wrong on site. Briefs on that equipment are held until it is settled |
+| `/field/deviation` | Report something wrong on site, with a photo, also without a signal. Briefs on that equipment are held until it is settled |
 | `/field/voice`, `/field/voice/[workOrderId]` | Record a voice note, free or for one job |
 | `/field/elicitation/[workOrderId]` | Answer the questions after a job |
 
@@ -51,7 +52,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 
 | Address | What it is for |
 |---|---|
-| `/rca` | Investigate a failure. Shows each lookup, each cause, and the causes that were dropped and why |
+| `/rca` | Investigate a failure. Shows what the sensors read before it, each lookup, each cause, and the causes that were dropped and why |
 | `/graph` | What is connected to a piece of equipment, today or on a past date, as a drawing and as a list |
 | `/overview` | The plant today: figures, alerts, service health |
 | `/overview/coverage` | What is known about each piece of equipment, weakest first. Shading compares with the best one |
@@ -63,7 +64,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | Address | What it is for |
 |---|---|
 | `/documents` | The vault, 100 a page |
-| `/documents/[id]` | One document: its versions, what was read from it, replace it, export it without personal data, release or reject a poor scan |
+| `/documents/[id]` | One document: its versions, what was read from it, its attachments when it is an e-mail, replace it, export it without personal data, release or reject a poor scan. An approved field note opens here too, with its words |
 | `/documents/[id]/topology` | Check a drawing, part by part |
 | `/documents/ingest` | Upload, and follow the processing. It stops asking after 5 minutes and offers "Check again" |
 | `/documents/compare` | Two documents side by side |
@@ -81,7 +82,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | `/governance` | Links to the pages below |
 | `/governance/conflicts`, `/governance/conflicts/[id]` | Documents that disagree, and settling them |
 | `/governance/quarantine` | Facts waiting for a person. `?type=` opens one kind |
-| `/governance/moc`, `/governance/moc/[id]` | Changes waiting for approval, with the drafted wording |
+| `/governance/moc`, `/governance/moc/[id]` | Changes waiting for approval, with the drafted wording. Approve one, or reject it with a reason |
 | `/governance/sla` | What is past its due date |
 | `/governance/timestamp-drift` | Systems whose clocks disagree |
 | `/governance/push-volume-gate` | Briefs per person per hour against the limit of six |
@@ -93,7 +94,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | Address | What it is for |
 |---|---|
 | `/system-health` | Live checks of the API, the stores, the plant connectors and, when switched on, the models. A model check is billed |
-| `/settings` | Dark mode and high contrast |
+| `/settings` | Dark mode, high contrast, and alerts on this device |
 
 A new page also needs a row in `ROUTES` (`components/route-skeleton.tsx`) for its loading outline, and an entry in the menu (`NAV` in `app-shell.tsx`). When you change a page's layout, change its row in `ROUTES` too: a test checks the title and the back link, not the boxes. While its data loads, a page shows `<RouteSkeleton body />` under its own header, or `loading` on its table, which keeps the real column headings (`loadingRow` and `loadingRows` set the size of the placeholder rows).
 The address of a page reaches the server through `src/proxy.ts`, which is how each one gets its browser tab title.
@@ -223,16 +224,19 @@ On the landing page, `--lp-accent` is only for large text and fills: it is too l
 
 The service worker (`public/sw.js`) runs only in a production build. In development it would keep serving old files.
 
-- Pages and data come from the network first. The saved copy is used only when there is no network, and is kept per user.
-- Interview answers (`lib/idb.ts`) and voice notes (`lib/voice-notes.ts`) wait on the device. They are sent when the page loads, the network returns or the tab is opened again, and only for the person who made them. Kairos must be open to send.
-- A recording is saved on the device every 5 seconds while it is made and when it stops, before it has a tag or is submitted. It leaves the device when the server confirms it or the person deletes it. What is waiting is listed under "Not Sent Yet" on the Voice Note page.
+- Pages and data come from the network first. The saved copy is used when there is no network, or when nothing answers within 6 seconds; the next requests then hardly wait until something answers again. It is kept per user.
+- Interview answers (`lib/idb.ts`), voice notes and deviation flags with their photo (`lib/voice-notes.ts`) wait on the device. They are sent when the page loads, the network returns or the tab is opened again, and only for the person who made them. Kairos must be open to send.
+- A recording is saved on the device every 5 seconds while it is made and when it stops, before it has a tag or is submitted. It leaves the device when the server confirms it or the person deletes it. What is waiting is listed under "Not Sent Yet" on the Voice Note and Deviation Flag pages.
 - Recordings play in `components/audio-player.tsx`, not the browser's own controls. A recording made in a browser does not carry its length, so the player works it out.
 - A voice note the API refuses (a wrong tag, for example) stays, with the reason, until its tag is corrected. A note carries the time it was recorded, by the phone's own clock, which the reviewer sees beside the time it arrived. The same recording is filed once per tag.
 - After sign-in the service worker saves `/field/voice` by itself, so it opens without a signal. A work order's own voice page opens it with the tag filled in.
-- Limits: if the phone closes the app during a recording, its last few seconds are lost. A recording that reaches 10 MB is stopped and kept. The browser may clear saved data when storage is very low, and Safari does after seven days of use without a visit to Kairos, unless it is on the home screen. A waiting recording is not encrypted by Kairos. Deviation flags and photos are not queued.
+- Limits: if the phone closes the app during a recording, its last few seconds are lost. A recording that reaches 10 MB is stopped and kept. The browser may clear saved data when storage is very low, and Safari does after seven days of use without a visit to Kairos, unless it is on the home screen. What waits on the device is not encrypted by Kairos.
 - Scripts, styles and pictures are kept apart from the pages (`STATIC`), and only the last 250 used. A build has about 100, so old releases drop out by themselves.
 - Any change to `sw.js` installs the new worker. Raise the number in `SHELL` only when saved pages must be thrown away, because that empties them on every device.
-- Only a page loaded in full is saved. One opened from inside the app (a brief from the list, for example) is not, so it cannot be reopened offline.
+- **Deviation flags:** a flag made without a signal says that its tag could not be checked and that Kairos has not confirmed it, so the briefs may not be held. It belongs to the person who opened the page, also when their session ends meanwhile, and the browser asks before a form that was not sent is closed. It carries the time it was made and its own id, so sending it twice files it once. A photo is made smaller on the device, and the server redraws it without the camera's details, such as the place.
+- **Briefs and their assets** are saved quietly while there is a signal (`lib/offline-copies.ts`), also ones never opened, except on mobile data or with data saver on. The saved page says how old its copy is, and nothing can be signed on it. When the website itself answers again (checked every 15 seconds), it opens the real page. This reading does not count as delivering a brief.
+- **A draft of a voice note's words** is written on the device while recording, where the browser can do that itself (`lib/device-speech.ts`). It is marked as not checked. The server uses it only if its own transcription fails for good. The browser's language pack is fetched only when the person asks for it. Chrome, Edge and Firefox on a computer can do this today; no phone browser can yet.
+- Any other page is saved only when it was loaded in full. One opened from inside the app is not, so it cannot be reopened offline.
 - It is registered with the API's address in its name. A browser holds a worker to the security headers it was installed with, so a new API address needs a new
   worker. The page reloads once when the new one takes over.
 - If sending a queued answer fails because of the network or the server, it stays queued. If the API refuses it, it is removed and the person is told. Signing out names what was not sent before it is deleted, and says so when the device could not be read.

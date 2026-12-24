@@ -55,6 +55,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
   });
   const { data: d } = res;
   if (!d) notFound();
+  if (d.field_note) return <FieldNote d={d} note={d.field_note} />;
 
   // The version next to this one: what replaced it, or else what it replaced (`version_chain` points
   // from the new document to the old). Independent of the pipeline status, so fetched together.
@@ -163,6 +164,13 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
         <div className="space-y-2 p-4 text-caption sm:px-5">
           <Row label="Authority">{authorityLabel(d.authority_level)}</Row>
           {d.sha256_hash && <Row label="SHA-256"><span className="tabular break-all text-muted">{d.sha256_hash}</span></Row>}
+          {d.attached_to && (
+            <Row label="Attached to">
+              <Link href={`/documents/${encodeURIComponent(d.attached_to)}`} className="inline-flex min-h-11 items-center font-medium text-link hover:underline sm:min-h-6">
+                Email {d.attached_to}
+              </Link>
+            </Row>
+          )}
           <Row label="Vault">
             {d.vault_url
               ? <ViewFileLink documentId={d.document_id} label="Open file" className="inline-flex min-h-11 items-center font-medium text-link hover:underline aria-disabled:opacity-60 sm:min-h-6" />
@@ -170,6 +178,26 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
           </Row>
         </div>
       </Panel>
+
+      {!!d.attachments?.length && (
+        <Panel title="Attachments">
+          <ul className="divide-y divide-line">
+            {d.attachments.map((a, i) => (
+              <li key={`${a.name}-${i}`} className="px-4 py-3 sm:px-5">
+                <p className="text-body font-semibold text-ink [overflow-wrap:anywhere]">{a.name}</p>
+                <p className="mt-0.5 text-caption text-muted">
+                  {a.skipped ? `Not read: ${a.skipped}.` : "Filed as its own document."}
+                </p>
+                {a.document_id && (
+                  <Link href={`/documents/${encodeURIComponent(a.document_id)}`} className="inline-flex min-h-11 items-center text-caption font-medium text-link hover:underline sm:min-h-6">
+                    {a.document_id}
+                  </Link>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
 
       <ExtractionPanel documentId={d.document_id} />
 
@@ -232,6 +260,39 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
       )}
         </aside>
       </div>
+    </div>
+  );
+}
+
+/** An approved voice note, interview or observation: its words, who said them and who approved them. */
+function FieldNote({ d, note }: { d: VaultDocument; note: NonNullable<VaultDocument["field_note"]> }) {
+  return (
+    <div data-testid="field-note" className="mx-auto max-w-[1400px]">
+      <BackLink href="/documents">Documents</BackLink>
+      <PageHeader
+        compact
+        card
+        className="mt-4"
+        title={d.file_name}
+        lede="Said by a person on site and approved by a reviewer. There is no stored document behind it."
+        actions={<AuthorityBadge level={d.authority_level} />}
+      />
+      <Panel title="What was said" className="mt-5">
+        <p className="whitespace-pre-wrap break-words p-4 text-body leading-relaxed text-ink sm:px-5">{note.text}</p>
+      </Panel>
+      <Panel title="Provenance" className="mt-5">
+        <div className="space-y-2 p-4 text-caption sm:px-5">
+          <Row label="Said by">{d.ingested_by_name ?? d.ingested_by}</Row>
+          {note.recorded_at && <Row label="Recorded"><Timestamp value={note.recorded_at} /></Row>}
+          {note.approved_by && <Row label="Approved"><Timestamp value={note.approved_at} /><span className="mt-0.5 block text-muted">{note.approved_by}</span></Row>}
+          {d.asset_links?.map((aid) => (
+            <Row key={aid} label="Asset">
+              <Link href={`/assets/${encodeURIComponent(aid)}`} className="font-medium text-link hover:underline">{aid}</Link>
+            </Row>
+          ))}
+          {note.work_order_id && <Row label="Work order"><span className="tabular">{note.work_order_id}</span></Row>}
+        </div>
+      </Panel>
     </div>
   );
 }

@@ -71,6 +71,8 @@ def transcribe_voice_note(
     asset_id: str | None = None,
     # When the phone recorded it, which can be hours before it was sent.
     recorded_at: str | None = None,
+    # What the phone's own speech recognition made of it: a draft nobody checked.
+    device_transcript: str | None = None,
 ) -> dict[str, Any]:
     log.info("voice_transcription.started",
              work_order_id=work_order_id, storage_path=storage_path)
@@ -111,7 +113,7 @@ def transcribe_voice_note(
     # accepted, and a task that just ended here lost it.
     content = transcript["text"] or (
         f"Voice note not transcribed, {failure}. The recording is kept: listen to it and write down what was said."
-    )
+    ) + (f"\n\nDraft written on the device, not checked:\n{device_transcript}" if device_transcript else "")
     entities = _run_ner(transcript["text"]) if transcript["text"] else []
 
     # The same id for the same recording: two sends running at once cannot both be stored.
@@ -139,6 +141,8 @@ def transcribe_voice_note(
                 "sha256": sha256,
                 "filename": filename,
                 "recorded_at": recorded_at,
+                "device_transcript": device_transcript,
+                "transcribed": bool(transcript["text"]),  # a flag: the words themselves are the sender's to choose
                 "entities": entities,
                 "segments": transcript.get("segments", []),
             },

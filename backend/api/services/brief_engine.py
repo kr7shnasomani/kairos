@@ -18,12 +18,15 @@ from api.config import Settings
 from api.models.brief import Brief, SourceCitation
 from api.models.event import PTWEvent, ShiftHandoverEvent, WorkOrderEvent
 from api.services import tenant
+from api.services.brief_recheck import is_recheck
 from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts
 from api.services.event_bus import EventBusService
+from api.services.field_notes import approved_hits, note_rows
 from api.services.graph import GraphService
 from api.services.identity import display_names
 from api.services.llm import LLMService
 from api.services.metrics import briefs_delivered
+from api.services.push import alert_brief
 from api.services.topology import trusted_topology
 from api.services.vector_store import VectorStoreService
 
@@ -261,12 +264,15 @@ class BriefEngine:
     async def assemble_shift_handover_brief(self, event: ShiftHandoverEvent) -> Brief:
         open_wo_task = self._get_open_work_orders(event.site_id)
         active_alarms_task = self._get_active_alarms(event.site_id)
+        permits_task = self._get_recent_permits(event.site_id)
         conflicts_task = self._get_open_conflicts(None, plant_site=event.site_id)  # plant-wide
 
         results = await asyncio.gather(
-            open_wo_task, active_alarms_task, conflicts_task, return_exceptions=True
+            open_wo_task, active_alarms_task, permits_task, conflicts_task, return_exceptions=True
         )
-        (open_wos, alarms, conflicts), unchecked = _settle(results, ["open work orders", "active alarms", "open conflicts"])
+        (open_wos, alarms, permits, conflicts), unchecked = _settle(
+            results, ["open work orders", "active alarms", "permits", "open conflicts"]
+        )
 
         # The count below is the full figure; the warnings list is capped so a plant with hundreds of
         # open conflicts still produces a readable brief.
@@ -286,11 +292,20 @@ class BriefEngine:
                 desc = (wo.get("payload") or {}).get("description") or "no description"
                 body_lines.append(f"  • {wo.get('asset_id') or 'Unassigned'}: {desc}")
         if alarms:
-            body_lines.append(f"\n{_list_heading('Active and recent alarms', len(alarms), 5)}")
+            body_lines.append(f"\n{_list_heading('Active alarms', len(alarms), 5)}")
+            # The plant reports an alarm acknowledged, never cleared, so the reader is told what "active" rests on.
+            body_lines.append(f"  Acknowledged in the last {_ALARM_DAYS} days, with no work order closed on the asset since.")
             for a in alarms[:5]:
                 p = a.get("payload") or {}
                 detail = p.get("alarm_description") or p.get("alarm_tag") or "alarm acknowledged"
                 body_lines.append(f"  • {a.get('asset_id') or 'Unassigned'}: {detail}, {_when(a.get('occurred_at', '?'))}")
+        if permits:
+            body_lines.append(f"\n{_list_heading('Permits issued in the last 24 hours', len(permits), 5)}")
+            body_lines.append("  No system reports a permit closed. Check each one before you take over.")
+            for p in permits[:5]:
+                permit = p.get("payload") or {}
+                where = ", ".join(permit.get("asset_ids") or []) or permit.get("work_area") or "area not given"
+                body_lines.append(f"  • {permit.get('ptw_id')}, {_permit_type(permit.get('ptw_type'))}: {where}")
         if conflicts:
             body_lines.append(f"\nOpen knowledge conflicts ({len(conflicts)}), review required")
 
@@ -304,7 +319,7 @@ class BriefEngine:
             asset_id=tenant.DEMO_GENERAL_ASSET if tenant.is_demo_site(event.site_id) else None,
             priority="high",
             headline=(
-                f"Shift handover: {_count(len(open_wos), 'open work order')}, {_count(len(alarms), 'alarm')}, "
+                f"Shift handover: {_count(len(open_wos), 'open work order')}, {_count(len(alarms), 'active alarm')}, "
                 f"{_count(len(conflicts), 'open conflict')}"
             ),
             body="\n".join(body_lines),
@@ -664,6 +679,8 @@ class BriefEngine:
             "headline": brief.headline,
         })
 
+        await alert_brief(redis, self.settings, self.db, brief)
+
         briefs_delivered.add(1, {
             "priority": brief.priority,
             "trigger_event_type": brief.trigger_event_type,
@@ -730,22 +747,24 @@ class BriefEngine:
             if tenant.is_demo_id(asset_id)
             else self.vector
         )
-        return await vector_svc.search(
+        hits = await vector_svc.search(
             self.settings.QDRANT_COLLECTION_DOCUMENTS,
             vector,
             asset_id=asset_id,
             limit=5,
         )
+        return await approved_hits(self.db, hits)
 
     async def _get_quarantine(self, asset_id: str) -> list[dict[str, Any]]:
         result = await asyncio.to_thread(
             lambda: self.db.table("quarantine_items")
-            .select("item_id, review_status")
+            .select("item_id, review_status, session_context")
             .eq("asset_id", asset_id)
             .eq("review_status", "pending")
             .execute()
         )
-        return result.data or []
+        # A complaint about an earlier brief says nothing about the equipment.
+        return [r for r in result.data or [] if not is_recheck(r)]
 
     async def _get_open_conflicts(self, asset_id: str | None, plant_site: str | None = None) -> list[dict[str, Any]]:
         query = self.db.table("knowledge_conflicts").select("conflict_id, asset_id, parameter, track, severity").in_("status", ["open", "pending_moc"])
@@ -804,17 +823,34 @@ class BriefEngine:
             result = await session.run(cypher, asset_ids=asset_ids)
             return [dict(r) async for r in result]
 
-    async def _get_open_work_orders(self, site_id: str) -> list[dict[str, Any]]:
-        result = await asyncio.to_thread(
-            lambda: self.db.table("operational_events")
-            .select("event_id, asset_id, payload, occurred_at")
-            .eq("event_type", "work_order_created")
-            .eq("site_id", site_id)
-            .order("occurred_at", desc=True)
-            .limit(10)
-            .execute()
+    async def _site_events(self, site_id: str, event_type: str, since: timedelta | None = None) -> list[dict[str, Any]]:
+        """A site's events of one type, newest first.
+        shortcut: the latest 1000, group in SQL if a site ever has more than that open."""
+        query = (
+            self.db.table("operational_events").select("event_id, asset_id, payload, occurred_at")
+            .eq("event_type", event_type).eq("site_id", site_id)
         )
+        if since:
+            query = query.gte("occurred_at", (datetime.now(UTC) - since).isoformat())
+        result = await asyncio.to_thread(lambda: query.order("occurred_at", desc=True).limit(1000).execute())
         return result.data or []
+
+    async def _get_open_work_orders(self, site_id: str) -> list[dict[str, Any]]:
+        """Work orders with no closeout, the urgent ones first. A work order is reported when it opens and
+        again when it closes, and only the second report carries close notes."""
+        orders: dict[str, dict[str, Any]] = {}
+        closed: set[str] = set()
+        for row in await self._site_events(site_id, "work_order_created"):
+            payload = row.get("payload") or {}
+            number = payload.get("work_order_id") or row["event_id"]
+            orders.setdefault(number, row)
+            if (payload.get("close_notes") or "").strip():
+                closed.add(number)
+        urgency = {"critical": 0, "high": 1}
+        return sorted(
+            (row for number, row in orders.items() if number not in closed),
+            key=lambda row: urgency.get((row.get("payload") or {}).get("priority"), 2),
+        )
 
     async def _asset_pid_topology(self, asset_id: str) -> list[dict[str, Any]]:
         """Engineer-verified P&ID elements on the drawing containing this asset.
@@ -902,16 +938,31 @@ class BriefEngine:
         return result.data or []
 
     async def _get_active_alarms(self, site_id: str) -> list[dict[str, Any]]:
-        result = await asyncio.to_thread(
-            lambda: self.db.table("operational_events")
-            .select("event_id, asset_id, payload, occurred_at")
-            .eq("event_type", "alarm_acknowledged")
-            .eq("site_id", site_id)
-            .order("occurred_at", desc=True)
-            .limit(10)
-            .execute()
+        """Alarms acknowledged lately whose asset has had no work order closed since. Nothing reports an
+        alarm cleared, so a finished job on the asset is the only stored sign that it was dealt with.
+        An alarm that keeps coming back is one alarm, at its latest time."""
+        recent = timedelta(days=_ALARM_DAYS)
+        alarms, orders = await asyncio.gather(
+            self._site_events(site_id, "alarm_acknowledged", recent), self._site_events(site_id, "work_order_created", recent)
         )
-        return result.data or []
+        fixed_at: dict[str, datetime] = {}
+        for row in orders:  # newest first, so the first closeout seen is the latest
+            if ((row.get("payload") or {}).get("close_notes") or "").strip():
+                fixed_at.setdefault(row["asset_id"], _at(row))
+        active: dict[tuple, dict[str, Any]] = {}
+        for row in alarms:
+            fixed = fixed_at.get(row["asset_id"])
+            if fixed is None or fixed < _at(row):
+                payload = row.get("payload") or {}
+                active.setdefault((row["asset_id"], payload.get("alarm_tag") or payload.get("alarm_id")), row)
+        return list(active.values())
+
+    async def _get_recent_permits(self, site_id: str) -> list[dict[str, Any]]:
+        """Permits issued in the last day, each once. No event says a permit was closed, and none carries an end time."""
+        permits: dict[str, dict[str, Any]] = {}
+        for row in await self._site_events(site_id, "ptw_generated", timedelta(days=1)):
+            permits.setdefault((row.get("payload") or {}).get("ptw_id") or row["event_id"], row)
+        return list(permits.values())
 
 
 # -------------------------------------------------------------------------
@@ -948,6 +999,14 @@ def _humanize_rel(rel: str | None) -> str:
     if not rel:
         return "record"
     return _REL_FRIENDLY.get(rel, rel.replace("_", " ").lower())
+
+
+# How far back an acknowledged alarm still counts as active when no finished job says otherwise.
+_ALARM_DAYS = 7
+
+
+def _at(row: dict[str, Any]) -> datetime:
+    return datetime.fromisoformat(row["occurred_at"].replace("Z", "+00:00"))
 
 
 def _when(ts: Any) -> str:
@@ -1062,7 +1121,7 @@ def _sources_from_graph(edges: list[dict[str, Any]]) -> list[SourceCitation]:
         # type ("DOCUMENTED_BY") as the excerpt and "unknown" as the type — internals leaking
         # into a point-of-action brief. `_humanize_rel` already existed for the body text.
         rel = _humanize_rel(edge.get("relationship_type"))
-        verified = edge.get("verification_status") == "verified"
+        state = edge.get("verification_status")
         sources.append(SourceCitation(
             document_id=doc_id,
             document_type=edge.get("document_type") or "linked record",
@@ -1070,7 +1129,9 @@ def _sources_from_graph(edges: list[dict[str, Any]]) -> list[SourceCitation]:
             authority_level=edge.get("authority_level", 5),
             relevant_excerpt=(
                 f"Linked to this asset as {rel}."
-                if verified
+                if state == "verified"
+                else f"Linked to this asset as {rel}. A reviewer disputed this, check it before you rely on it."
+                if state == "disputed"
                 else f"Linked to this asset as {rel}, link not yet engineer-verified."
             ),
             # `is_quarantine` means "this came from the quarantine layer", NOT "this edge is
@@ -1115,6 +1176,7 @@ async def _resolve_source_documents(db, sources: list[SourceCitation]) -> list[S
     if not doc_ids:
         return sources
     rows = await document_rows(db, doc_ids, "document_id, file_name, document_type, vault_url, authority_level")
+    rows += await note_rows(db, doc_ids)
     artifacts = partition_test_artifacts(rows)
     if artifacts:
         sources = [s for s in sources if s.document_id not in artifacts]

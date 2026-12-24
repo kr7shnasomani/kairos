@@ -7,6 +7,7 @@ import { plainError, priorityMeta, relativeTime, triggerLabel } from "@/lib/util
 import { label } from "@/lib/labels";
 import { ackBrief, countersignBrief, getElicitationQuestions, sendBriefFeedback } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
+import { useOnline } from "./use-online";
 import { PROMOTE_ROLES, routeAllowed, useMe, visibleTo } from "./use-role";
 import { AuthorityBadge, BackLink, Button, ButtonLink, choiceClass, EvidenceLineage, PageHeader, SourceChip, StatusBadge } from "./ui";
 import { RouteLink } from "./route-link";
@@ -18,7 +19,9 @@ type FeedbackRating = "accurate" | "missing_context" | "incorrect";
 type AckStep = "idle" | "step1_done" | "complete";
 const RATING_LABEL: Record<FeedbackRating, string> = { accurate: "Accurate", missing_context: "Missing context", incorrect: "Incorrect" };
 
-export function BriefDetail({ brief }: { brief: Brief }) {
+export function BriefDetail({ brief, saved = false }: { brief: Brief; /** The copy kept on this device: nothing can be signed on it. */ saved?: boolean }) {
+  // A signature is checked and dated by the server, so it is never kept for later like a note.
+  const canSign = useOnline() && !saved;
   const p = priorityMeta(brief.priority);
   const isPtw = brief.requires_countersignature;
   const me = useMe();
@@ -232,8 +235,8 @@ export function BriefDetail({ brief }: { brief: Brief }) {
             {canCountersign ? (
               <>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <Button variant="primary" onClick={ackStep2} disabled={ackBusy}>
-                    {ackBusy ? "Saving…" : "Countersign permit"}
+                  <Button variant="primary" onClick={ackStep2} disabled={ackBusy || !canSign}>
+                    {ackBusy ? "Saving…" : canSign ? "Countersign permit" : "Connect to countersign"}
                   </Button>
                   {/* Identity, not a raw uuid in the button label. */}
                   <span className="text-caption text-muted">
@@ -282,9 +285,9 @@ export function BriefDetail({ brief }: { brief: Brief }) {
                 <Button
                   variant="primary"
                   onClick={ackStep1}
-                  disabled={engineerSig.trim().length < 2 || ackBusy}
+                  disabled={engineerSig.trim().length < 2 || ackBusy || !canSign}
                 >
-                  {ackBusy ? "Saving…" : isPtw ? "Acknowledge (step 1 of 2)" : "Acknowledge"}
+                  {ackBusy ? "Saving…" : !canSign ? "Connect to acknowledge" : isPtw ? "Acknowledge (step 1 of 2)" : "Acknowledge"}
                 </Button>
               )}
 

@@ -36,7 +36,8 @@ def run_model_gate(model_name: str) -> dict[str, Any]:
     return run_with_client(_run_gate(model_name))
 
 
-async def _run_gate(model_name: str) -> dict[str, Any]:
+async def _run_gate(model_name: str, *, performed_by: str = "system", persist: bool = True) -> dict[str, Any]:
+    """Score a model and record the run. The CLI (`scripts/run_model_validation.py`) runs this too."""
     from elasticsearch import AsyncElasticsearch
 
     from api.cloud import connect
@@ -133,14 +134,15 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
         )
         baseline_result.data = _latest_valid_baseline(baseline_result.data)
         passed = True
+        regressed_types: list[str] = []
         regressed_classes: list[str] = []
         if baseline_result.data:
             baseline_details = baseline_result.data[0].get("details", {}) or {}
             baseline_types = baseline_details.get("by_entity_type", {})
             for etype, scores in metrics["by_entity_type"].items():
                 if scores["f1"] < baseline_types.get(etype, {}).get("f1", 0.0):
-                    passed = False
-                    break
+                    regressed_types.append(etype)
+            passed = not regressed_types
 
             # A per-class regression blocks that class even when the global score holds.
             baseline_classes = baseline_details.get("by_asset_class", {})
@@ -159,6 +161,7 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
             "by_entity_type": metrics["by_entity_type"],
             "by_asset_class": by_asset_class,
             "by_document_type": by_document_type,
+            "regressed_entity_types": regressed_types,
             "regressed_asset_classes": regressed_classes,
             # How much of the corpus the score above actually covers. `corpus_size` is the row
             # count; `scored_labels` is what was measurable. They differ when the corpus carries
@@ -166,25 +169,26 @@ async def _run_gate(model_name: str) -> dict[str, Any]:
             "scored_labels": metrics["scored_labels"],
             "unscoreable_labels": metrics["unscoreable_labels"],
             "unscoreable_by_type": metrics["unscoreable_by_type"],
-            # Orthogonal to `passed`, matching run_model_validation.py: `passed` means "no
+            # Orthogonal to `passed`: `passed` means "no
             # regression against the baseline", `validity` means "was this measurable at all".
             "extraction_paths": dict(ner.paths),
             "fallback_extractions": ner.fallback_count,
             "validity": ner.validity,
-            # Report-only unless explicitly enabled — see Settings.MODEL_GATE_ENFORCE.
+            # What the setting was at the time. Whether a class is blocked is decided when a document is
+            # linked (`CircuitBreakerService._gate_blocked`), so it follows the setting and the newest run.
             "enforcement": "enforced" if settings.MODEL_GATE_ENFORCE else "advisory_only",
-            "blocked_asset_classes": regressed_classes if settings.MODEL_GATE_ENFORCE else [],
         }
 
-        await asyncio.to_thread(
-            lambda: db.table("audit_log").insert({
-                "action": "model_gate_result",
-                "entity_type": "model_gate",
-                "entity_id": model_name,
-                "performed_by": "system",
-                "details": result,
-            }).execute()
-        )
+        if persist:
+            await asyncio.to_thread(
+                lambda: db.table("audit_log").insert({
+                    "action": "model_gate_result",
+                    "entity_type": "model_gate",
+                    "entity_id": model_name,
+                    "performed_by": performed_by,
+                    "details": result,
+                }).execute()
+            )
 
         log.info("model_gate.complete", model_name=model_name, f1=result["f1"], passed=passed)
         return result
@@ -221,6 +225,7 @@ def _latest_valid_baseline(rows: list[dict[str, Any]] | None) -> list[dict[str, 
     return [
         r for r in (rows or [])
         if (d := r.get("details") or {}).get("validity") == "VALID" and d.get("passed") is not False
+        and not d.get("regressed_asset_classes")  # one class got worse while the overall score held
     ][:1]
 
 

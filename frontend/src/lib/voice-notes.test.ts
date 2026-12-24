@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeIndexedDB, fakeLocks } from "@/test/fake-indexeddb";
 import { clearSession } from "./api";
-import { VOICE_NOTE_SENT, saveNote, savedNotes, sendNotes, submitNote, type VoiceNote } from "./voice-notes";
+import { VOICE_NOTE_SENT, saveFlag, saveNote, savedNotes, sendNotes, submitNote, type HeldFlag, type VoiceNote } from "./voice-notes";
 
 const jwt = (sub: string) => `h.${btoa(JSON.stringify({ sub }))}.s`;
 const signIn = (sub: string) => localStorage.setItem("kairos-token", jwt(sub));
@@ -125,6 +125,62 @@ describe("voice notes kept on the device", () => {
     fetchMock.mockImplementation(async () => answer(202, { status: "accepted" }));
     await submitNote(await saveNote(new Blob(["a"], { type: "audio/mp4" }), "WO-1"), "WO-1");
     expect(((fetchMock.mock.calls[0][1].body as FormData).get("file") as File).name).toBe("recording.m4a");
+  });
+
+  it("sends the draft written on the device with the recording", async () => {
+    fetchMock.mockImplementation(async () => answer(202, { status: "accepted" }));
+    await submitNote(await saveNote(audio(), "WO-1", "tech", "seal replaced"), "WO-1");
+    expect((fetchMock.mock.calls[0][1].body as FormData).get("device_transcript")).toBe("seal replaced");
+  });
+
+  describe("deviation flags", () => {
+    const FLAG = { flagId: "6f1c0000-0000-4000-8000-000000000001", target: "P-101", description: "Bypass open" };
+    const photo = () => new Blob(["photo"], { type: "image/jpeg" });
+    const raised = { status: "accepted", item_id: "Q-1", asset_id: "P-101", briefs_frozen: 1, stream_entry_id: null };
+    const flags = () => rows as unknown as HeldFlag[];
+    const sentTo = () => fetchMock.mock.calls.map(([url]) => String(url).replace(/^.*(?=\/events)/, ""));
+
+    it("keeps a flag made without a signal, then sends it with its id and when it was made", async () => {
+      offline();
+      expect(await submitNote(await saveFlag(FLAG), "P-101")).toEqual({ status: "waiting" });
+      const { savedAt } = rows[0];
+      fetchMock.mockReset().mockImplementation(async () => answer(201, raised));
+      await Promise.all([sendNotes(), sendNotes()]);
+      expect(sentTo()).toEqual(["/events/deviation-flag"]);
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ asset_id: "P-101", description: "Bypass open", flag_id: FLAG.flagId, flagged_at: savedAt });
+      expect(rows).toEqual([]);
+    });
+
+    it("keeps only the photo waiting once the server has the flag, and never raises it twice", async () => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (String(url).endsWith("/photo")) throw new TypeError("Failed to fetch");
+        return answer(201, raised);
+      });
+      expect(await submitNote(await saveFlag({ ...FLAG, photo: photo() }), "P-101")).toMatchObject({ status: "waiting", raised: { item_id: "Q-1" } });
+      expect(flags()[0].itemId).toBe("Q-1");
+      fetchMock.mockReset().mockImplementation(async () => answer(200, { status: "accepted" }));
+      await sendNotes();
+      expect(sentTo()).toEqual(["/events/deviation-flag/Q-1/photo"]);
+      expect(rows).toEqual([]);
+    });
+
+    it("keeps the text of a flag with an unknown tag, and corrects the same copy", async () => {
+      fetchMock.mockImplementation(async () => answer(404, { detail: "Asset 'P-999' is not registered" }));
+      const id = await saveFlag({ ...FLAG, target: "P-999" });
+      expect(await submitNote(id, "P-999")).toMatchObject({ status: "refused", problem: expect.stringContaining("P-999") });
+      expect(await saveFlag(FLAG, id)).toBe(id);
+      expect(rows).toHaveLength(1);
+      expect(flags()[0]).toMatchObject({ target: "P-101", description: "Bypass open", flagId: FLAG.flagId });
+    });
+
+    it("is wiped by a sign-out, for the person who signs out only", async () => {
+      await saveFlag(FLAG);
+      signIn("colleague");
+      expect(await savedNotes()).toEqual([]);
+      await saveFlag(FLAG);
+      await clearSession();
+      expect(rows.map((n) => n.user)).toEqual(["tech"]);
+    });
   });
 
   it("never sends a recording nobody submitted", async () => {

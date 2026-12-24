@@ -6,6 +6,11 @@ export function cn(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
 
+/** An approved voice note, interview or observation, cited by its own id: it has words but no stored file. */
+export function isFieldNote(documentId: string | null | undefined): boolean {
+  return !!documentId?.startsWith("PROMOTED-");
+}
+
 /** Compact relative time, e.g. "2h ago", or "in 2h" for a time still to come. */
 export function relativeTime(iso: string): string {
   const then = new Date(iso).getTime();

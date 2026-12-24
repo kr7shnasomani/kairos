@@ -1,5 +1,7 @@
 """Service-free: releasing a document held by the OCR gate re-runs extraction from the vault artifact."""
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from api.config import settings
@@ -286,3 +288,18 @@ def test_a_run_that_stops_says_so(monkeypatch, stops_at, says):
     else:
         assert asyncio.run(run)["status"] == "failed"
     assert len(failed) == 1 and failed[0][:2] == ["job-1", "DOC-1"] and says in failed[0][2]
+
+
+async def test_a_scan_a_person_released_is_not_held_again_by_a_retry():
+    db = _DB(extraction_jobs=[{"job_id": "job-1", "pipeline_stage": "failed", "error": "x"}], audit_log=[{"performed_by": "u-rel"}])
+    temporal = _Temporal()
+    await documents_router._retry_failed_extraction(db, temporal, _DOC)
+    assert temporal.started[0]["ocr_reviewed_by"] == "u-rel"
+
+
+@pytest.mark.parametrize("source, age_hours, runs", [("email_attachment", 2, 1), ("email_attachment", 0, 0), ("api", 2, 0)])
+async def test_an_attachment_its_email_never_started_is_started_by_uploading_it(source, age_hours, runs):
+    queued = {"job_id": "job-1", "pipeline_stage": "queued", "created_at": (datetime.now(UTC) - timedelta(hours=age_hours)).isoformat()}
+    temporal = _Temporal()
+    await documents_router._retry_failed_extraction(_DB(extraction_jobs=[queued]), temporal, {**_DOC, "source_system": source})
+    assert len(temporal.started) == runs

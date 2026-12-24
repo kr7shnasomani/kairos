@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from api.utils import undo
 from tests.fakes import ADMIN, RAISED, OneRow, Scripted
 
 
@@ -118,8 +119,8 @@ def _failing_resolve(monkeypatch, fails, answers=(False, False)):
     db, logged = Db({"quarantine_items": [{"item_id": "i-1", "review_status": "pending", "asset_id": "P-1"}],
                      "briefs": [{"brief_id": "b-1"}]}), []
     monkeypatch.setattr(events, "raised_deviation_open", still_open)
-    monkeypatch.setattr(events, "_UNDO_WAITS_S", (0, 0, 0, 0))
-    monkeypatch.setattr(events, "log", SimpleNamespace(error=lambda event, **_k: logged.append(event)))
+    monkeypatch.setattr(undo, "WAITS_S", (0, 0, 0, 0))
+    monkeypatch.setattr(undo, "log", SimpleNamespace(error=lambda event, **_k: logged.append(event)))
     with pytest.raises(RuntimeError) as exc:
         asyncio.run(events.resolve_deviation_flag(
             "i-1", DeviationFlagResolveRequest(resolution="promoted", moc_warranted=True), db, {"user_id": "u", "role": "admin"}))
@@ -148,11 +149,11 @@ def test_a_resolve_that_fails_leaves_the_briefs_held_and_the_flag_open(monkeypat
     assert not [w for w in db.writes if w[0] == "moc_items"]
 
 
-@pytest.mark.parametrize("undo", [["hold"], ["reopen"], ["reopen", "hold", "reopen"]])
-def test_the_undo_is_tried_again_while_the_database_is_away(monkeypatch, undo):
+@pytest.mark.parametrize("steps", [["hold"], ["reopen"], ["reopen", "hold", "reopen"]])
+def test_the_undo_is_tried_again_while_the_database_is_away(monkeypatch, steps):
     """Tried once, it failed in the same outage: the flag stayed resolved and its briefs held for good."""
-    db, raised, logged = _failing_resolve(monkeypatch, ["moc", *undo])
-    assert raised == "moc" and logged == ["events.deviation_undo_failed"] * len(undo)
+    db, raised, logged = _failing_resolve(monkeypatch, ["moc", *steps])
+    assert raised == "moc" and logged == ["undo.failed"] * len(steps)
     assert db.writes[-2:] == [_REOPEN, _HOLD]
 
 

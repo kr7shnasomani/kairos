@@ -21,6 +21,7 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -28,8 +29,11 @@ from typing import Any
 import structlog
 
 from api.services import tenant
+from api.services.brief_recheck import is_recheck
 from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts, vault_authority
+from api.services.field_notes import approved_hits, note_rows
 from api.services.llm import _prompt, _untrusted
+from api.services.ot_readings import as_notes
 from api.services.timeline import merge_timeline, rca_window_end
 from api.services.topology import fixture_document_ids, fixture_exclusions
 
@@ -129,7 +133,9 @@ class RcaAgent:
         self.settings, self.user, self.asset_id = settings, user, asset_id
         self.asset_class, self.site_pin, self.include_quarantine = asset_class, site_pin, include_quarantine
 
-    async def run(self, failure_code: str, incident_date: datetime, timeline: list[dict], evidence: list[dict]) -> dict[str, Any]:
+    async def run(self, failure_code: str, incident_date: datetime, timeline: list[dict], evidence: list[dict],
+                  conditions: Awaitable[dict] | None = None) -> dict[str, Any]:
+        """`conditions` is the running sensor read (`ot_readings.operating_conditions`), collected when the lookups end."""
         started = time.monotonic()
         inv = Investigation(timeline=list(timeline), evidence=list(evidence))
         try:
@@ -138,6 +144,8 @@ class RcaAgent:
         except TimeoutError:
             log.info("rca_agent.plan_budget_spent", steps=len(inv.steps))
 
+        if conditions is not None:
+            inv.notes += as_notes(await conditions)
         context_lines = [{"occurred_at": "", "event_type": "context", "description": n} for n in inv.notes]
         synthesis = await self.llm.rca_synthesize(failure_code, inv.timeline + context_lines, inv.evidence)
         return {"investigation": inv, "synthesis": synthesis, "elapsed": time.monotonic() - started}
@@ -266,7 +274,8 @@ class RcaAgent:
             label = target.get("name") or target.get("value") or target.get("asset_id") or ""
             status = edge.get("verification_status") or "unverified"
             by_doc.setdefault(doc, []).append(f"{edge.get('relationship_type', 'fact')} {label} ({status})")
-            authority[doc] = min(authority.get(doc, 5), edge.get("authority_level") or 5)
+            level = UNVERIFIED_AUTHORITY if status == "disputed" else edge.get("authority_level") or 5  # a rejected fact vouches for nothing
+            authority[doc] = min(authority.get(doc, 5), level)
         await self._add_documents(inv, [
             {"document_id": d, "text": f"Knowledge graph facts for {self.asset_id}: " + "; ".join(lines[:12]),
              "authority_level": authority[d], "confidence": None}
@@ -300,13 +309,14 @@ class RcaAgent:
              # Unverified until `_add_documents` reads the vault's level; the payload's copy is not trusted.
              "authority_level": UNVERIFIED_AUTHORITY, "confidence": h.get("score", 0.5),
              "is_quarantine": bool(h["payload"].get("is_quarantine"))}
-            for h in hits
+            for h in await approved_hits(self.db, hits)
         ])
         return f"{added} new document(s) for \"{query}\""
 
     async def _tool_field_notes(self, inv: Investigation, failure_code: str, incident_date: datetime) -> str:
-        query = self.db.table("quarantine_items").select("content, input_type, submitted_at, review_status").eq("asset_id", self.asset_id)
+        query = self.db.table("quarantine_items").select("content, input_type, submitted_at, review_status, session_context").eq("asset_id", self.asset_id)
         rows = (await asyncio.to_thread(lambda: tenant.scope(query, self.user, "asset_id").limit(20).execute())).data or []
+        rows = [r for r in rows if not is_recheck(r)]  # a complaint about a brief says nothing about the equipment
         for r in rows:
             kind = str(r.get("input_type") or "note").replace("_", " ")
             inv.notes.append(f"Unverified {kind} ({str(r.get('submitted_at'))[:10]}, {r.get('review_status')}): {str(r.get('content') or '')[:240]}")
@@ -320,6 +330,7 @@ class RcaAgent:
         if not fresh:
             return 0
         rows = await document_rows(self.db, [i["document_id"] for i in fresh], "document_id, file_name, document_type, authority_level")
+        rows += await note_rows(self.db, [i["document_id"] for i in fresh])
         artifacts = partition_test_artifacts(rows) | fixture_exclusions(await fixture_document_ids(self.db), rows)
         names = {r["document_id"]: r.get("file_name") for r in rows}
         # The vault's level wins; with no row an item keeps what its caller set (a graph edge's, or unverified).

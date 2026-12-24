@@ -80,6 +80,23 @@ def test_the_store_activity_files_nothing_when_the_claim_is_lost(monkeypatch):
     assert not [t for t, op, _ in sb.writes if t == "quarantine_items"]
 
 
+def test_an_interview_never_joins_one_of_another_plant_with_the_same_job_number(monkeypatch):
+    from workflows import elicitation_workflow
+
+    class Stop(Exception):
+        pass
+
+    def stop():
+        raise Stop
+
+    sb = Scripted({"elicitation_sessions": [{"session_id": "s"}]})
+    monkeypatch.setattr(elicitation_workflow, "_get_db", lambda: sb)
+    monkeypatch.setattr(elicitation_workflow, "_get_neo4j", stop)
+    with pytest.raises(Stop):
+        asyncio.run(elicitation_workflow.generate_interview_questions({"work_order_id": "WO-1", "asset_id": "P-1"}))
+    assert ("asset_id", "P-1") in sb._eqs and ("work_order_id", "WO-1") in sb._eqs
+
+
 def test_a_new_interview_cannot_replace_an_open_one(monkeypatch):
     from api.routers import elicitation
 

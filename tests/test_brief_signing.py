@@ -163,6 +163,7 @@ async def test_handover_brief_names_people_and_describes_rows(monkeypatch):
         _get_open_work_orders=[{"event_id": "a478b2d5-1524", "asset_id": "DEMO-P-1101A", "payload": {"description": "Seal leaking"}}],
         _get_active_alarms=[{"event_id": "e948d147-c269", "asset_id": "DEMO-H-1101", "occurred_at": "2026-10-08T11:56:00+00:00",
                              "payload": {"alarm_description": "Outlet temperature high high"}}],
+        _get_recent_permits=[{"event_id": "f1", "payload": {"ptw_id": "PTW-7", "ptw_type": "hot_work", "asset_ids": ["DEMO-V-1"]}}],
         _get_open_conflicts=[],
     )
     monkeypatch.setattr(brief_engine, "display_names", lambda _sb, _ids: _value({_LEAD: "Kiran Joshi"}))
@@ -175,6 +176,7 @@ async def test_handover_brief_names_people_and_describes_rows(monkeypatch):
     assert "8 Oct 2026, 18:06 UTC" in brief.body
     assert "DEMO-P-1101A: Seal leaking" in brief.body
     assert "DEMO-H-1101: Outlet temperature high high, 8 Oct 2026, 11:56 UTC" in brief.body
+    assert "PTW-7, hot work" in brief.body and "DEMO-V-1" in brief.body
     for internal in ("a478b2d5", "e948d147", _LEAD, "SITE_DEMO"):
         assert internal not in brief.body
     assert brief.sources == []  # site-wide, so it cites no document and says so in the UI

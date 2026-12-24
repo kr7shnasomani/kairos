@@ -26,6 +26,7 @@ from api.dependencies import (
     CurrentUserDep,
     DbDep,
     OffboardingSessionIdDep,
+    QuarantineItemIdDep,
     SettingsDep,
     TemporalDep,
     demo_answer_cap,
@@ -34,8 +35,11 @@ from api.dependencies import (
     require_role,
     site_scope,
 )
+from api.models.document import AnswerInfoRequest
 from api.services import tenant
-from api.services.timeline import as_utc
+from api.services.info_requests import may_answer, save_answer, waiting_for
+from api.services.interviews import ELICITATION_QUEUE, interview_reasons, session_waits, start_interview
+from api.services.timeline import phone_time
 from api.services.uploads import ReceivedFileDep, UploadLinkRequest, upload_link
 
 log = structlog.get_logger(__name__)
@@ -96,10 +100,6 @@ async def _prior_result(temporal, workflow_id: str) -> dict | None:
         return None
 
 router = APIRouter()
-
-_ELICITATION_QUEUE = "kairos-elicitation"
-# Three attempts of five minutes each, and their waits (`workflows/elicitation_workflow.py`).
-_INTERVIEW_STALE_AFTER = timedelta(minutes=20)
 
 # Staff who administer off-boarding programmes. Anyone else may see a programme only if they are
 # the person being offboarded (see `_require_staff_or_subject`).
@@ -188,76 +188,24 @@ async def trigger_elicitation(
     """Starts a short interview about a finished job, if the job was unusual: a rare failure, a repair slower
     than nine in ten of its kind, or one the technician marked as new.
     """
-    reasons: list[str] = []
     tenant.guard_asset(current_user, payload.asset_id)
     await tenant.guard_work_order(db, current_user, payload.work_order_id)
     # A new session becomes the work order's latest, so it would replace an interview still waiting
     # for its answers (the technician's questions changed under them).
-    open_session = await asyncio.to_thread(
-        lambda: db.table("elicitation_sessions").select("session_id, status, created_at")
-        .eq("work_order_id", payload.work_order_id).neq("status", "completed").execute()
-    )
-    # Still `pending` long after its workflow's last attempt means that run died: start it again.
-    if any(
-        s.get("status") != "pending"
-        or not s.get("created_at")
-        or datetime.now(UTC) - datetime.fromisoformat(s["created_at"].replace("Z", "+00:00")) < _INTERVIEW_STALE_AFTER
-        for s in open_session.data or []
-    ):
+    if await session_waits(db, payload.work_order_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This work order already has an open interview.")
 
-    # (a) Rare failure code — count occurrences in operational_events for this equipment class
-    events_result = await asyncio.to_thread(
-        lambda: tenant.scope_site(
-            db.table("operational_events")
-            .select("event_id", count="exact")
-            .filter("payload->>failure_code", "eq", payload.failure_code),
-            current_user,
-        ).execute()
+    reasons, technician = await interview_reasons(
+        db, site_id=None, asset_id=payload.asset_id, work_order_id=payload.work_order_id, failure_code=payload.failure_code,
+        hours=payload.resolution_time_hours, novel=payload.novel_troubleshooting,
     )
-    failure_count = events_result.count or 0
-    if failure_count < 3:
-        reasons.append(f"rare_failure_code (count={failure_count})")
-
-    # (b) Resolution time above 90th percentile for this failure type
-    times_result = await asyncio.to_thread(
-        lambda: tenant.scope_site(
-            db.table("operational_events")
-            .select("payload")
-            .filter("payload->>failure_code", "eq", payload.failure_code),
-            current_user,
-        ).execute()
-    )
-    times = [
-        float(r["payload"]["resolution_time_hours"])
-        for r in (times_result.data or [])
-        if r.get("payload", {}).get("resolution_time_hours") is not None
-    ]
-    if times and payload.resolution_time_hours > 0:
-        times_sorted = sorted(times)
-        p90_idx = max(0, int(0.9 * len(times_sorted)) - 1)
-        p90 = times_sorted[p90_idx]
-        if payload.resolution_time_hours > p90:
-            reasons.append(f"slow_resolution (hours={payload.resolution_time_hours:.1f}, p90={p90:.1f})")
-
-    # (c) Novel troubleshooting flagged by the engineer
-    if payload.novel_troubleshooting:
-        reasons.append("novel_troubleshooting")
-
     if not reasons:
         return {"triggered": False, "reasons": [], "message": "No elicitation conditions met"}
 
     workflow_id = f"elicitation-{payload.work_order_id}-{shortuuid.uuid()[:6]}"
-    await temporal.start_workflow(
-        "MicroInterviewWorkflow",
-        {
-            "work_order_id": payload.work_order_id,
-            "asset_id": payload.asset_id,
-            "failure_code": payload.failure_code,
-            "triggered_by": current_user.get("user_id", "unknown"),
-        },
-        id=workflow_id,
-        task_queue=_ELICITATION_QUEUE,
+    await start_interview(
+        temporal, workflow_id=workflow_id, work_order_id=payload.work_order_id, asset_id=payload.asset_id,
+        failure_code=payload.failure_code, addressee=technician or current_user.get("user_id", "unknown"),
     )
 
     log.info("elicitation.triggered",
@@ -265,6 +213,57 @@ async def trigger_elicitation(
              workflow_id=workflow_id,
              reasons=reasons)
     return {"triggered": True, "workflow_id": workflow_id, "reasons": reasons}
+
+
+@router.get("/waiting", summary="Interviews and reviewer questions waiting for the signed-in person")
+async def list_waiting(current_user: CurrentUserDep, db: DbDep) -> dict:
+    """What the caller still has to answer: interviews about their own jobs (or their site's, when the job
+    named no technician), and questions a reviewer asked about something they sent."""
+    interviews, info_requests = await asyncio.gather(_open_interviews(db, current_user), waiting_for(db, current_user))
+    return {"interviews": interviews, "info_requests": info_requests}
+
+
+async def _open_interviews(db, user: dict) -> list[dict]:
+    """Interviews with questions ready, addressed like a brief: to the person, or to their site. The demo
+    is one shared login over a plant whose people cannot sign in, so it is offered every showcase one."""
+    query = db.table("elicitation_sessions").select("work_order_id, asset_id, questions, created_at").eq("status", "questions_ready")
+    if tenant.is_demo_user(user):
+        query = query.like("asset_id", f"{tenant.DEMO_PREFIX}*")
+    else:
+        query = query.in_("triggered_by", [user.get("user_id", ""), *([f"site-{s}"] if (s := user.get("site_id")) else [])])
+    found = await asyncio.to_thread(lambda: query.order("created_at", desc=True).limit(20).execute())
+    latest = {}  # answering a work order answers its latest interview, so an older one is not offered
+    for row in found.data or []:
+        latest.setdefault(row["work_order_id"], row)
+    return [
+        {**{k: r.get(k) for k in ("work_order_id", "asset_id", "created_at")}, "question_count": len(r.get("questions") or [])}
+        for r in latest.values()
+    ]
+
+
+@router.post("/info-requests/{item_id}/answer", summary="Answer a reviewer's question about something you sent")
+async def answer_info_request(
+    item_id: QuarantineItemIdDep, payload: AnswerInfoRequest, current_user: CurrentUserDep, db: DbDep,
+) -> dict:
+    """Only the person who sent the item may answer. The answer is kept on the item, which stays in review."""
+    await tenant.guard_row(db, current_user, "quarantine_items", item_id)
+    found = await asyncio.to_thread(
+        lambda: db.table("quarantine_items").select("item_id, asset_id, submitted_by, review_status, session_context")
+        .eq("item_id", item_id).execute()
+    )
+    # The same answer for someone else's item as for a missing one.
+    if not found.data or not may_answer(found.data[0], current_user):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Quarantine item '{item_id}' not found")
+    user_id = current_user.get("user_id", "unknown")
+    await save_answer(db, found.data[0], user_id, payload.answer)
+    await asyncio.to_thread(
+        lambda: db.table("audit_log").insert({
+            "action": "quarantine_info_answered", "entity_type": "quarantine_item", "entity_id": item_id,
+            "performed_by": user_id, "details": {"asset_id": found.data[0].get("asset_id")},
+        }).execute()
+    )
+    log.info("quarantine.info_answered", item_id=item_id)
+    return {"status": "answered", "item_id": item_id}
 
 
 @router.get("/{work_order_id}/questions", summary="Return generated questions for mobile delivery")
@@ -324,7 +323,7 @@ async def submit_responses(
             },
             id=workflow_id,
             id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
-            task_queue=_ELICITATION_QUEUE,
+            task_queue=ELICITATION_QUEUE,
         )
     except WorkflowAlreadyStartedError:
         # The same submission is already running (a retry raced the first request): share its result.
@@ -375,6 +374,8 @@ async def ingest_voice_note(
     file: ReceivedFileDep,
     submitted_by: str | None = Form(None),  # ignored: the submitter is the authenticated user
     recorded_at: datetime | None = Form(None, description="When it was recorded, if it waited on the phone (ISO 8601)"),
+    device_transcript: str | None = Form(
+        None, max_length=20_000, description="A draft of the text the phone wrote itself. Used only if the transcription here fails for good"),
     current_user: CurrentUserDep = None,
     db: DbDep = None,
 ) -> dict:
@@ -446,10 +447,6 @@ async def ingest_voice_note(
         log.info("elicitation.voice_note_already_in_storage", storage_path=storage_path)
 
     from workers.voice_transcription import transcribe_voice_note
-    try:
-        recorded = as_utc(recorded_at)
-    except OverflowError:  # year 1 or 9999 with an offset: not a time in UTC
-        recorded = None
     task = transcribe_voice_note.delay(
         work_order_id=work_order_id,
         asset_id=asset_id,
@@ -457,8 +454,9 @@ async def ingest_voice_note(
         sha256=sha256,
         submitted_by=submitted_by,
         filename=safe_name,
-        # The phone's clock, so never later than ours: a note cannot be recorded after it arrives.
-        recorded_at=min(recorded, datetime.now(UTC)).isoformat() if recorded else None,
+        recorded_at=phone_time(recorded_at),
+        # Only when there is one: a worker still on the release before this does not know the argument.
+        **({"device_transcript": draft} if (draft := (device_transcript or "").strip()) else {}),
     )
 
     log.info("elicitation.voice_note_queued",

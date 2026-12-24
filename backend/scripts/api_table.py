@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from api.dependencies import get_current_user
 from api.middleware.opa import _SIGNED_WEBHOOKS, action_for
 from api.services import tenant
+from api.services.brief_recheck import settle_recheck
 from api.services.event_bus import EventBusService
 from api.services.graph import GraphService
 from api.services.ot_coverage import OtCoverageService
@@ -45,6 +46,7 @@ BUILT_BY = {
     "GET /briefs/{brief_id}": "The brief: every column of `briefs`",
     "GET /governance/blast-radius/{document_id}": GraphService.get_blast_radius,
     "POST /elicitation/{work_order_id}/responses": "`status`, `item_id`",
+    "POST /governance/quarantine/{item_id}/settle-recheck": settle_recheck,
 }
 
 # Bodies the route reads as plain JSON, so the schema has no field names.
@@ -52,7 +54,7 @@ RAW_BODY = {
     "POST /governance/conflicts/{conflict_id}/resolve": "any JSON object up to 4,000 characters; it is kept in the audit log",
     "POST /governance/quarantine/{item_id}/dispute": "`reason`",
     "POST /governance/moc/{moc_id}/approve": "`note`",
-    "POST /governance/moc/webhook": "`moc_id` (required), `status` (required; approved or rejected), `approved_by`",
+    "POST /governance/moc/webhook": "`moc_id` (required), `status` (required; approved or rejected), `approved_by`, `reason`",
 }
 
 

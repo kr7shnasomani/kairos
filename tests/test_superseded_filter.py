@@ -132,10 +132,11 @@ class _MocQuery:
     def select(self, *_a, **_k):
         return self
 
-    def eq(self, *_a):
-        return self
+    def eq(self, column, value):
+        return self.in_(column, [value])
 
-    def in_(self, *_a):
+    def in_(self, column, values):
+        self._data = [r for r in self._data if r.get(column, values[0]) in values]
         return self
 
     def execute(self):
@@ -172,6 +173,21 @@ async def test_pending_moc_warning_is_raised_for_a_cited_asset():
     assert len(out) == 1
     assert out[0]["asset_id"] == "EQ-101"
     assert out[0]["parameter"] == "seal_torque"
+
+
+async def test_the_warning_stays_after_the_change_was_rejected():
+    """A rejection puts the conflict back to open, and the two sources still disagree."""
+    from api.routers.search import pending_moc_warnings
+
+    row = {"conflict_id": "C-1", "asset_id": "EQ-101", "parameter": "seal_torque", "severity": "major"}
+    mocs = [{"moc_id": "MOC-9", "conflict_id": "C-1", "status": "rejected"}]
+
+    async def warned(track, status):
+        out = await pending_moc_warnings(_MocDb([{**row, "track": track, "status": status}], mocs), [{"asset_id": "EQ-101"}])
+        return [w["moc_status"] for w in out]
+
+    assert await warned("engineering", "open") == ["rejected"]
+    assert await warned("engineering", "resolved") == [] == await warned("administrative", "open")
 
 
 async def test_no_warning_when_no_asset_is_cited():

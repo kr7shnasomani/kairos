@@ -6,7 +6,6 @@ and surfaces extraction status and results.
 
 import asyncio
 import hashlib
-import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
@@ -36,7 +35,8 @@ from api.dependencies import (
 )
 from api.models.document import DocumentStatus, ExtractionResult, VaultDocument
 from api.services import tenant
-from api.services.corpus import is_test_artifact
+from api.services.corpus import UNVERIFIED_AUTHORITY, is_test_artifact
+from api.services.field_notes import as_row, is_note, note_text, promoted_items
 from api.services.graph import GraphService, entities_from_edges, person_names_from_edges
 from api.services.identity import display_name
 from api.services.metrics import ingestion_duration
@@ -46,6 +46,7 @@ from api.services.pii import PIIService
 from api.services.topology import TopologyGraphUnavailable, TopologyVerificationService, as_fixture, is_fixture
 from api.services.uploads import ReceivedFileDep, UploadLinkRequest, upload_link
 from api.services.vector_store import VectorStoreService
+from api.utils.files import ALLOWED_MIME_TYPES, safe_filename
 from workflows.document_pipeline import DocumentIngestionWorkflow
 
 log = structlog.get_logger(__name__)
@@ -57,27 +58,9 @@ DOCUMENT_TYPES = frozenset({
     "oem_manual", "procedure", "inspection_report", "ptw", "shift_log", "regulation", "pid_drawing",
 })
 
-# Only formats the extraction pipeline can read. Anything else (notably text/html and image/svg+xml)
-# is stored as an opaque download, because the stored type is served back through signed URLs.
-ALLOWED_MIME_TYPES = frozenset({
-    "text/plain", "text/markdown", "text/csv", "application/pdf",
-    "image/png", "image/jpeg", "image/tiff", "image/webp",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-excel",
-    "application/vnd.oasis.opendocument.spreadsheet",
-    "message/rfc822", "application/mbox", "text/rfc822-headers",
-})
-
 # `occurred_at` sets valid_from. Future dates are refused and the past is bounded, so an uploader
 # cannot backdate a forged document ahead of every genuine one.
 OCCURRED_AT_MAX_AGE = timedelta(days=30 * 365)
-
-
-def safe_filename(name: str | None) -> str:
-    """A storage-safe filename: directory parts dropped, only [A-Za-z0-9._-] kept, never dot-led."""
-    base = PurePosixPath((name or "").replace("\\", "/")).name
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base).lstrip(".")
-    return cleaned[:120] or "upload"
 
 
 def normalise_mime(content_type: str | None) -> str:
@@ -699,15 +682,48 @@ def release_workflow_params(doc: dict, asset_id: str | None, job_id: str, review
     }
 
 
+async def _released_by(db, document_id: str) -> str | None:
+    """Who accepted this scan as readable. That decision holds when the document is read again for another reason."""
+    found = await asyncio.to_thread(
+        lambda: db.table("audit_log").select("performed_by").eq("action", "ocr_review_released")
+        .eq("entity_id", document_id).order("timestamp", desc=True).limit(1).execute()
+    )
+    return found.data[0]["performed_by"] if found.data else None
+
+
+_STRANDED_AFTER = timedelta(hours=1)
+
+
+async def _release_stranded(db, document_id: str, latest):
+    """An attachment is started by its email's run. If that run died in between, the attachment has no job, or one
+    that waits for nobody. Mark it failed, so uploading the file again starts it."""
+    job = latest.data[0] if latest.data else None
+    if job is None:
+        return await asyncio.to_thread(lambda: db.table("extraction_jobs").insert({
+            "document_id": document_id, "pipeline_stage": "failed", "progress_pct": 0, "error": "It was never started.",
+            "created_at": datetime.now(UTC).isoformat(),
+        }).execute())
+    waiting_since = datetime.fromisoformat(str(job["created_at"]).replace("Z", "+00:00"))
+    if job["pipeline_stage"] == "queued" and datetime.now(UTC) - waiting_since > _STRANDED_AFTER:
+        marked = await asyncio.to_thread(
+            lambda: db.table("extraction_jobs").update({"pipeline_stage": "failed", "error": "It was never started."})
+            .eq("job_id", job["job_id"]).eq("pipeline_stage", "queued").execute()
+        )
+        return marked if marked.data else latest
+    return latest
+
+
 async def _retry_failed_extraction(db, temporal, doc: dict) -> str | None:
     """Re-run a current document whose last extraction failed; the job id, or None when there is nothing to retry."""
     document_id = doc["document_id"]
     if doc.get("status") != "active":
         return None
     latest = await asyncio.to_thread(
-        lambda: db.table("extraction_jobs").select("job_id, pipeline_stage, error")
+        lambda: db.table("extraction_jobs").select("job_id, pipeline_stage, error, created_at")
         .eq("document_id", document_id).order("created_at", desc=True).limit(1).execute()
     )
+    if doc.get("source_system") == "email_attachment":
+        latest = await _release_stranded(db, document_id, latest)
     if not latest.data or latest.data[0].get("pipeline_stage") != "failed":
         return None
     job = latest.data[0]
@@ -715,7 +731,9 @@ async def _retry_failed_extraction(db, temporal, doc: dict) -> str | None:
         lambda: db.table("document_asset_links").select("asset_id").eq("document_id", document_id).limit(1).execute()
     )
     try:
-        params = release_workflow_params(doc, link.data[0]["asset_id"] if link.data else None, str(job["job_id"]), None)
+        params = release_workflow_params(
+            doc, link.data[0]["asset_id"] if link.data else None, str(job["job_id"]), await _released_by(db, document_id),
+        )
     except ValueError as exc:  # no readable vault path: answer "duplicate", as for any file already stored
         log.warning("document.retry_not_possible", document_id=document_id, error=str(exc))
         return None
@@ -1112,13 +1130,50 @@ async def verify_document_topology(
     return result
 
 
+async def _field_note(db, document_id: str, current_user: dict) -> VaultDocument:
+    found = await promoted_items(db, [document_id])
+    pinned = site_scope(current_user, None)
+    if not found or not tenant.on_visible_site(current_user, found[0][1], pinned):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Document '{document_id}' not found in vault",
+        )
+    item, site_id = found[0]
+    row = as_row(item, site_id)
+    text = note_text(item) or item.get("content") or ""
+    asset_id = tenant.present_asset({"asset_id": item.get("asset_id")})["asset_id"]
+    return VaultDocument(
+        **{**row, "authority_level": row["authority_level"] or UNVERIFIED_AUTHORITY},
+        sha256_hash=hashlib.sha256(text.encode()).hexdigest(),
+        file_size_bytes=len(text.encode()),
+        mime_type="text/plain",
+        source_system=item["input_type"],
+        ingested_at=datetime.fromisoformat(item["submitted_at"]),
+        ingested_by=item.get("submitted_by") or "unknown",
+        ingested_by_name=await display_name(db, item.get("submitted_by")),
+        asset_links=[asset_id] if asset_id else [],
+        showcase=tenant.is_demo_id(item.get("asset_id")),
+        field_note={
+            "text": text,
+            "recorded_at": row["occurred_at"],
+            "approved_at": item.get("reviewed_at"),
+            "approved_by": await display_name(db, item.get("reviewer_id")) or item.get("reviewer_id"),
+            "work_order_id": item.get("work_order_id"),
+        },
+    )
+
+
 @router.get("/{document_id}", summary="Get vault document metadata")
 async def get_document(
     document_id: str,
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> VaultDocument:
-    """Returns the vault metadata for a document including SHA-256 hash, version chain, and status."""
+    """Returns the vault metadata for a document including SHA-256 hash, version chain, and status.
+
+    An approved field note is cited as `PROMOTED-<item_id>` and has no file: it answers here with its text in
+    `field_note`, so a citation of it opens like any other."""
+    if is_note(document_id):
+        return await _field_note(db, document_id, current_user)
     result = await asyncio.to_thread(
         lambda: db.table("documents").select("*").eq("document_id", document_id).execute()
     )
@@ -1150,6 +1205,15 @@ async def get_document(
         )
         superseded_by = newer.data[0]["document_id"] if newer.data else None
 
+    # What the pipeline did with each file attached to an email; its newest run says it.
+    attachments: list[dict] = []
+    if doc["mime_type"] in ("message/rfc822", "application/mbox", "text/rfc822-headers"):
+        read = await asyncio.to_thread(
+            lambda: db.table("audit_log").select("details").eq("action", "email_attachments_read")
+            .eq("entity_id", document_id).order("timestamp", desc=True).limit(1).execute()
+        )
+        attachments = (read.data[0].get("details") or {}).get("attachments") or [] if read.data else []
+
     return VaultDocument(
         document_id=doc["document_id"],
         sha256_hash=doc["sha256_hash"],
@@ -1170,6 +1234,8 @@ async def get_document(
         # Was hardcoded `[]` — the field existed on the response model and was never populated
         # from anything, so the artifact always reported no access tags.
         access_tags=doc.get("access_tags") or {},
+        attached_to=(doc.get("access_tags") or {}).get("attached_to"),
+        attachments=attachments,
         showcase=tenant.is_demo_document(doc),
     )
 
@@ -1214,7 +1280,7 @@ async def get_redacted_document(
     except Exception as exc:  # noqa: BLE001 — fall back to live NER rather than fail the export
         log.warning("document.redaction_graph_unavailable", document_id=document_id, error=str(exc))
         affected = None
-    if affected:
+    if affected and not is_note(document_id):  # a note's names never went through the pipeline
         person_names = person_names_from_edges(affected)
     else:
         ner_result = await NERService().extract_entities(text) if text else {"entities": []}
@@ -1271,10 +1337,25 @@ GATED_SUPERSEDE_AUTHORITY = 3
 SUPERSEDE_GATED_ROLES = frozenset({"admin", "reliability"})
 
 
-def supersede_moc_id(document_id: str, new_document_id: str) -> str:
-    """Deterministic MoC id for one (old, new) pair, so a repeat request finds the same record."""
+def supersede_moc_id(document_id: str, new_document_id: str, attempt: int = 1) -> str:
+    """Deterministic MoC id for one (old, new) pair, so a repeat request finds the same record.
+    `attempt` counts up after a rejection: a decided MoC stays decided, and asking again opens the next."""
     digest = hashlib.sha256(f"{document_id}>{new_document_id}".encode()).hexdigest()
-    return f"MOC-SUP-{digest[:10].upper()}"
+    return f"MOC-SUP-{digest[:10].upper()}" + (f"-{attempt}" if attempt > 1 else "")
+
+
+async def _supersede_moc(db, document_id: str, new_document_id: str) -> tuple[str, str | None]:
+    """The MoC that decides this supersession and its status (None when it is not opened yet): the first
+    one not rejected. A rejection used to refuse every later request for the same two documents."""
+    attempt = 1
+    while True:
+        moc_id = supersede_moc_id(document_id, new_document_id, attempt)
+        found = await asyncio.to_thread(
+            lambda mid=moc_id: db.table("moc_items").select("moc_id, status").eq("moc_id", mid).execute()
+        )
+        if not found.data or found.data[0]["status"] != "rejected":
+            return moc_id, found.data[0]["status"] if found.data else None
+        attempt += 1
 
 
 @router.post("/{document_id}/supersede", summary="Mark a document as superseded by a newer version")
@@ -1296,7 +1377,7 @@ async def supersede_document(
     Authority 1-3 documents (regulatory, engineering, OEM) are gated: only reliability/admin may
     request it, and the request only creates a MoC in `pending_approval` (202). Nothing is closed
     or flagged until that MoC is approved (`POST /governance/moc/{id}/approve`); repeating the same
-    request afterwards applies it. Lower-authority documents supersede immediately.
+    request afterwards applies it. After a rejection, repeating it opens a new MoC. Lower-authority documents supersede immediately.
 
     Side effects once applied:
     - All Neo4j edges referencing this document have their valid_to window closed.
@@ -1363,13 +1444,7 @@ async def supersede_document(
                 detail=f"Role '{role}' cannot supersede a document of authority "
                        f"{old_result.data[0]['authority_level']}. Required: {sorted(SUPERSEDE_GATED_ROLES)}",
             )
-        moc_id = supersede_moc_id(document_id, new_document_id)
-        moc_result = await asyncio.to_thread(
-            lambda: db.table("moc_items").select("moc_id, status").eq("moc_id", moc_id).execute()
-        )
-        moc_status = moc_result.data[0]["status"] if moc_result.data else None
-        if moc_status == "rejected":
-            raise HTTPException(status.HTTP_409_CONFLICT, detail=f"MoC '{moc_id}' was rejected.")
+        moc_id, moc_status = await _supersede_moc(db, document_id, new_document_id)
         if moc_status == "approved":
             approved_moc_id = moc_id
         else:

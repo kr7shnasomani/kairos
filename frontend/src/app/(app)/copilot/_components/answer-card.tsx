@@ -4,9 +4,9 @@ import { useState } from "react";
 import { submitAnswerFeedback } from "@/lib/api";
 import { label } from "@/lib/labels";
 import { ViewFileLink } from "@/components/view-file-link";
-import { META_MODEL, type CopilotAnswer } from "@/lib/copilot";
+import { META_MODEL, disputedValues, type CopilotAnswer } from "@/lib/copilot";
 import { AuthorityBadge, ConfidenceMeter, RefusalCard, SourceChip, StatusBadge, Button, choiceClass } from "@/components/ui";
-import { cn, providerName } from "@/lib/utils";
+import { cn, isFieldNote, providerName } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
 import { Spinner } from "@/components/skeleton";
@@ -150,10 +150,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
           data-testid="pending-moc-banner"
           className="rounded-lg border border-[color-mix(in_srgb,var(--caution)_45%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_10%,var(--surface))] px-3 py-2.5 text-caption text-caution"
         >
-          <p className="font-semibold">
-            Change under review: {pendingMoc.length === 1 ? "a parameter" : "parameters"} in this
-            answer {pendingMoc.length === 1 ? "is" : "are"} awaiting Management of Change sign-off.
-          </p>
+          <p className="font-semibold">{disputedValues(pendingMoc, "in this answer")}</p>
           <ul className="mt-1.5 space-y-0.5">
             {pendingMoc.map((m) => (
               <li key={m.conflict_id}>
@@ -289,7 +286,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
                   {/* Retrieved but not cited: listed so the reader can check it, marked so it is
                       not mistaken for evidence the answer rests on. Meaningless on a refusal. */}
                   {s.cited === false && !refused && <StatusBadge tone="neutral">Not cited</StatusBadge>}
-                  {s.vault_url && <ViewFileLink documentId={s.document_id} />}
+                  {(s.vault_url || isFieldNote(s.document_id)) && <ViewFileLink documentId={s.document_id} />}
                 </div>
               </div>
             ))}

@@ -12,6 +12,7 @@ import type {
   RcaPack,
   DocumentsResponse,
   VaultDocument,
+  WaitingForMe,
   AssetDetail,
   AssetAlias,
   AssetKnowledgeResponse,
@@ -160,6 +161,7 @@ export async function clearSession(): Promise<void> {
     wipeCaches(),
     import("./idb").then(({ removeWrites }) => removeWrites(userId)).catch(() => {}),
     import("./voice-notes").then(({ removeNotes }) => removeNotes(userId)).catch(() => {}),
+    import("./alerts").then(({ turnAlertsOff }) => turnAlertsOff()).catch(() => {}), // the next user must not get them
   ]);
 }
 
@@ -693,9 +695,27 @@ export async function getBriefs(): Promise<Fetched<BriefsResponse>> {
   return { data: { ...data, briefs: data.briefs ?? [] }, source: "live" };
 }
 
+/** The inbox as `lib/offline-copies.ts` keeps it for reading without a signal. */
+export const OFFLINE_BRIEFS = "/briefs/?unacknowledged_only=false&limit=50&offline_copy=true";
+
+/** A read that `public/sw.js` may answer from this device, and when that copy was saved: null when it is live. */
+export async function getOfflineCopy<T>(path: string): Promise<{ data: T; savedAt: string | null }> {
+  const res = await fetchWithSession(path, { method: "GET", cache: "no-store" });
+  if (!res.ok) throw await httpError(res);
+  return { data: (await res.json()) as T, savedAt: res.headers.get("x-kairos-saved-at") };
+}
+
 export async function getBrief(briefId: string): Promise<Fetched<Brief | null>> {
   const data = await getJson<Brief>(`/briefs/${encodeURIComponent(briefId)}`);
   return { data, source: "live" };
+}
+
+/** The key a browser subscribes to alerts with, and the subscription it got (lib/alerts.ts). */
+export async function getAlertKey(): Promise<string> {
+  return (await getJson<{ key: string }>("/alerts/key")).key;
+}
+export function saveAlertDevice(device: { endpoint: string; p256dh: string; auth: string }): Promise<{ new: boolean }> {
+  return postJson("/alerts/device", device);
 }
 
 // --- Compliance ---
@@ -801,10 +821,15 @@ export function resolveConflict(conflictId: string, resolution: { note?: string;
   );
 }
 
+const PROMOTE_TIMEOUT_MS = 25_000;
+
 export function promoteQuarantine(itemId: string, body: PromoteQuarantineRequest) {
-  return postJson<{ status: string; item_id: string; edge_id: string; conflict_detected: boolean }>(
+  // `searchable`: false when the words could not be added to search (send it again), null when there are none.
+  return postJson<{ status: string; item_id: string; edge_id: string | null; conflict_detected: boolean; searchable: boolean | null }>(
     `/governance/quarantine/${encodeURIComponent(itemId)}/promote`,
     body,
+    // The words are indexed before the reply: the 8 s default gave up on a promotion that had worked.
+    PROMOTE_TIMEOUT_MS,
   );
 }
 
@@ -819,6 +844,24 @@ export function requestQuarantineInfo(itemId: string, note: string) {
   return postJson<{ status: "requested"; item_id: string }>(
     `/governance/quarantine/${encodeURIComponent(itemId)}/request-info`,
     { note },
+  );
+}
+
+export function settleRecheck(itemId: string, wrongDocumentIds: string[], note?: string) {
+  return postJson<{ status: "settled"; item_id: string; facts_disputed: number }>(
+    `/governance/quarantine/${encodeURIComponent(itemId)}/settle-recheck`,
+    { wrong_document_ids: wrongDocumentIds, note },
+  );
+}
+
+export async function getWaitingForMe(): Promise<Fetched<WaitingForMe>> {
+  return { data: await getJson<WaitingForMe>("/elicitation/waiting"), source: "live" };
+}
+
+export function answerInfoRequest(itemId: string, answer: string) {
+  return postJson<{ status: "answered"; item_id: string }>(
+    `/elicitation/info-requests/${encodeURIComponent(itemId)}/answer`,
+    { answer },
   );
 }
 
@@ -1013,6 +1056,7 @@ export async function getRcaPack(
       synthesis_available: !!live.synthesis_available,
       investigation: live.investigation ?? [],
       dropped_hypotheses: live.dropped_hypotheses ?? [],
+      operating_conditions: live.operating_conditions ?? null,
       pending_moc: live.pending_moc ?? [],
     };
   } catch (e) {
@@ -1105,6 +1149,11 @@ export function draftMoc(mocId: string): Promise<{ moc_id: string; draft: MocDra
 
 export async function approveMoc(mocId: string, note?: string): Promise<void> {
   await postJson(`/governance/moc/${encodeURIComponent(mocId)}/approve`, { note: note || undefined });
+}
+
+/** Refuse a change, or withdraw your own. The reason is required and stays on the record. */
+export async function rejectMoc(mocId: string, reason: string): Promise<void> {
+  await postJson(`/governance/moc/${encodeURIComponent(mocId)}/reject`, { reason });
 }
 
 // --- Governance: circuit breaker ---
@@ -1251,7 +1300,7 @@ export async function getVoiceTarget(workOrderId: string): Promise<Fetched<{ wor
 }
 
 /** `recordedAt`: when it was recorded, for a note that waited on the device. The server knows the author. */
-export function submitVoiceNote(workOrderId: string, blob: Blob, recordedAt?: string) {
+export function submitVoiceNote(workOrderId: string, blob: Blob, recordedAt?: string, draft?: string) {
   const form = new FormData();
   // Endpoint expects the field named "file" (UploadFile param in elicitation router).
   // Keep an uploaded file's real name: Whisper infers the audio format from the extension, so a WAV or
@@ -1259,6 +1308,7 @@ export function submitVoiceNote(workOrderId: string, blob: Blob, recordedAt?: st
   const recorded = `recording.${/mp4/.test(blob.type) ? "m4a" : /ogg/.test(blob.type) ? "ogg" : "webm"}`; // iPhone records MP4
   form.append("file", blob, blob instanceof File ? blob.name : recorded);
   if (recordedAt) form.append("recorded_at", recordedAt);
+  if (draft) form.append("device_transcript", draft.slice(0, 20_000)); // the server's limit
   // `status: "duplicate"` means this exact audio is already in quarantine and no transcription runs.
   return postUpload<{ task_id?: string; status: string; message?: string }>(
     `/elicitation/${encodeURIComponent(workOrderId)}/voice`, "/elicitation/upload-link", form,
@@ -1349,15 +1399,35 @@ export function postPtw(body: {
   return postJson<EventIngestResponse>("/events/ptw", body);
 }
 
+/** `status: "duplicate"`: this flag was filed before, by a send whose answer never arrived. */
+export type RaisedFlag = { status: string; item_id: string; asset_id: string; briefs_frozen: number; stream_entry_id: string | null };
+
 export function postDeviationFlag(body: {
   asset_id: string;
   description: string;
   affected_topology_path?: string;
+  /** Made by the sender: the same flag sent again is filed once. */
+  flag_id?: string;
+  flagged_at?: string;
 }) {
-  return postJson<{ status: string; item_id: string; asset_id: string; briefs_frozen: number; stream_entry_id: string | null }>(
-    "/events/deviation-flag",
-    body,
+  return postJson<RaisedFlag>("/events/deviation-flag", body);
+}
+
+/** The photo of a flag the signed-in user raised, already shrunk (lib/photo.ts). */
+export function postDeviationPhoto(itemId: string, photo: Blob) {
+  const form = new FormData();
+  form.append("file", photo, "photo.jpg");
+  return postUpload<{ status: string; item_id: string }>(
+    `/events/deviation-flag/${encodeURIComponent(itemId)}/photo`, "/elicitation/upload-link", form,
   );
+}
+
+/** A link to a review item's photo that lasts an hour. */
+export async function getItemPhoto(itemId: string): Promise<string> {
+  const { signed_url } = await getJson<{ signed_url: string }>(`/governance/quarantine/${encodeURIComponent(itemId)}/photo`);
+  // Becomes the address of an image and a link: only ever http(s).
+  if (!/^https?:\/\//i.test(signed_url)) throw new Error("The photo could not be opened.");
+  return signed_url;
 }
 
 export function resolveDeviationFlag(

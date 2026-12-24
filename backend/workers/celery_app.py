@@ -22,6 +22,8 @@ celery_app = Celery(
         "workers.brief_assembly",
         "workers.model_validation",
         "workers.offboarding",
+        "workers.interviews",
+        "workers.release_held",
         "workers.sla_escalation",
         "workers.showcase_redate",
     ],
@@ -40,13 +42,16 @@ celery_app.conf.update(
         "workers.brief_assembly.*": {"queue": "ingestion"},
         "workers.model_validation.*": {"queue": "validation"},
         "workers.offboarding.*": {"queue": "elicitation"},
+        "workers.interviews.*": {"queue": "elicitation"},
         "workers.sla_escalation.*": {"queue": "ingestion"},
+        "workers.release_held.*": {"queue": "ingestion"},
         "workers.showcase_redate.*": {"queue": "ingestion"},
     },
     # The scheduled jobs. Beat runs inside the single worker (`-B` in docker-compose.yml), so no
     # extra container on the 4 GiB host; a second worker must not also pass -B or it double-runs.
     beat_schedule={
         "sla-escalation": {"task": "workers.sla_escalation.escalate_overdue", "schedule": 15 * 60},
+        "release-held-documents": {"task": "workers.release_held.release_held_documents", "schedule": 15 * 60},
         "offboarding-due": {"task": "workers.offboarding.generate_due_questions", "schedule": 15 * 60},
         # Clock times, not an interval: a worker restarted more often than every 6 hours would never reach one.
         "showcase-redate": {"task": "workers.showcase_redate.shift_dates", "schedule": crontab(minute=10, hour="*/6")},

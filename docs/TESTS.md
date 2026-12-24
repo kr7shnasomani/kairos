@@ -43,7 +43,10 @@ The first line of each test file says what it covers. Where to look first:
 | P&ID drawings | `test_pid`, `test_topology_verify`, `test_ot_coverage` |
 | Search | `test_search_fusion`, `test_alias_expansion`, `test_linked_document_scope`, `test_superseded_filter` |
 | Answers and the safety gate | `test_query_category`, `test_synthesis_stream`, `test_sec_llm`, `test_nim_retry` |
-| Briefs | `test_brief_paging`, `test_brief_signing`, `test_briefs_countersign`, `test_brief_lookups` |
+| Briefs and alerts | `test_brief_paging`, `test_brief_signing`, `test_briefs_countersign`, `test_brief_lookups`, `test_shift_handover`, `test_push_alerts` |
+| Review: rechecks, questions, rejected changes, approved notes | `test_brief_recheck`, `test_review_decisions`, `test_moc_reject`, `test_field_notes` |
+| Interviews | `test_interviews`, `test_closeout_interviews` |
+| E-mail attachments, sensor readings, flags and photos | `test_email_attachments`, `test_ot_readings`, `test_offline_flags` |
 | Graph queries | `test_graph_query_policy`, then `make graph-perf` |
 | Workflows, Docker, Caddy, Lambda | `test_sec_infra` |
 

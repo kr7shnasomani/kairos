@@ -28,7 +28,7 @@ def _engine(monkeypatch, **overrides):
 
     monkeypatch.setattr(be, "_resolve_source_documents", keep)
     for name in ("_ptw_regulatory_requirements", "_get_quarantine", "_asset_pid_topology", "_get_active_ptw_for_asset",
-                 "_get_open_moc", "_get_asset_compliance_obligations", "_get_open_work_orders", "_get_active_alarms",
+                 "_get_open_moc", "_get_asset_compliance_obligations", "_get_open_work_orders", "_get_active_alarms", "_get_recent_permits",
                  "_get_open_conflicts", "_vector_search", "_es_procedures"):
         monkeypatch.setattr(engine, name, overrides.get(name, empty))
     return engine

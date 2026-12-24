@@ -72,6 +72,7 @@ class SLAService:
             "conflicts_escalated": len(conflict_rows),
             "quarantine_escalated": len(quarantine_rows),
             "checked_at": now,
+            "asset_ids": [r["asset_id"] for r in conflict_rows + quarantine_rows],
         }
 
 

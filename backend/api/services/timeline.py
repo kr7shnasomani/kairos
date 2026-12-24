@@ -17,6 +17,16 @@ def as_utc(value: Any) -> datetime | None:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
+def phone_time(value: datetime | None) -> str | None:
+    """When a phone says it recorded something, never later than now by our clock: it cannot have been
+    recorded after it arrived. None for a time that does not exist in UTC (year 1 or 9999 with an offset)."""
+    try:
+        recorded = as_utc(value)
+    except OverflowError:
+        return None
+    return min(recorded, datetime.now(UTC)).isoformat() if recorded else None
+
+
 def merge_timeline(*sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge event lists from several stores into one chronological timeline.
 

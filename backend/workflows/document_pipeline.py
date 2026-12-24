@@ -15,7 +15,7 @@ from typing import Any
 import structlog
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError, is_cancelled_exception
+from temporalio.exceptions import ActivityError, ApplicationError, WorkflowAlreadyStartedError, is_cancelled_exception
 
 log = structlog.get_logger(__name__)
 
@@ -135,6 +135,7 @@ def _get_es_client():
 
 # Temporal refuses a step whose input or result passes 2 MB, and the document's text travels between steps.
 _MAX_TEXT_BYTES = 1_900_000
+_ATTACHMENT_LIST_BYTES = 150_000  # at most 71 names of 255 characters, with the reason a file was not read
 _DRAWING_READ_ATTEMPTS = 3
 
 
@@ -245,6 +246,31 @@ async def store_in_vault(
 # =============================================================================
 # Activity 2: run_ocr
 # =============================================================================
+
+async def _file_email_attachments(db, document_id: str, result: dict[str, Any]) -> list[dict[str, Any]]:
+    """File an email's attachments beside it and say in its text what was read. Returns the runs to start."""
+    from api.services import tenant
+    from api.services.email_archive import file_attachments, said_in_text
+
+    last_try = not activity.in_activity() or activity.info().attempt >= DEFAULT_RETRY.maximum_attempts
+    runs, outcome = await file_attachments(db, document_id, result["attachments"], give_up=last_try)
+    result["text"] += said_in_text(outcome)
+    mail = await asyncio.to_thread(
+        lambda: db.table("documents").select("access_tags").eq("document_id", document_id).limit(1).execute()
+    )
+    showcase = bool(mail.data) and tenant.is_demo_document(mail.data[0])
+    # The document page reads the newest of these: which attachments were read, and why others were not.
+    await asyncio.to_thread(
+        lambda: db.table("audit_log").insert({
+            "action": "email_attachments_read", "entity_type": "document", "entity_id": document_id,
+            "performed_by": "extraction_pipeline",
+            # A showcase document's id carries no DEMO- prefix, so `scope_audit` needs the marker.
+            "details": {"attachments": outcome, **({"tenant": "demo"} if showcase else {})},
+        }).execute()
+    )
+    log.info("activity.email_attachments", document_id=document_id, filed=len(runs), listed=len(outcome))
+    return runs
+
 
 @activity.defn
 async def run_ocr(
@@ -424,8 +450,10 @@ async def run_ocr(
     ocr = OCRService()
     result = await ocr.extract_text(file_bytes, mime_type=mime_type)
     # As Temporal stores it: JSON with every non-ASCII character escaped, so Hindi text is six times its length.
-    if len(json.dumps(result.get("text", ""))) > _MAX_TEXT_BYTES:
+    # Before the attachments are filed: a run that ends here never starts theirs.
+    if len(json.dumps(result.get("text", ""))) > _MAX_TEXT_BYTES - (_ATTACHMENT_LIST_BYTES if result.get("attachments") else 0):
         raise ApplicationError(f"{document_id} holds too much text for one run", type="TooLong", non_retryable=True)
+    attachment_runs = await _file_email_attachments(db, document_id, result) if result.get("attachments") else []
 
     overall_confidence = result.get("overall_confidence", 0.0)
     low_confidence_spans = result.get("low_confidence_spans", 0)
@@ -510,8 +538,8 @@ async def run_ocr(
         "min_span_confidence": min_span_confidence,
         "block_count": result.get("block_count", 0),
         "extraction_method": result.get("extraction_method", "unknown"),
+        "attachment_runs": attachment_runs,
     }
-
 
 
 # =============================================================================
@@ -559,6 +587,7 @@ async def link_to_graph(
     Confidence >= 0.7 + resolved → unverified graph edge.
     Confidence < 0.7 or unresolved → quarantine_items (never auto-promotes to canonical graph).
     """
+    from api.services.conflicts import file_conflict
     from api.services.graph import GraphService
     from api.services.ner import NERService
     from api.services.tenant import PIPELINE_SUBMITTER
@@ -616,6 +645,14 @@ async def link_to_graph(
             if e.get("entity_type") == "ASSET_TAG" and e.get("confidence", 0.0) >= 0.7
         ) if cid and tenant.link_allowed(showcase_doc, cid)
     })
+
+    # An unresolved tag links the document to the asset it was uploaded for, so that class counts too.
+    if asset_id and asset_id not in candidate_ids and any(
+        e.get("entity_type") == "ASSET_TAG" and e.get("confidence", 0.0) >= 0.7
+        and not ner.resolve_asset_tag(e.get("text", ""), alias_map)
+        for e in entities
+    ):
+        candidate_ids.append(asset_id)
 
     asset_class_map: dict[str, str] = {}
     if candidate_ids:
@@ -889,20 +926,7 @@ async def link_to_graph(
 
                 conflict = result.get("conflict")
                 if conflict:
-                    await asyncio.to_thread(
-                        lambda cd=conflict, aid=canonical_id: db.table("knowledge_conflicts").insert({
-                            "track": cd["track"],
-                            "asset_id": aid,
-                            "parameter": cd["parameter"],
-                            "source_a": cd["source_a"],
-                            "source_b": cd["source_b"],
-                            "authority_a": cd["authority_a"],
-                            "authority_b": cd["authority_b"],
-                            "severity": cd["severity"],
-                            "status": "pending_moc" if cd["track"] == "engineering" else "open",
-                            "sla_deadline": (now + timedelta(hours=cd["sla_hours"])).isoformat(),
-                        }).execute()
-                    )
+                    await file_conflict(db, conflict, canonical_id, now, edge_id=result["edge_id"])
                     log.info("link.conflict_detected", asset_id=canonical_id, track=conflict["track"],
                              parameter=conflict["parameter"])
             except Exception as exc:
@@ -1019,62 +1043,20 @@ async def index_vectors(
     Step 5: Chunk text and index embeddings into Qdrant kairos_documents collection.
     Embedding via Jina AI (primary) with Ollama nomic-embed-text as fallback.
     """
-    import uuid as uuid_lib
-
     from api.config import Settings
+    from api.services import tenant
     from api.services.llm import LLMService
     from api.services.vector_store import VectorStoreService
 
-    settings = Settings()
-    vector_store = VectorStoreService(_get_qdrant_client(), settings)
-    llm = LLMService(settings)
-
-    # Word-based chunking (~400 words / 50-word overlap ≈ 512 / 50 token segments)
-    words = text.split()
-    chunk_size, overlap = 400, 50
-    chunks: list[str] = []
-    i = 0
-    while i < len(words):
-        chunks.append(" ".join(words[i: i + chunk_size]))
-        i += chunk_size - overlap
-    if not chunks:
+    if not text.split():
         return {"chunks_indexed": 0}
-
-    asset_id = metadata.get("asset_id")
-    authority_level = metadata.get("authority_level", 5)
-    chunks_indexed = 0
-    from api.services import tenant
-
+    settings = Settings()
     collection = tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, demo=await _is_showcase(document_id, metadata))
-
-    for idx, chunk_text in enumerate(chunks):
-        vector = await llm.embed(chunk_text)
-        if not vector:
-            log.warning("index_vectors.embed_failed", document_id=document_id, chunk=idx,
-                        hint="Jina and Ollama both unreachable — check JINA_API_KEY and OLLAMA_BASE_URL")
-            # Raise so Temporal retries the activity. Skipping the chunk let the pipeline report
-            # `complete` with zero vectors — shift_log.txt lost semantic search on the 2026-09-13 reload
-            # from one transient Jina failure, and nothing downstream could tell.
-            raise RuntimeError(f"embedding failed for {document_id} chunk {idx}")
-
-        point_id = str(uuid_lib.uuid5(uuid_lib.NAMESPACE_URL, f"{document_id}:{idx}"))
-        await vector_store.upsert(
-            collection=collection,
-            point_id=point_id,
-            vector=vector,
-            payload={
-                "document_id": document_id,
-                "asset_id": asset_id,
-                "chunk_index": idx,
-                "authority_level": authority_level,
-                "is_quarantine": False,
-                # Mirrors the vault status so retrieval can drop superseded chunks without a
-                # DSQL round-trip per hit. Flipped by POST /documents/{id}/supersede.
-                "status": "active",
-                "text": chunk_text,
-            },
-        )
-        chunks_indexed += 1
+    # A failed embedding raises, so Temporal retries the activity.
+    chunks_indexed = await VectorStoreService(_get_qdrant_client(), settings).index_document(
+        collection, document_id, text, LLMService(settings).embed,
+        asset_id=metadata.get("asset_id"), authority_level=metadata.get("authority_level", 5),
+    )
 
     log.info("activity.index_vectors_complete", document_id=document_id, chunks=chunks_indexed)
     return {"chunks_indexed": chunks_indexed}
@@ -1098,30 +1080,13 @@ async def index_text(
     from api.config import Settings
     from api.services.search_engine import SearchEngineService
 
-    settings = Settings()
-    es = _get_es_client()
-    search_svc = SearchEngineService(es, settings)
-
-    from api.services import tenant
-
-    await search_svc.ensure_indices()
-    showcase = await _is_showcase(document_id, metadata)
-    if showcase:
-        await search_svc.ensure_demo_indices()
-
-    await es.index(
-        index=tenant.store_for(settings.ELASTICSEARCH_INDEX_DOCUMENTS, demo=showcase),
-        id=document_id,
-        document={
-            "document_id": document_id,
-            "asset_id": metadata.get("asset_id"),
-            "title": metadata.get("title", document_id),
-            "content": text,
-            "document_type": metadata.get("document_type", "unknown"),
-            "authority_level": metadata.get("authority_level", 5),
-            "status": "active",
-            "ingested_at": datetime.now(UTC).isoformat(),
-        },
+    await SearchEngineService(_get_es_client(), Settings()).index_document(
+        document_id, text,
+        showcase=await _is_showcase(document_id, metadata),
+        asset_id=metadata.get("asset_id"),
+        title=metadata.get("title", document_id),
+        document_type=metadata.get("document_type", "unknown"),
+        authority_level=metadata.get("authority_level", 5),
     )
 
     log.info("activity.index_text_complete", document_id=document_id)
@@ -1219,6 +1184,18 @@ def _failure_reason(exc: ActivityError) -> str:
     )
 
 
+# How a job held by the circuit breaker reads. `workers/release_held.py` finds such jobs by the first words and
+# looks for the class names in it, since a job row has no column for them.
+HELD_PREFIX = "Indexed for search, but not linked to its assets: linking is paused for "
+
+
+def held_error(classes: list[str]) -> str:
+    return (
+        f"{HELD_PREFIX}{', '.join(classes)} after unusual extraction results. "
+        "It is linked by itself once linking resumes."
+    )
+
+
 @workflow.defn
 class DocumentIngestionWorkflow:
     """
@@ -1275,6 +1252,19 @@ class DocumentIngestionWorkflow:
             start_to_close_timeout=timedelta(minutes=10),
             retry_policy=DEFAULT_RETRY,
         )
+
+        # An email's attachments, each a document of its own with its own run. Not waited for: one that
+        # fails says so on its own page. A run recorded before this existed has no such key, so it replays the same.
+        for run in ocr_result.get("attachment_runs") or []:
+            try:
+                await workflow.start_child_workflow(
+                    DocumentIngestionWorkflow.run,
+                    args=[run],
+                    id=f"ingest-{run['document_id']}",
+                    parent_close_policy=workflow.ParentClosePolicy.ABANDON,
+                )
+            except WorkflowAlreadyStartedError:
+                workflow.logger.info("document_pipeline.attachment_already_running document_id=%s", run["document_id"])
 
         # PID drawings: topology loaded into quarantine; skip NER/linking/indexing
         if ocr_result.get("pid_drawing"):
@@ -1348,11 +1338,7 @@ class DocumentIngestionWorkflow:
 
         if graph_result.get("circuit_breaker_halted"):
             # Searchable, but no asset links were written. `complete` here hid that for good.
-            await self._mark_failed(params, (
-                "Indexed for search, but not linked to its assets: linking is paused for "
-                f"{', '.join(graph_result['halted_classes'])} after unusual extraction results. "
-                "Upload the same file again once linking resumes."
-            ))
+            await self._mark_failed(params, held_error(graph_result["halted_classes"]))
             return {"document_id": document_id, "status": "failed", "reason": "circuit_breaker_halted"}
 
         # ── Step 7: Mark complete in DSQL ───────────────────────────────

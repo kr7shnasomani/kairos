@@ -14,7 +14,7 @@ from structlog.testing import capture_logs
 from tests.fakes import Scripted
 
 
-def _transcribe(monkeypatch, transcript, retries):
+def _transcribe(monkeypatch, transcript, retries, **sent):
     from api.services import whisper
     from workers import voice_transcription as voice
 
@@ -29,7 +29,7 @@ def _transcribe(monkeypatch, transcript, retries):
     task.push_request(retries=retries, called_directly=False, is_eager=True)
     try:
         sha = hashlib.sha256(b"audio").hexdigest()
-        return task.run("WO-1", "p", sha, "u", "a.webm", recorded_at="2026-01-02T03:30:00+00:00"), [p for t, op, p in sb.writes if t == "quarantine_items"]
+        return task.run("WO-1", "p", sha, "u", "a.webm", recorded_at="2026-01-02T03:30:00+00:00", **sent), [p for t, op, p in sb.writes if t == "quarantine_items"]
     finally:
         task.pop_request()
 
@@ -66,6 +66,18 @@ def test_a_voice_note_is_filed_with_what_was_said(monkeypatch):
     out, filed = _transcribe(monkeypatch, {"text": "Seal weeps", "language": "en", "confidence": 0.9}, retries=0)
     assert out["status"] == "complete" and filed[0]["content"] == "Seal weeps"
     assert filed[0]["session_context"]["recorded_at"] == "2026-01-02T03:30:00+00:00"
+
+
+def test_the_draft_the_phone_wrote_is_used_only_when_transcription_fails_for_good(monkeypatch):
+    from workers import voice_transcription as voice
+
+    draft = {"device_transcript": "Seal leaks"}
+    _, filed = _transcribe(monkeypatch, {"text": "Seal weeps", "language": "en", "confidence": 0.9}, 0, **draft)
+    assert filed[0]["content"] == "Seal weeps" and filed[0]["session_context"]["device_transcript"] == "Seal leaks"
+    assert filed[0]["session_context"]["transcribed"] is True
+    _, filed = _transcribe(monkeypatch, _OUTAGE, len(voice._RETRY_WAITS_S), **draft)
+    assert "not transcribed" in filed[0]["content"] and filed[0]["content"].endswith("Draft written on the device, not checked:\nSeal leaks")
+    assert filed[0]["session_context"]["transcribed"] is False
 
 
 # From here on the tests run Celery's own `retry`, so the limit it enforces is the one under test.

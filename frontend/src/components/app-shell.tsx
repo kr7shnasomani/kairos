@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BrandLink } from "./brand-link";
 import { MobileAppHeader } from "./mobile-app-header";
 import { CommandPalette, ShortcutsHelp, type PaletteItem } from "./command-palette";
@@ -10,12 +10,16 @@ import { getMe, logout } from "@/lib/auth";
 import { GOVERNOR_UPDATED, expireSession, fetchWithSession, getToken, getGovernorState, getPlantState, isStrictAuth, leaveTo, loginUrl, tokenUserId } from "@/lib/api";
 import { flushQueue, pendingWrites, takeRejectedWrites } from "@/lib/idb";
 import { savedNotes, sendNotes } from "@/lib/voice-notes";
+import { saveForOffline } from "@/lib/offline-copies";
 import { RefusedNotesBanner } from "@/components/unsent-voice-notes";
+import { useOnline } from "@/components/use-online";
 import { getUserInitials } from "@/lib/user-initials";
 import { ADMIN_VIEW_ROLES, routeAllowed, roleHome } from "./use-role";
 import type { Role, User, GovernorEventState, GovernorState, PlantState } from "@/lib/types";
+import { plural } from "@/lib/labels";
 import { capitalize, cn } from "@/lib/utils";
 import { ThemeToggle, toggleTheme } from "./theme-toggle";
+import { renewAlerts } from "@/lib/alerts";
 import { Button, Modal, PageIconContext } from "./ui";
 import { RouteSkeleton } from "./route-skeleton";
 import { Skeleton } from "./skeleton";
@@ -304,20 +308,11 @@ function AccountMenu({ open, panelRef, onClose, name, role, onSignOut }: { open:
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function subscribeOnline(onChange: () => void) {
-  window.addEventListener("online", onChange);
-  window.addEventListener("offline", onChange);
-  return () => {
-    window.removeEventListener("online", onChange);
-    window.removeEventListener("offline", onChange);
-  };
-}
-
 /** Says when the screen may be old: a saved brief looked exactly like a live one, including one that
  *  had since been withdrawn. `sw.js` reports each saved copy it hands out, with the time it was saved. */
 function SavedCopyBanner() {
   const pathname = usePathname();
-  const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true);
+  const online = useOnline();
   const [saved, setSaved] = useState<{ pathname: string; at: string } | null>(null);
 
   useEffect(() => {
@@ -347,7 +342,10 @@ function SavedCopyBanner() {
   );
 }
 
-const SAVE_VOICE_PAGE = { type: "SAVE_PAGE", path: "/field/voice" };
+/** The pages that must open without a signal though nobody opened them before. The `saved` ones show the briefs
+ *  and assets that `saveForOffline` keeps. */
+const OFFLINE_PAGES = ["/field/voice", "/field/deviation", "/briefs/saved", "/assets/saved"];
+const savePages = (worker: ServiceWorker | null) => OFFLINE_PAGES.forEach((path) => worker?.postMessage({ type: "SAVE_PAGE", path }));
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -364,7 +362,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Offline writes the server refused on replay. They were removed from the queue, so the person who
   // made them has to hear about it: the screen had told them the write was saved.
   const [rejectedWrites, setRejectedWrites] = useState<string[]>([]);
-  // Unsent answers and voice notes of a user who asked to sign out, which would delete them.
+  // Unsent answers, voice notes and deviation flags of a user who asked to sign out, which would delete them.
   const [unsent, setUnsent] = useState("");
   const drawerRef = useRef<HTMLDivElement>(null);
   const accountRef = useRef<HTMLDivElement>(null);
@@ -426,9 +424,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       // On every load, not only on `online`: answers queued before the app was closed were never sent,
       // because the next visit started with a connection and the event never fired.
       void sendQueued();
-      // Voice notes are recorded where there is no signal, so their page must open there.
+      void renewAlerts().catch(() => {}); // offline, or the server is down: the next visit does it
       if (process.env.NODE_ENV === "production" && "serviceWorker" in navigator) {
-        void navigator.serviceWorker.ready.then((r) => r.active?.postMessage(SAVE_VOICE_PAGE));
+        void navigator.serviceWorker.ready.then((r) => savePages(r.active));
       }
     }
     void authorize();
@@ -461,7 +459,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           if (old && !old.endsWith(worker)) return window.location.reload();
           // A worker that took over just now saw none of this page's reads: without a saved profile the app
           // cannot open offline.
-          navigator.serviceWorker.controller?.postMessage(SAVE_VOICE_PAGE);
+          savePages(navigator.serviceWorker.controller);
+          void saveForOffline();
           if (getToken()) fetchWithSession("/auth/me", { method: "GET" }).catch(() => {}); // getMe() would answer from memory
         }, { once: true });
         navigator.serviceWorker.register(worker).catch(() => {});
@@ -470,6 +469,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }
     }
     async function sendQueued() {
+      void saveForOffline();
       void sendNotes().catch(() => {}); // not awaited: slow uploads would hold back the refusals below, which live only in memory
       await flushQueue().catch(() => {}); // IndexedDB blocked: nothing can be sent now
       if (!alive) return;
@@ -566,13 +566,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setAccountOpen(false);
     const unsentNow = async () => {
       // null: the read failed or never answered, so something may be there
-      const [answers, notes] = await Promise.all([pendingWrites(), savedNotes().then((n) => n.length)]
-        .map((read) => Promise.race([read, wait(1000).then(() => null)]).catch(() => null)));
-      const found = [
+      const orNull = <T,>(read: Promise<T>) => Promise.race([read, wait(1000).then(() => null)]).catch(() => null);
+      const [answers, held] = await Promise.all([orNull(pendingWrites()), orNull(savedNotes())]);
+      const flags = held?.filter((n) => n.kind === "flag").length;
+      const notes = held && held.length - flags!;
+      const list = (parts: unknown[], last: string) => parts.filter(Boolean).join(", ").replace(/, (?=[^,]*$)/, ` ${last} `);
+      const found = list([
         answers && (answers === 1 ? "1 set of answers" : `${answers} sets of answers`),
-        notes && (notes === 1 ? "1 voice note" : `${notes} voice notes`),
-      ].filter(Boolean).join(" and ");
-      const unread = [answers == null && "answers", notes == null && "voice notes"].filter(Boolean).join(" or ");
+        notes && plural(notes, "voice note"),
+        flags && plural(flags, "deviation flag"),
+      ], "and");
+      const unread = list([answers === null && "answers", held === null && "voice notes", held === null && "deviation flags"], "or");
       return [
         found && `You have ${found} on this device that Kairos does not have yet.`,
         unread && `Kairos could not check this device for unsent ${unread}.`,

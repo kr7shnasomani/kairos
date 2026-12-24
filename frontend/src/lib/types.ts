@@ -136,6 +136,27 @@ export interface RcaSupportingDoc {
   is_quarantine?: boolean;
 }
 
+/** One sensor over one period. `first` and `last` are null for simulated readings. */
+export interface SensorSummary {
+  count: number;
+  mean: number;
+  min: number;
+  max: number;
+  first: string | null;
+  last: string | null;
+}
+
+/** What the asset's verified sensors read before a failure. `simulated` = made-up readings: shown as such, never used. */
+export interface RcaOperatingConditions {
+  status: "read" | "simulated" | "no_coverage" | "unavailable";
+  tags: { tag: string; before: SensorSummary | null; normal: SensorSummary | null; shift: "above" | "below" | "within" | null; unanswered: ("before" | "normal")[] }[];
+  tags_not_read: number;
+  source_documents: string[];
+  unverified_topology_present: boolean;
+  before: { from: string; to: string };
+  normal: { from: string; to: string };
+}
+
 export interface RcaPack {
   asset_id: string;
   incident_date: string;
@@ -151,6 +172,7 @@ export interface RcaPack {
   synthesis_available: boolean;
   investigation?: RcaStep[];
   dropped_hypotheses?: RcaHypothesis[];
+  operating_conditions?: RcaOperatingConditions | null;
   /** Open conflicts on this asset awaiting MoC sign-off: a hypothesis may rest on a disputed value. */
   pending_moc?: PendingMoc[];
 }
@@ -295,6 +317,29 @@ export interface QuarantineItem {
   is_overdue: boolean;
 }
 
+/** `session_context` of a brief reported as incorrect, waiting for a reviewer (kind `brief_recheck`). */
+export interface BriefRecheck {
+  brief_id: string;
+  headline: string;
+  sources: { document_id: string; title: string }[];
+  reports: { by: string; note: string | null; at: string }[];
+  outcome?: { wrong_document_ids: string[]; facts_disputed: number; note: string | null };
+}
+
+/** One reviewer question on an item, and the submitter's answer once it is given. */
+export interface InfoRequest {
+  question: string;
+  asked_at: string;
+  answer?: string;
+  answered_at?: string;
+}
+
+/** What the signed-in person still has to answer (GET /elicitation/waiting). */
+export interface WaitingForMe {
+  interviews: { work_order_id: string; asset_id: string | null; created_at: string; question_count: number }[];
+  info_requests: { item_id: string; asset_id: string | null; content: string; submitted_at: string; questions: string[] }[];
+}
+
 export interface QuarantineResponse {
   items: QuarantineItem[];
   total: number;
@@ -343,6 +388,18 @@ export interface VaultDocument {
   /** Detail only: the document belongs to the showcase plant (the demo account may act on it). */
   showcase?: boolean;
   occurred_at?: string | null;
+  /** Detail only: the email this file came attached to. */
+  attached_to?: string | null;
+  /** Detail only, on an email: each attached file, its own document, and why one was not read. */
+  attachments?: { name: string; document_id: string | null; skipped: string | null }[];
+  /** Detail only: an approved voice note, interview or observation (`PROMOTED-` id). It has words, not a file. */
+  field_note?: {
+    text: string;
+    recorded_at: string | null;
+    approved_at: string | null;
+    approved_by: string | null;
+    work_order_id: string | null;
+  } | null;
 }
 
 export interface DocumentsResponse {
@@ -456,6 +513,10 @@ export interface MocItem {
   /** Drafted document changes (`POST /governance/moc/{id}/draft`), or null before the first draft. */
   draft?: MocDraft | null;
   draft_generated_at?: string | null;
+  /** Detail only: the signed-in user asked for this change, so they may withdraw it but not approve it. */
+  requested_by_me?: boolean;
+  /** Detail only: who decided it, when and why, from the audit log. */
+  decision?: { by: string | null; at: string | null; reason: string | null; withdrawn: boolean } | null;
 }
 
 export interface MocDraftChange {

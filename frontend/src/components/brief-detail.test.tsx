@@ -55,6 +55,24 @@ describe("BriefDetail", () => {
     expect(screen.getByLabelText("Engineer signature")).toHaveClass("min-h-9");
   });
 
+  // A signature is checked and dated by the server, so it is never kept for later.
+  it("says that signing needs a connection, on a saved copy and without a signal", () => {
+    const signed = () => fireEvent.change(screen.getByLabelText("Engineer signature"), { target: { value: "E. Engineer" } });
+    const { unmount } = render(<BriefDetail brief={brief} saved />);
+    signed();
+    expect(screen.getByRole("button", { name: "Connect to acknowledge" })).toBeDisabled();
+    unmount();
+    Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+    try {
+      render(<BriefDetail brief={brief} />);
+      signed();
+      expect(screen.getByRole("button", { name: "Connect to acknowledge" })).toBeDisabled();
+    } finally {
+      Reflect.deleteProperty(navigator, "onLine");
+    }
+    expect(ackBrief).not.toHaveBeenCalled();
+  });
+
   // Regression guard for the dead-end this workstream fixed: a PTW brief that had been
   // acknowledged used to be unreachable — no countersign path existed, so it could never
   // be delivered. It must now render an explicit "awaiting second authority" state.

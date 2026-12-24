@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import MocDetailPage from "./page";
 
-const mocks = vi.hoisted(() => ({ getMoc: vi.fn(), approveMoc: vi.fn(), draftMoc: vi.fn(), role: "engineer" }));
+const mocks = vi.hoisted(() => ({ getMoc: vi.fn(), approveMoc: vi.fn(), rejectMoc: vi.fn(), draftMoc: vi.fn(), role: "engineer" }));
 
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "MOC-2024-001" }), usePathname: () => "/governance/moc/MOC-2024-001" }));
 vi.mock("next/dynamic", () => ({ default: () => () => <div data-testid="blast-radius" /> }));
@@ -10,7 +10,7 @@ vi.mock("@/lib/api", () => ({
   ApiError: class ApiError extends Error {
     constructor(public status: number, message: string) { super(message); }
   },
-  getToken: () => null, getMoc: mocks.getMoc, approveMoc: mocks.approveMoc, draftMoc: mocks.draftMoc,
+  getToken: () => null, getMoc: mocks.getMoc, approveMoc: mocks.approveMoc, rejectMoc: mocks.rejectMoc, draftMoc: mocks.draftMoc,
 }));
 vi.mock("@/components/use-role", () => ({
   useIsDemo: () => false,
@@ -96,6 +96,30 @@ describe("MocDetailPage", () => {
 
     await waitFor(() => expect(mocks.approveMoc).toHaveBeenCalledWith("MOC-2024-001", "Checked on site"));
     expect(await screen.findByText("The new value is canonical and downstream facts are cleared.")).toBeInTheDocument();
+  });
+
+  it("rejects only with a reason, and shows it afterwards", async () => {
+    mocks.getMoc.mockResolvedValue({ data: moc, source: "live" });
+    mocks.rejectMoc.mockResolvedValue(undefined);
+    render(<MocDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reject" }));
+    expect(screen.getByRole("button", { name: "Reject change" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: " Bulletin is for another model " } });
+    fireEvent.click(screen.getByRole("button", { name: "Reject change" }));
+
+    await waitFor(() => expect(mocks.rejectMoc).toHaveBeenCalledWith("MOC-2024-001", "Bulletin is for another model"));
+    expect(await screen.findByText("Bulletin is for another model")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve MoC" })).not.toBeInTheDocument();
+  });
+
+  it("lets the person who asked for the change withdraw it, not approve it", async () => {
+    mocks.role = "reliability";
+    mocks.getMoc.mockResolvedValue({ data: { ...moc, requested_by_me: true }, source: "live" });
+    render(<MocDetailPage />);
+
+    expect(await screen.findByRole("button", { name: "Withdraw" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve MoC" })).not.toBeInTheDocument();
   });
 
   it("offers no approval to a role the API would refuse", async () => {

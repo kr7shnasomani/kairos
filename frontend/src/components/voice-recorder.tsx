@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioPlayer, clock } from "@/components/audio-player";
 import { Button } from "@/components/ui";
+import { deviceSpeech, installSpeech, writeDraft, type DeviceSpeech } from "@/lib/device-speech";
 
 import { Icon } from "@/components/icon";
 type State = "idle" | "recording" | "stopped";
@@ -25,10 +26,12 @@ interface Props {
   onBlob: (blob: Blob | null) => void;
   /** What was recorded so far, every few seconds, so an app that is closed meanwhile loses only the end. */
   onPart?: (blob: Blob) => void;
+  /** The words so far, where this browser can write them down on the device; the last ones come after `onBlob`. */
+  onDraft?: (text: string) => void;
   disabled?: boolean;
 }
 
-export function VoiceRecorder({ onBlob, onPart, disabled: locked }: Props) {
+export function VoiceRecorder({ onBlob, onPart, onDraft, disabled: locked }: Props) {
   // The permission prompt can stay open for a while: a second tap started a second recorder on top of the first.
   const [starting, setStarting] = useState(false);
   const disabled = locked || starting;
@@ -41,6 +44,22 @@ export function VoiceRecorder({ onBlob, onPart, disabled: locked }: Props) {
   const mediaRef = useRef<MediaRecorder | null>(null);
   const mountedRef = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [speech, setSpeech] = useState<DeviceSpeech | null>(null);
+  const [fetching, setFetching] = useState<"no" | "yes" | "failed">("no");
+
+  useEffect(() => {
+    let alive = true;
+    void deviceSpeech().then((s) => { if (alive) setSpeech(s); }, () => {});
+    return () => { alive = false; };
+  }, []);
+
+  async function fetchPack(lang: string) {
+    setFetching("yes");
+    const done = await installSpeech(lang);
+    if (!mountedRef.current) return;
+    setFetching(done ? "no" : "failed");
+    if (done) setSpeech({ lang, ready: true });
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -88,6 +107,7 @@ export function VoiceRecorder({ onBlob, onPart, disabled: locked }: Props) {
       setMicProblem("unsupported");
       return;
     }
+    const stopDraft = onDraft && speech?.ready ? writeDraft(stream.getAudioTracks()[0], speech.lang, onDraft) : null;
     const began = Date.now();
     // Read from the clock, not counted: a phone in the background skips ticks.
     const timer = setInterval(() => setSeconds((Date.now() - began) / 1000), 1000);
@@ -110,6 +130,7 @@ export function VoiceRecorder({ onBlob, onPart, disabled: locked }: Props) {
     };
     mr.onstop = () => {
       clearInterval(timer);
+      stopDraft?.();
       stream.getTracks().forEach((t) => t.stop());
       setAnnounce("Recording stopped.");
       const b = soFar();
@@ -195,6 +216,18 @@ export function VoiceRecorder({ onBlob, onPart, disabled: locked }: Props) {
             </Button>
           )}
           {upload}
+        </div>
+      )}
+      {state === "idle" && onDraft && speech && !speech.ready && (
+        <div className="flex w-full flex-col gap-2 border border-line p-3 text-caption text-muted sm:flex-row sm:items-center">
+          <p role="status" className="min-w-0 flex-1">
+            {fetching === "failed"
+              ? "The browser could not fetch the language pack. You can record without it."
+              : "This browser can write a draft of your words while you speak. It works on this device and sends the sound nowhere, but needs a language pack first."}
+          </p>
+          <Button className="shrink-0" disabled={fetching === "yes"} onClick={() => fetchPack(speech.lang)}>
+            {fetching === "yes" ? "Fetching…" : fetching === "failed" ? "Try again" : "Get the language pack"}
+          </Button>
         </div>
       )}
 

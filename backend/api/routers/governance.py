@@ -18,6 +18,7 @@ from api.dependencies import (
     ConflictIdDep,
     CurrentUserDep,
     DbDep,
+    ElasticsearchDep,
     Neo4jDep,
     QdrantDep,
     QuarantineItemIdDep,
@@ -27,20 +28,35 @@ from api.dependencies import (
     demo_promote_cap,
     require_role,
 )
-from api.models.document import PromoteQuarantineRequest, RequestQuarantineInfoRequest
-from api.services import tenant
+from api.models.document import (
+    PromoteQuarantineRequest,
+    RejectMocRequest,
+    RequestQuarantineInfoRequest,
+    SettleRecheckRequest,
+)
+from api.services import field_notes, tenant
+from api.services.brief_recheck import is_recheck, settle_recheck
+from api.services.conflicts import conflict_id_of, file_conflict
 from api.services.corpus import TEST_QUARANTINE_CONTENT, document_rows, real_assets
 from api.services.event_bus import governor_exempt
 from api.services.graph import GraphService
-from api.services.identity import display_names
+from api.services.identity import display_names, readable_signer
+from api.services.info_requests import ask_submitter
 from api.services.llm import LLMService
 from api.services.metrics import conflicts_open
 from api.services.moc_draft import draft_moc_change
+from api.services.review_items import changed, still
+from api.services.search_engine import SearchEngineService
+from api.services.timeline import as_utc
 from api.services.topology import fixture_document_ids, mark_fixture_blast_radius
 from api.services.vector_store import VectorStoreService
+from api.utils.undo import undo
 
 log = structlog.get_logger(__name__)
 router = APIRouter()
+
+# Longer than the API lets a request run, so a promotion this old without its audit row has stopped, not slowed.
+_PROMOTION_RUNS_FOR = timedelta(minutes=2)
 
 
 # =============================================================================
@@ -147,10 +163,13 @@ async def resolve_conflict(
     current_user: CurrentUserDep,
     db: DbDep,
     resolution: dict = Body(...),
+    driver: Neo4jDep = None,
 ) -> dict:
     """
     Closes a conflict on the administrative track. One on the engineering track is closed by
-    approving its change (MoC), here or from the plant's own system.
+    approving its change (MoC), here or from the plant's own system, and can be closed here only once
+    that change was rejected: the old value stands and there is no approval left to wait for. The facts the
+    rejected source states about that parameter are then marked disputed, so they stop counting as verified.
     """
     if len(json.dumps(resolution, default=str)) > 4000:
         # Stored whole in the audit row, which is permanent.
@@ -158,7 +177,7 @@ async def resolve_conflict(
     await tenant.guard_row(db, current_user, "knowledge_conflicts", conflict_id)
     result = await asyncio.to_thread(
         lambda: db.table("knowledge_conflicts")
-        .select("conflict_id, track, status")
+        .select("conflict_id, track, status, asset_id, parameter, source_b")
         .eq("conflict_id", conflict_id)
         .execute()
     )
@@ -166,14 +185,24 @@ async def resolve_conflict(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Conflict '{conflict_id}' not found")
 
     conflict = result.data[0]
-    if conflict["track"] == "engineering":
+    if conflict["track"] == "engineering" and not await _change_rejected(db, conflict_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Engineering-track conflicts must be resolved via MoC webhook (POST /governance/moc/webhook).",
+            detail="Engineering-track conflicts are closed by deciding their MoC, here or in the plant's MoC system.",
         )
 
     if conflict["status"] == "resolved":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Conflict already resolved.")
+
+    disputed: list[dict] = []
+    rejected_document = (conflict.get("source_b") or {}).get("document_id")
+    if conflict["track"] == "engineering" and rejected_document and conflict.get("asset_id"):
+        # First, so a failure leaves the conflict open; marking the same facts again changes nothing.
+        disputed = await GraphService(driver).dispute_document_facts(
+            rejected_document, [conflict["asset_id"]], current_user.get("user_id", "unknown"),
+            why=conflict_id, relationship_type=conflict["parameter"], take_over=True,
+        )
+        await field_notes.withdraw(db, rejected_document, why=conflict_id, take_over=True)
 
     now = datetime.now(UTC).isoformat()
     # Conditional: a second resolve overwrote who resolved it and when.
@@ -192,7 +221,7 @@ async def resolve_conflict(
             "entity_type": "knowledge_conflict",  # the name `sla_service` writes; two names split the audit filter
             "entity_id": conflict_id,
             "performed_by": current_user.get("user_id", "unknown"),
-            "details": {"resolution": resolution, "track": "administrative"},
+            "details": {"resolution": resolution, "track": conflict["track"], **({"facts": disputed[:200]} if disputed else {})},
         }).execute()
     )
     log.info("conflict.resolved", conflict_id=conflict_id, resolver=current_user.get("user_id"))
@@ -207,10 +236,16 @@ async def resolve_conflict(
 # elements) as `deviation_flag` with tenant.PIPELINE_SUBMITTER. Only a flag a person raised freezes briefs.
 
 
-def _refuse_raised_deviation(item: dict) -> None:
+def _refuse_settled_elsewhere(item: dict) -> None:
     """A deviation flag a person raised froze the asset's briefs, and only
     `POST /events/deviation-flag/{id}/resolve` releases them. Promoting or disputing it here closed the
-    flag and left the briefs frozen for good, because that route then refuses a non-pending flag."""
+    flag and left the briefs frozen for good, because that route then refuses a non-pending flag.
+    A brief sent for recheck is not a fact either: promoting the complaint would write it into the graph."""
+    if is_recheck(item):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Settle a brief recheck with Settle recheck, which records what was wrong.",
+        )
     if item.get("input_type") == "deviation_flag" and item.get("submitted_by") != tenant.PIPELINE_SUBMITTER:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -288,6 +323,24 @@ async def list_quarantine(
     }
 
 
+@router.get("/quarantine/{item_id}/photo", summary="Get a short-lived link to the photo on a deviation flag")
+async def get_quarantine_photo(item_id: QuarantineItemIdDep, current_user: CurrentUserDep, db: DbDep) -> dict:
+    """Open to whoever may read the review queue, like the item the photo belongs to."""
+    missing = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This item has no photo.")
+    rows = await asyncio.to_thread(
+        lambda: db.table("quarantine_items").select("session_context").eq("item_id", item_id).limit(1).execute()
+    )
+    photo = ((rows.data[0].get("session_context") or {}) if rows.data else {}).get("photo")
+    if not photo:
+        raise missing
+    try:
+        url = await asyncio.to_thread(db.vault.create_signed_url, photo["storage_path"], 3600, {"content_type": "image/jpeg"})
+    except Exception as exc:
+        log.error("quarantine.photo_sign_failed", item_id=item_id, error=str(exc))
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not open the photo. Try again.") from exc
+    return {"signed_url": url, "expires_in": 3600}
+
+
 @router.post("/quarantine/{item_id}/promote", dependencies=[Depends(demo_promote_cap)], summary="Promote quarantine item to canonical graph")
 async def promote_quarantine_item(
     item_id: QuarantineItemIdDep,
@@ -295,11 +348,18 @@ async def promote_quarantine_item(
     db: DbDep,
     driver: Neo4jDep,
     current_user: dict = Depends(require_role("reliability", "admin")),
+    qdrant: QdrantDep = None,
+    es: ElasticsearchDep = None,
+    settings: SettingsDep = None,
 ) -> dict:
     """
     Human authority promotes an unverified field input to the canonical temporal graph.
     Requires reliability or admin role — matches OPA `promote_quarantine` and the
     frontend PROMOTE_ROLES. Engineers resolve conflicts/MoC but do not promote quarantine.
+
+    The words of a voice note, an interview or a field observation are then indexed, so search and the Copilot
+    find them. `searchable` is false when that step failed: the promotion holds, and sending the request again
+    runs only what is missing, as it was first approved. It is null when the item has no words of its own to index.
     """
     await tenant.guard_row(db, current_user, "quarantine_items", item_id)
     result = await asyncio.to_thread(
@@ -311,13 +371,29 @@ async def promote_quarantine_item(
     if not result.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Quarantine item '{item_id}' not found")
 
+    async def make_searchable(promoted: dict) -> bool:
+        return await field_notes.make_searchable(
+            db, promoted, vector_store=VectorStoreService(qdrant, settings), engine=SearchEngineService(es, settings),
+            embed=LLMService(settings).embed, settings=settings,
+        )
+
     item = result.data[0]
-    if item["review_status"] != "pending":
+    # A promotion that stopped halfway: done again from the start, as it was first approved.
+    unfinished = field_notes.stopped_halfway(item)
+    if unfinished and datetime.now(UTC) - as_utc(item["session_context"]["promotion"].get("tried_at") or item["reviewed_at"]) < _PROMOTION_RUNS_FOR:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This item is being promoted right now. Reload it in a minute.")
+    if field_notes.awaits_indexing(item) and not unfinished:
+        return {
+            "status": "promoted", "item_id": item_id, "edge_id": None,
+            "authority_level": item["session_context"]["promotion"]["authority_level"],
+            "conflict_detected": False, "conflict_id": None, "searchable": await make_searchable(item),
+        }
+    if item["review_status"] != "pending" and not unfinished:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Item already has review_status='{item['review_status']}'.",
         )
-    _refuse_raised_deviation(item)
+    _refuse_settled_elsewhere(item)
 
     asset_id = item.get("asset_id")
     if not asset_id:
@@ -325,6 +401,20 @@ async def promote_quarantine_item(
 
     ctx = item.get("session_context") or {}
     document_id = ctx.get("document_id") or f"PROMOTED-{item_id}"
+    # Repeating a promotion keeps its first time: the edge's id is made from it, so the edge is found, not doubled.
+    now = as_utc(item["reviewed_at"]) if unfinished else datetime.now(UTC)
+    now_iso = now.isoformat()
+    graph = GraphService(driver)
+
+    async def release_claim():
+        # No fact stands, so the item goes back to the queue rather than reading promoted. Only this promotion's own
+        # claim: a second try at this can come after somebody else has promoted the item.
+        await undo(lambda: asyncio.to_thread(
+            lambda: db.table("quarantine_items").update({
+                "review_status": "pending", "reviewer_id": None, "reviewed_at": None,
+            }).eq("item_id", item_id).eq("review_status", "promoted").eq("reviewed_at", now_iso).execute()
+        ), item_id=item_id)
+
     if ctx.get("document_id"):
         # A superseded source stays superseded: promoting its leftover item wrote an open, verified
         # edge citing it, and it counted as compliance evidence again.
@@ -332,39 +422,45 @@ async def promote_quarantine_item(
             lambda: db.table("documents").select("status").eq("document_id", document_id).execute()
         )
         if source.data and source.data[0].get("status") == "superseded":
+            if unfinished:  # the first try may have written the fact after the source was replaced
+                await graph.close_validity_windows_for_document(document_id, datetime.now(UTC))
+                await release_claim()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Its source document '{document_id}' has been superseded. Dispute the item instead.",
             )
-    now = datetime.now(UTC)
-
-    now_iso = now.isoformat()
-    authority_level = allowed_authority(current_user, payload.authority_level)
+    user_id = current_user.get("user_id", "unknown")
+    if unfinished:
+        # What was approved, and by whom, not what this request says: the button that finishes it knows neither.
+        payload = PromoteQuarantineRequest(**ctx["promotion"]["request"])
+        authority_level, approver = ctx["promotion"]["authority_level"], item["reviewer_id"]
+    else:
+        authority_level, approver = allowed_authority(current_user, payload.authority_level), user_id
     # Claim the item before writing the edge. The pending check above is a read, so two promotes,
     # or a promote racing a dispute, each wrote an edge; only the request whose update still finds
     # the item pending goes on.
+    # The approved level is kept on the item: the copy in the search stores is not trusted for it.
+    has_words = bool(field_notes.note_text(item))
+    read = ctx
+    if unfinished:  # of two people finishing it at once, one goes on
+        ctx = changed(ctx, promotion={**ctx["promotion"], "tried_at": datetime.now(UTC).isoformat()})
+        values = {"session_context": ctx}
+    else:
+        ctx = changed(ctx, promotion={
+            "authority_level": authority_level, "searchable": False if has_words else None, "recorded": False,
+            "request": payload.model_dump(),
+        })
+        values = {"review_status": "promoted", "reviewer_id": approver, "reviewed_at": now_iso, "session_context": ctx}
+    # `still`: an answer from the sender that lands now is not overwritten, and is not approved unread.
     claim = await asyncio.to_thread(
-        lambda: db.table("quarantine_items").update({
-            "review_status": "promoted",
-            "reviewer_id": current_user.get("user_id", "unknown"),
-            "reviewed_at": now_iso,
-        }).eq("item_id", item_id).eq("review_status", "pending").execute()
+        lambda: still(db.table("quarantine_items").update(values)
+                      .eq("item_id", item_id).eq("review_status", item["review_status"]), read).execute()
     )
     if not claim.data:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Item was reviewed by someone else first.")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="This item changed or was reviewed by someone else first. Reload it.",
+        )
 
-    async def release_claim():
-        # The edge was not written, so the item goes back to the queue rather than reading promoted.
-        try:
-            await asyncio.to_thread(
-                lambda: db.table("quarantine_items").update({
-                    "review_status": "pending", "reviewer_id": None, "reviewed_at": None,
-                }).eq("item_id", item_id).eq("review_status", "promoted").execute()
-            )
-        except Exception as exc:  # noqa: BLE001 - logged; the original failure is what the caller sees
-            log.error("quarantine.promote_claim_release_failed", item_id=item_id, error=str(exc))
-
-    graph = GraphService(driver)
     try:
         # Ensure Document node exists
         await graph.merge_document_node(document_id, {"authority_level": authority_level, "document_type": payload.document_type})
@@ -381,7 +477,8 @@ async def promote_quarantine_item(
             verification_status="verified",
         )
     except Exception:
-        await release_claim()
+        if not unfinished:  # the first try may have written the edge: the item stays promoted, to be finished later
+            await release_claim()
         raise
     if not edge_result.get("written", True):
         # MATCH found no asset node, so nothing was written; promoted would claim an edge that is not there.
@@ -391,33 +488,22 @@ async def promote_quarantine_item(
             detail=f"Asset '{asset_id}' is not in the knowledge graph, so the item cannot be linked to it.",
         )
 
-    # If conflict detected on the newly promoted edge, insert it
     conflict = edge_result.get("conflict")
-    conflict_id = None
-    if conflict:
-        conflict_row = await asyncio.to_thread(
-            lambda cd=conflict: db.table("knowledge_conflicts").insert({
-                "track": cd["track"],
-                "asset_id": asset_id,
-                "parameter": cd["parameter"],
-                "source_a": cd["source_a"],
-                "source_b": cd["source_b"],
-                "authority_a": cd["authority_a"],
-                "authority_b": cd["authority_b"],
-                "severity": cd["severity"],
-                "status": "pending_moc" if cd["track"] == "engineering" else "open",
-                "sla_deadline": (now + timedelta(hours=cd["sla_hours"])).isoformat(),
-            }).execute()
-        )
-        if conflict_row.data:
-            conflict_id = conflict_row.data[0].get("conflict_id")
-
-    await asyncio.to_thread(
-        lambda: db.table("audit_log").insert({
+    logged = unfinished and (await asyncio.to_thread(
+        lambda: db.table("audit_log").select("details").eq("action", "quarantine_promoted").eq("entity_id", item_id)
+        .order("timestamp", desc=True).limit(1).execute()
+    )).data
+    if logged and not logged[0]["details"].get("conflict_id"):
+        # It had no conflict when it was approved. The one found now is with a later fact, whose promotion filed it.
+        conflict = None
+    conflict_id = conflict_id_of(edge_result["edge_id"]) if conflict else None
+    if not logged:
+        # Before the conflict and its MoC: an approval reads here who caused the change, so neither exists without it.
+        await asyncio.to_thread(lambda: db.table("audit_log").insert({
             "action": "quarantine_promoted",
             "entity_type": "quarantine_item",
             "entity_id": item_id,
-            "performed_by": current_user.get("user_id", "unknown"),
+            "performed_by": approver,
             "details": {
                 "edge_id": edge_result["edge_id"],
                 "asset_id": asset_id,
@@ -426,8 +512,16 @@ async def promote_quarantine_item(
                 "requested_authority_level": payload.authority_level,
                 "notes": payload.notes,
                 "conflict_id": conflict_id,
+                **({"finished_by": user_id} if unfinished else {}),
             },
-        }).execute()
+        }).execute())
+    if conflict:
+        await file_conflict(db, conflict, asset_id, now, edge_id=edge_result["edge_id"])
+
+    ctx = {**ctx, "promotion": {**ctx["promotion"], "recorded": True}}
+    await asyncio.to_thread(
+        lambda: db.table("quarantine_items").update({"session_context": ctx})
+        .eq("item_id", item_id).eq("review_status", "promoted").execute()
     )
 
     # Feed validation corpus — every human promotion is a verified ground truth
@@ -453,6 +547,8 @@ async def promote_quarantine_item(
     if conflict is not None:
         conflicts_open.add(1, {"track": conflict.get("track", "unknown")})
     log.info("quarantine.promoted", item_id=item_id, asset_id=asset_id, edge_id=edge_result["edge_id"])
+    # Last, and before the reply: the host freezes the process once the reply is sent.
+    searchable = await make_searchable({**item, "review_status": "promoted", "session_context": ctx}) if has_words else None
     return {
         "status": "promoted",
         "item_id": item_id,
@@ -460,6 +556,7 @@ async def promote_quarantine_item(
         "authority_level": authority_level,
         "conflict_detected": conflict is not None,
         "conflict_id": conflict_id,
+        "searchable": searchable,
     }
 
 
@@ -486,7 +583,7 @@ async def dispute_quarantine_item(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Item is already '{item['review_status']}', cannot dispute.",
         )
-    _refuse_raised_deviation(item)
+    _refuse_settled_elsewhere(item)
 
     now_iso = datetime.now(UTC).isoformat()
     # Conditional, like promote's claim: a dispute racing a promote must not overwrite it.
@@ -529,23 +626,46 @@ async def dispute_quarantine_item(
     return {"status": "disputed", "item_id": item_id, "reason": reason}
 
 
-@router.post("/quarantine/{item_id}/request-info", summary="Record a reviewer request for more quarantine evidence")
+@router.post("/quarantine/{item_id}/settle-recheck", summary="Settle a brief that was reported as incorrect")
+async def settle_brief_recheck(
+    item_id: QuarantineItemIdDep,
+    payload: SettleRecheckRequest,
+    db: DbDep,
+    driver: Neo4jDep,
+    current_user: dict = Depends(require_role("reliability", "admin")),
+) -> dict:
+    """The reviewer's answer. Naming a cited document as wrong marks the facts it states about the brief's
+    assets as disputed, so they no longer count as verified; naming none records that the brief was right."""
+    await tenant.guard_row(db, current_user, "quarantine_items", item_id)
+    found = await asyncio.to_thread(
+        lambda: db.table("quarantine_items").select("item_id, review_status, session_context").eq("item_id", item_id).execute()
+    )
+    if not found.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Quarantine item '{item_id}' not found")
+    item = found.data[0]
+    if not is_recheck(item):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This item is not a brief recheck.")
+    if item["review_status"] != "pending":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Item is already '{item['review_status']}'.")
+    return await settle_recheck(
+        db, GraphService(driver), item, payload.wrong_document_ids, current_user.get("user_id", "unknown"), payload.note
+    )
+
+
+@router.post("/quarantine/{item_id}/request-info", summary="Ask the person who sent an item for more information")
 async def request_quarantine_info(
     item_id: QuarantineItemIdDep,
     payload: RequestQuarantineInfoRequest,
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> dict:
-    """Asks the person who sent an item for more information. The item stays `pending`, and the note is kept in
-    the audit log.
-
-    shortcut: audit-log-backed, no new review_status. Add one only if reviewers need to see the request
-    in the queue itself.
+    """Asks the person who sent an item for more information. The item stays `pending`. The question waits on
+    their Briefs page (`GET /elicitation/waiting`), and their answer comes back onto the item.
     """
     await tenant.guard_row(db, current_user, "quarantine_items", item_id)
     result = await asyncio.to_thread(
         lambda: db.table("quarantine_items")
-        .select("item_id, review_status, asset_id, work_order_id, input_type")
+        .select("item_id, review_status, asset_id, work_order_id, input_type, submitted_by, session_context")
         .eq("item_id", item_id)
         .execute()
     )
@@ -558,7 +678,12 @@ async def request_quarantine_info(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Item is already '{item['review_status']}', cannot request more information.",
         )
-
+    sender = item.get("submitted_by") or ""
+    if sender == tenant.PIPELINE_SUBMITTER or sender.startswith("service-"):  # the pipeline, or a plant system's connector
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="No person sent this item, so there is nobody to ask.",
+        )
+    await ask_submitter(db, item, current_user.get("user_id", "unknown"), payload.note)
     await asyncio.to_thread(
         lambda: db.table("audit_log").insert({
             "action": "quarantine_info_requested",
@@ -737,15 +862,17 @@ async def _blast_count(graph: GraphService, document_id: str | None) -> int:
         return 0
 
 
-async def _resolve_moc_conflict(
-    db, driver, conflict_id, approved_by: str, now: datetime, now_iso: str
-) -> None:
+async def _resolve_moc_conflict(db, driver, moc: dict, approved_by: str, now: datetime, now_iso: str) -> None:
     """Close the superseded edge's validity window and mark the linked conflict resolved.
 
     Shared by the MoC webhook and the in-app approve endpoint so the graph mutation
     (close old edge → resolve conflict) lives in exactly one place. No-ops when the MoC
     has no linked conflict or the conflict/edge can't be found.
+
+    The approver's name goes on the MoC before anything else, while it is still undecided. From then on it cannot be
+    rejected (`_decide_moc`), only finished: a rejection arriving at the same moment was recorded, and the old value closed.
     """
+    conflict_id = moc.get("conflict_id")
     if not conflict_id:
         return
     conflict_result = await asyncio.to_thread(
@@ -755,8 +882,23 @@ async def _resolve_moc_conflict(
         return
     conflict = conflict_result.data[0]
     old_edge_id = (conflict.get("source_a") or {}).get("edge_id")
-    if old_edge_id:
-        await GraphService(driver).close_validity_window(old_edge_id, now)
+    new_document = (conflict.get("source_b") or {}).get("document_id")
+    graph = GraphService(driver)
+    if (
+        old_edge_id and new_document and conflict.get("status") != "resolved"
+        and await graph.is_fact_disputed(new_document, conflict.get("asset_id"), conflict.get("parameter"))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A reviewer has marked what {new_document} says as wrong since. Reject this change instead.",
+        )
+    begun = {"approved_by": approved_by, "approved_at": now_iso}
+    claim = await asyncio.to_thread(
+        lambda: db.table("moc_items").update(begun).eq("moc_id", moc["moc_id"]).eq("status", moc["status"]).execute()
+    )
+    if not claim.data:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This MoC was decided by someone else first. Reload it.")
+    moc.update(begun)  # what `_record_decision` puts back if the last step fails
     await asyncio.to_thread(
         lambda: db.table("knowledge_conflicts").update({
             "status": "resolved",
@@ -764,6 +906,47 @@ async def _resolve_moc_conflict(
             "resolved_at": now_iso,
         }).eq("conflict_id", str(conflict_id)).execute()
     )
+    if old_edge_id:
+        await graph.close_validity_window(old_edge_id, now)
+
+
+async def _reopen_moc_conflict(db, moc: dict) -> None:
+    """A rejected change leaves its conflict undecided, so it goes back to open. It used to stay
+    "pending MoC" on a MoC nobody could decide again. Shared by the webhook and the in-app reject.
+    An undecided MoC with an approver's name on it is an approval that has begun: it can only be finished."""
+    conflict_id = moc.get("conflict_id")
+    if not conflict_id:
+        return
+    if moc.get("approved_by"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="This change is already being approved. Approve it again to finish.",
+        )
+    await asyncio.to_thread(
+        lambda: db.table("knowledge_conflicts").update({"status": "open"})
+        .eq("conflict_id", str(conflict_id)).eq("status", "pending_moc").execute()
+    )
+
+
+async def _record_decision(db, moc: dict, values: dict, audit: dict) -> None:
+    """The decision and its audit row together. The reason is kept only in that row, so when it cannot be written
+    the MoC goes back to being undecided and the person can send the same decision again."""
+    await _decide_moc(db, moc, values)
+    try:
+        await asyncio.to_thread(lambda: db.table("audit_log").insert(audit).execute())
+    except Exception:
+        await undo(lambda: asyncio.to_thread(
+            lambda: db.table("moc_items").update({k: moc.get(k) for k in values})
+            .eq("moc_id", moc["moc_id"]).eq("status", values["status"]).execute()
+        ), moc_id=moc["moc_id"])
+        raise
+
+
+async def _change_rejected(db, conflict_id: str) -> bool:
+    """Whether every change (MoC) raised for this conflict was rejected, and there was at least one."""
+    found = await asyncio.to_thread(
+        lambda: db.table("moc_items").select("status").eq("conflict_id", conflict_id).execute()
+    )
+    return bool(found.data) and all(m["status"] == "rejected" for m in found.data)
 
 
 # A decided MoC stays decided: a rejection by the plant's MoC system cannot be approved in-app.
@@ -774,10 +957,13 @@ async def _decide_moc(db, moc: dict, values: dict) -> None:
     """Record the decision only if the MoC still has the status it was read with. An in-app approval and
     the plant system's rejection arriving together each passed the final-state check, and the later one
     overwrote a decision already made."""
-    done = await asyncio.to_thread(
-        lambda: db.table("moc_items").update(values)
-        .eq("moc_id", moc["moc_id"]).eq("status", moc["status"]).execute()
-    )
+    def decide():
+        query = db.table("moc_items").update(values).eq("moc_id", moc["moc_id"]).eq("status", moc["status"])
+        if values["status"] == "rejected":  # not over an approval that has begun (`_resolve_moc_conflict`)
+            query = query.is_("approved_by", "null")
+        return query.execute()
+
+    done = await asyncio.to_thread(decide)
     if not done.data:
         log.error("moc.decided_concurrently", moc_id=moc["moc_id"], attempted=values["status"])
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This MoC was decided by someone else first. Reload it.")
@@ -846,7 +1032,7 @@ async def receive_moc_webhook(
     """
     Receives MoC resolution from the plant's EAM/SAP MoC system.
     On approval: closes old validity window, promotes new fact to canonical, clears conflict.
-    On rejection: logs outcome, keeps conflict open.
+    On rejection: logs outcome and the optional `reason`, puts the conflict back to open.
 
     Authenticated by HMAC (`verify_moc_webhook`), not by a user token, and exempt from OPA for that
     reason. `approved_by` is only trustworthy because the body is signed, so the signature cannot
@@ -867,6 +1053,7 @@ async def receive_moc_webhook(
     moc_id = payload.get("moc_id")
     resolution_status = payload.get("status")  # "approved" or "rejected"
     approved_by = payload.get("approved_by", "webhook")
+    reason = str(payload.get("reason") or "")[:2000] or None
 
     if not moc_id or resolution_status not in ("approved", "rejected"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payload must include moc_id and status (approved|rejected)")
@@ -889,24 +1076,25 @@ async def receive_moc_webhook(
     if resolution_status == "approved" and conflict_id:
         # Close the superseded edge and resolve the conflict (shared with in-app approve), before
         # the status: a failure here leaves the MoC undecided, so the plant's retry completes it.
-        await _resolve_moc_conflict(db, driver, conflict_id, approved_by, now, now_iso)
+        await _resolve_moc_conflict(db, driver, moc, approved_by, now, now_iso)
+    elif resolution_status == "rejected":
+        await _reopen_moc_conflict(db, moc)
 
-    await _decide_moc(db, moc, {
+    await _record_decision(db, moc, {
         "status": resolution_status,
         "approved_by": approved_by if resolution_status == "approved" else None,
         "approved_at": now_iso if resolution_status == "approved" else None,
         "webhook_received_at": now_iso,
+    }, {
+        "action": "moc_webhook_received",
+        "entity_type": "moc_item",
+        "entity_id": moc_id,
+        "performed_by": approved_by,
+        "details": {
+            "resolution_status": resolution_status, "reason": reason,
+            "conflict_id": str(conflict_id) if conflict_id else None,
+        },
     })
-
-    await asyncio.to_thread(
-        lambda: db.table("audit_log").insert({
-            "action": "moc_webhook_received",
-            "entity_type": "moc_item",
-            "entity_id": moc_id,
-            "performed_by": approved_by,
-            "details": {"resolution_status": resolution_status, "conflict_id": str(conflict_id) if conflict_id else None},
-        }).execute()
-    )
 
     log.info("moc.webhook_received", moc_id=moc_id, status=resolution_status)
     return {"status": "received", "moc_id": moc_id, "resolution": resolution_status}
@@ -987,24 +1175,51 @@ async def get_moc_item(
         "draft_content": moc.get("description"),
         "draft": moc.get("draft"),
         "draft_generated_at": moc.get("draft_generated_at"),
+        "requested_by_me": (
+            moc.get("status") not in MOC_FINAL_STATES
+            and await _requested_change(db, moc, current_user.get("user_id", "unknown"))
+        ),
+        "decision": await _moc_decision(db, moc_id) if moc.get("status") in MOC_FINAL_STATES else None,
     }
 
 
-# Where the audit log says who asked for a change: the action, and the detail that names the MoC.
+async def _moc_decision(db, moc_id: str) -> dict | None:
+    """Who decided a MoC, when and why, from the audit log: the table has no column for a reason."""
+    found = await asyncio.to_thread(
+        lambda: db.table("audit_log").select("action, performed_by, details, timestamp")
+        .eq("entity_type", "moc_item").eq("entity_id", moc_id)
+        .in_("action", ["moc_approved", "moc_rejected", "moc_webhook_received"])
+        .order("timestamp", desc=True).limit(1).execute()
+    )
+    if not found.data:
+        return None
+    row = found.data[0]
+    details = row.get("details") or {}
+    names = await display_names(db, [row.get("performed_by")])
+    return {
+        "by": readable_signer(names, row.get("performed_by")),
+        "at": row.get("timestamp"),
+        "reason": details.get("reason") or details.get("note"),
+        "withdrawn": bool(details.get("withdrawn")),
+    }
+
+
+# Where the audit log says who asked for a change: the action, the detail that names it, and the MoC's column for that.
 _MOC_REQUESTS = (
-    ("document_supersede_requested", "moc_id"),
-    ("document_superseded", "moc_created"),
-    ("deviation_flag_resolved", "moc_id"),
+    ("document_supersede_requested", "moc_id", "moc_id"),
+    ("document_superseded", "moc_created", "moc_id"),
+    ("deviation_flag_resolved", "moc_id", "moc_id"),
+    ("quarantine_promoted", "conflict_id", "conflict_id"),
 )
 
 
-async def _requested_change(db, moc_id: str, user_id: str) -> bool:
-    """Whether this person asked for the change the MoC covers."""
+async def _requested_change(db, moc: dict, user_id: str) -> bool:
+    """Whether this person asked for the change the MoC covers, or caused it by promoting the source behind it."""
     def lookup() -> bool:
         return any(
             db.table("audit_log").select("performed_by").eq("action", action).eq("performed_by", user_id)
-            .eq(f"details->>{key}", moc_id).limit(1).execute().data
-            for action, key in _MOC_REQUESTS
+            .eq(f"details->>{key}", str(moc[column])).limit(1).execute().data
+            for action, key, column in _MOC_REQUESTS if moc.get(column)
         )
 
     return await asyncio.to_thread(lookup)
@@ -1021,7 +1236,8 @@ async def approve_moc_item(
     """In-app MoC sign-off — engineer/admin authority. Marks the
     MoC approved, closes the superseded edge's validity window, and resolves the linked
     engineering-track conflict. Same effect as an approved MoC webhook, human-initiated.
-    The person who asked for the change cannot approve it (403), except in the demo login.
+    The person who asked for the change, or promoted the source that caused it, cannot approve it (403), except in
+    the demo login.
     """
     approver = current_user.get("user_id", "unknown")
     note = (payload or {}).get("note")
@@ -1036,7 +1252,7 @@ async def approve_moc_item(
     if moc.get("status") in MOC_FINAL_STATES:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"MoC already {moc['status']}.")
     # The demo is one shared login on showcase records, so a visitor may walk both steps.
-    if not tenant.is_demo_user(current_user) and await _requested_change(db, moc_id, approver):
+    if not tenant.is_demo_user(current_user) and await _requested_change(db, moc, approver):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You asked for this change, so someone else has to approve it.",
@@ -1046,19 +1262,63 @@ async def approve_moc_item(
     now_iso = now.isoformat()
     # Effects first, status last: approved first left a MoC whose edge never closed and whose
     # retry was refused as "already approved". Both effects are safe to repeat.
-    await _resolve_moc_conflict(db, driver, moc.get("conflict_id"), approver, now, now_iso)
-    await _decide_moc(db, moc, {"status": "approved", "approved_by": approver, "approved_at": now_iso})
-    await asyncio.to_thread(
-        lambda: db.table("audit_log").insert({
-            "action": "moc_approved",
-            "entity_type": "moc_item",
-            "entity_id": moc_id,
-            "performed_by": approver,
-            "details": {"note": note, "conflict_id": str(moc.get("conflict_id")) if moc.get("conflict_id") else None},
-        }).execute()
-    )
+    await _resolve_moc_conflict(db, driver, moc, approver, now, now_iso)
+    await _record_decision(db, moc, {"status": "approved", "approved_by": approver, "approved_at": now_iso}, {
+        "action": "moc_approved",
+        "entity_type": "moc_item",
+        "entity_id": moc_id,
+        "performed_by": approver,
+        "details": {"note": note, "conflict_id": str(moc.get("conflict_id")) if moc.get("conflict_id") else None},
+    })
     log.info("moc.approved", moc_id=moc_id, approver=approver)
     return {"status": "approved", "moc_id": moc_id}
+
+
+@router.post("/moc/{moc_id}/reject", summary="Reject a MoC in-app, or withdraw your own")
+async def reject_moc_item(
+    moc_id: str,
+    db: DbDep,
+    payload: RejectMocRequest,
+    current_user: dict = Depends(require_role("engineer", "reliability", "admin")),
+) -> dict:
+    """Refuse a change, with a reason: the old value stands. Same effect as a rejection from the plant's
+    MoC system: the MoC is final, and its conflict goes back to open so it can be closed.
+
+    The person who asked for the change may withdraw it, unlike approving it: a refusal makes nothing
+    canonical, so it needs no second person. A reliability engineer may only withdraw their own (approving
+    and rejecting other people's changes needs engineer or admin).
+    """
+    user_id = current_user.get("user_id", "unknown")
+    await tenant.guard_row(db, current_user, "moc_items", moc_id)
+    moc_result = await asyncio.to_thread(
+        lambda: db.table("moc_items").select("moc_id, status, conflict_id, approved_by").eq("moc_id", moc_id).execute()
+    )
+    if not moc_result.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"MoC '{moc_id}' not found")
+    moc = moc_result.data[0]
+    if moc.get("status") in MOC_FINAL_STATES:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"MoC already {moc['status']}.")
+    withdrawn = await _requested_change(db, moc, user_id)
+    if not withdrawn and not tenant.has_role(current_user, "engineer", "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Rejecting someone else's change needs the engineer or admin role.",
+        )
+
+    # The conflict first, like an approval: a failure leaves the MoC undecided and the retry completes it.
+    await _reopen_moc_conflict(db, moc)
+    await _record_decision(db, moc, {"status": "rejected"}, {
+        "action": "moc_rejected",
+        "entity_type": "moc_item",
+        "entity_id": moc_id,
+        "performed_by": user_id,
+        "details": {
+            "reason": payload.reason, "withdrawn": withdrawn,
+            "conflict_id": str(moc["conflict_id"]) if moc.get("conflict_id") else None,
+        },
+    })
+    log.info("moc.rejected", moc_id=moc_id, rejected_by=user_id, withdrawn=withdrawn)
+    return {"status": "rejected", "moc_id": moc_id}
 
 
 @router.post("/moc/{moc_id}/draft", dependencies=[Depends(demo_llm_budget)], summary="Draft the document changes for a MoC")

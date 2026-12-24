@@ -2,6 +2,8 @@
 Vector store service — Qdrant client wrapper (Layer 11: Semantic Retrieval).
 """
 
+import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import structlog
@@ -20,6 +22,14 @@ from api.config import Settings
 from api.services import tenant
 
 log = structlog.get_logger(__name__)
+
+# In words: about 512 tokens a chunk, with 50 words shared by neighbours.
+_CHUNK_WORDS, _CHUNK_OVERLAP = 400, 50
+
+
+def chunk_words(text: str) -> list[str]:
+    words = text.split()
+    return [" ".join(words[i: i + _CHUNK_WORDS]) for i in range(0, len(words), _CHUNK_WORDS - _CHUNK_OVERLAP)]
 
 
 class VectorStoreService:
@@ -62,6 +72,48 @@ class VectorStoreService:
             collection_name=collection,
             points=[PointStruct(id=point_id, vector=vector, payload=payload)],
         )
+
+    async def index_document(
+        self,
+        collection: str,
+        document_id: str,
+        text: str,
+        embed: Callable[[str], Awaitable[list[float]]],
+        *,
+        asset_id: str | None,
+        authority_level: int,
+        **extra: Any,
+    ) -> int:
+        """Chunk, embed and store one approved text; returns the number of chunks. Point ids are derived from
+        the document id, so a repeat overwrites. `extra` goes into the payload."""
+        chunks = chunk_words(text)
+        for idx, chunk in enumerate(chunks):
+            vector = await embed(chunk)
+            if not vector:
+                log.warning("index_vectors.embed_failed", document_id=document_id, chunk=idx,
+                            hint="Jina and Ollama both unreachable: check JINA_API_KEY and OLLAMA_BASE_URL")
+                # Raise so the caller retries. Skipping the chunk let the pipeline report `complete` with zero
+                # vectors: shift_log.txt lost semantic search on the 2026-09-13 reload from one transient Jina
+                # failure, and nothing downstream could tell.
+                raise RuntimeError(f"embedding failed for {document_id} chunk {idx}")
+            await self.upsert(
+                collection=collection,
+                point_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{document_id}:{idx}")),
+                vector=vector,
+                payload={
+                    "document_id": document_id,
+                    "asset_id": asset_id,
+                    "chunk_index": idx,
+                    "authority_level": authority_level,
+                    "is_quarantine": False,
+                    # Mirrors the vault status so retrieval can drop superseded chunks without a
+                    # DSQL round-trip per hit. Flipped by POST /documents/{id}/supersede.
+                    "status": "active",
+                    "text": chunk,
+                    **extra,
+                },
+            )
+        return len(chunks)
 
     async def mark_superseded(self, collection: str, document_id: str) -> None:
         """

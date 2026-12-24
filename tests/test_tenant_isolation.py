@@ -214,6 +214,8 @@ MUST_SCOPE = [
     # The feed, its summary and every filter go through this one builder.
     ("routers/events.py", "_events_query"),
     ("routers/elicitation.py", "trigger_elicitation"),
+    ("routers/elicitation.py", "_open_interviews"),
+    ("services/info_requests.py", "waiting_for"),
     ("routers/elicitation.py", "create_offboarding_programme"),
     ("routers/elicitation.py", "list_offboarding_programmes"),
     ("routers/assets.py", "list_assets"),
@@ -599,6 +601,12 @@ class _Redis:
         self.expired += 1
 
 
+async def test_only_a_demo_sign_in_has_a_share_of_alerts():
+    from api.dependencies import demo_visitor
+
+    assert await demo_visitor(REAL, _visitor()) is None and await demo_visitor(DEMO, _visitor())
+
+
 async def test_the_demo_budget_counts_only_the_demo_role_and_stops_at_the_cap():
     from api.dependencies import demo_llm_budget
     from fastapi import HTTPException
@@ -782,6 +790,7 @@ async def test_demo_uploads_fail_closed_and_promote_fails_open_when_redis_is_dow
 
 def test_every_upload_and_promote_route_carries_its_demo_cap():
     from api.dependencies import (
+        demo_alerts_cap,
         demo_answer_cap,
         demo_bulk_cap,
         demo_export_cap,
@@ -797,10 +806,12 @@ def test_every_upload_and_promote_route_carries_its_demo_cap():
     assert carrying(demo_upload_cap) == {
         ("POST", "/documents/ingest"), ("POST", "/elicitation/{work_order_id}/voice"),
         ("POST", "/documents/upload-link"), ("POST", "/elicitation/upload-link"),
+        ("POST", "/events/deviation-flag/{item_id}/photo"),
     }
     assert carrying(demo_promote_cap) == {("POST", "/governance/quarantine/{item_id}/promote")}
     assert carrying(demo_answer_cap) == {("POST", "/elicitation/offboarding/{session_id}/responses")}
     assert carrying(demo_bulk_cap) == {("POST", "/assets/bulk")}
+    assert carrying(demo_alerts_cap) == {("POST", "/alerts/device")}
     assert carrying(demo_search_cap, {"GET"}) == {("GET", "/search/"), ("GET", "/search/assets/{asset_id}")}
     assert carrying(demo_export_cap) == {("POST", "/documents/{document_id}/redacted")}
 

@@ -209,6 +209,9 @@ How the results are combined is in [BACKEND.md](./BACKEND.md#search).
 | `kairos:dedup:{event type}:{id}` | Drops a repeated event | 10 minutes |
 | `kairos:brief_pending:…` | Remembers the brief waiting for late data, so a new report replaces it | The wait, plus a minute |
 | `kairos:login_fail:…` | Counts failed logins | 15 minutes |
+| `kairos:push:devices` | The browsers that switched alerts on, and whose they are | 30 days without a visit, or until it refuses an alert |
+| `kairos:push:sent:{brief}` | One alert per brief | A day |
+| `kairos:push:demo_hour:{hour}` | The demo account's brief alerts this hour | An hour |
 | `kairos:demo_cap:…`, `kairos:demo_budget:…` | Limits what demo visitors can do | An hour or a day |
 | `kairos:events:…` | A short trace of events. Nothing reads it | The last 1,000 |
 

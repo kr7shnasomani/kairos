@@ -10,6 +10,7 @@ import { RCA_PRESETS } from "@/lib/rca";
 import type { BriefSource, RcaPack } from "@/lib/types";
 import { HypothesesPanel } from "./_components/hypotheses-panel";
 import { InvestigationCard } from "./_components/investigation-card";
+import { OperatingConditionsCard } from "./_components/operating-conditions-card";
 import { PendingMocNotice, ResultHeader } from "./_components/result-header";
 import { SupportingDocs } from "./_components/supporting-docs";
 import { TimelineCard } from "./_components/timeline-card";
@@ -215,7 +216,10 @@ function RcaResult({ pack }: { pack: RcaPack }) {
           />
           {/* The facts stay visible on a refusal: only the model's hypotheses are withheld. */}
           <div className="grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
-            <div className="min-w-0"><TimelineCard pack={pack} /></div>
+            <div className="min-w-0 space-y-6">
+              <TimelineCard pack={pack} />
+              <OperatingConditionsCard conditions={pack.operating_conditions} />
+            </div>
             <div className="min-w-0"><SupportingDocs docs={docs} /></div>
           </div>
         </>
@@ -237,6 +241,7 @@ function RcaResult({ pack }: { pack: RcaPack }) {
             <div className="min-w-0 space-y-6">
               <InvestigationCard steps={pack.investigation ?? []} />
               <TimelineCard pack={pack} />
+              <OperatingConditionsCard conditions={pack.operating_conditions} />
               <SupportingDocs docs={docs} />
             </div>
             {pack.synthesis_available && (

@@ -26,10 +26,21 @@ def escalate_overdue() -> dict:
 
 
 async def _escalate() -> dict:
+    import redis.asyncio as aioredis
+
     from api.cloud import connect
+    from api.config import Settings
+    from api.services.push import alert_overdue
     from api.services.sla_service import SLAService
 
     db = connect()
     result = await SLAService.check_and_escalate(db)
+    if assets := result.pop("asset_ids"):
+        settings = Settings()
+        redis = aioredis.from_url(settings.REDIS_URL)
+        try:
+            result["alerts_sent"] = await alert_overdue(redis, settings, db, assets)
+        finally:
+            await redis.aclose()
     log.info("sla_escalation.ran", **result)
     return result

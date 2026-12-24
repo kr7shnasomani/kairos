@@ -7,7 +7,7 @@
 // closed app or a refused tag cannot lose it (lib/voice-notes.ts).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { VoiceRecorder } from "@/components/voice-recorder";
-import { UnsentVoiceNotes } from "@/components/unsent-voice-notes";
+import { DeviceDraft, UnsentVoiceNotes } from "@/components/unsent-voice-notes";
 import { getToken, submitVoiceNote, tokenUserId } from "@/lib/api";
 import { VOICE_NOTES_CHANGED, VOICE_NOTE_SENT, growNote, removeNote, saveNote, savedNotes, submitNote, type SentNote } from "@/lib/voice-notes";
 import { Button } from "@/components/ui";
@@ -54,6 +54,10 @@ function Capture({ target, children, onRecordAnother, onSaved }: Props & { onSav
   // Read when the page opens: a session that ends during a recording must not leave it without an owner.
   const [author] = useState(() => tokenUserId(getToken()));
   const saved = useRef<Promise<Copy> | null>(null);
+  const [draft, setDraft] = useState("");
+  const latestDraft = useRef("");
+  /** The whole recording while it is on screen: the last words of the draft arrive after it. */
+  const finished = useRef<Blob | null>(null);
   // The recorder calls back with the function it was given when recording began; the tag may be typed since.
   const latestTarget = useRef(target);
   useEffect(() => { latestTarget.current = target; }, [target]);
@@ -100,10 +104,19 @@ function Capture({ target, children, onRecordAnother, onSaved }: Props & { onSav
     return () => window.removeEventListener("beforeunload", ask);
   }, [unsaved]);
 
+  function drafted(text: string) {
+    latestDraft.current = text;
+    setDraft(text);
+    if (finished.current) store(finished.current);
+  }
+
   function record(next: Blob | null) {
+    finished.current = next;
     setBlob(next);
     setUnsaved(false);
     if (next) return store(next);
+    latestDraft.current = "";
+    setDraft("");
     void saved.current?.then(({ id }) => (id === null ? undefined : removeNote(id))).catch(() => {});
     saved.current = null;
     onSaved(null);
@@ -115,8 +128,9 @@ function Capture({ target, children, onRecordAnother, onSaved }: Props & { onSav
     const copy = (async (): Promise<Copy> => {
       const { id } = (await before) ?? NO_COPY;
       try {
-        if (id !== null && (await growNote(id, audio, latestTarget.current))) return { id, whole: true };
-        return { id: await saveNote(audio, latestTarget.current, author), whole: true };
+        const words = latestDraft.current || undefined;
+        if (id !== null && (await growNote(id, audio, latestTarget.current, words))) return { id, whole: true };
+        return { id: await saveNote(audio, latestTarget.current, author, words), whole: true };
       } catch {
         return { id, whole: false };
       }
@@ -131,6 +145,7 @@ function Capture({ target, children, onRecordAnother, onSaved }: Props & { onSav
 
   async function submit() {
     if (!blob || !target) return;
+    finished.current = null; // words that arrive from here are too late: the note is on its way
     setStage("submitting");
     try {
       const { id, whole } = (await saved.current) ?? NO_COPY;
@@ -149,7 +164,7 @@ function Capture({ target, children, onRecordAnother, onSaved }: Props & { onSav
       // No copy on the device to send from, so this screen holds the recording: send it straight from here.
       if (res) setUnsaved(true);
       if (tokenUserId(getToken()) !== author) throw new Error("Your session has ended. Sign in again to send it."); // never under someone else's name
-      const direct = await submitVoiceNote(target, blob);
+      const direct = await submitVoiceNote(target, blob, undefined, latestDraft.current || undefined);
       if (id !== null) void removeNote(id).catch(() => {});
       setUnsaved(false);
       setDuplicate(direct.status === "duplicate");
@@ -168,6 +183,8 @@ function Capture({ target, children, onRecordAnother, onSaved }: Props & { onSav
     onSaved(null);
     setUnsaved(false);
     setBlob(null);
+    latestDraft.current = "";
+    setDraft("");
     setError("");
     setStage("record");
   }
@@ -246,7 +263,8 @@ function Capture({ target, children, onRecordAnother, onSaved }: Props & { onSav
     <div className="flex flex-col gap-5">
       {children}
       <div className="flex flex-col items-center gap-6 py-4">
-        <VoiceRecorder onBlob={record} onPart={store} />
+        <VoiceRecorder onBlob={record} onPart={store} onDraft={drafted} />
+        {draft && <DeviceDraft text={draft} />}
         {unsaved && <p role="alert" className="text-center text-body text-danger-ink">{UNSAVED}</p>}
         {blob && (
           <Button variant="primary" onClick={submit} disabled={!target} className="h-[52px] w-full text-subtitle sm:h-10">

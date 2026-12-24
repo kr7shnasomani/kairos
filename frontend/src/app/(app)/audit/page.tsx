@@ -22,6 +22,7 @@ const ACTION_TONE: Record<string, "danger" | "caution" | "verified" | "info" | "
   sla_escalated: "danger",
   quarantine_disputed: "danger",
   asset_alias_rejected: "danger",
+  moc_rejected: "danger",
   // Cross-source clock skew (services/timestamp_alignment.py), a real inconsistency.
   timestamp_drift_detected: "caution",
   attribution_flag: "caution",

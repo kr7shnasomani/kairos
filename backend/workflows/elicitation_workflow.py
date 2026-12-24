@@ -52,9 +52,10 @@ async def generate_interview_questions(params: dict[str, Any]) -> dict[str, Any]
     db = _get_db()
 
     # A retry carries on with the session an earlier attempt opened; each attempt used to add one.
+    # On this asset only: another plant's work order can have the same number.
     session_row = await asyncio.to_thread(
         lambda: db.table("elicitation_sessions").select("session_id")
-        .eq("work_order_id", work_order_id).eq("status", "pending").limit(1).execute()
+        .eq("work_order_id", work_order_id).eq("asset_id", asset_id).eq("status", "pending").limit(1).execute()
     )
     if not session_row.data:
         session_row = await asyncio.to_thread(

@@ -26,6 +26,7 @@ Lambda, search and the background workers on one EC2 server.
 | Lock the [files on S3](./DATABASE.md#files-on-s3) so nobody can delete one, not even the account's owner | It can never be undone. Lock each vault file as it is stored, not the whole bucket: the holding folder has to empty itself |
 | Apply `db/migrations/020_document_hash_per_plant.sql` | Schema change on the live tables, to adapt for DSQL first. Until then, a file a demo visitor uploads first cannot be uploaded to the real plant (409) |
 | Rotate the Qdrant key | Owner does it later |
+| Run the model check once and keep its result (`make model-gate`), then set `MODEL_GATE_ENFORCE=true` | Writes one row to the live audit log. With no run on record, turning it on holds every new document that names a known asset |
 | Move the demo dates before a presentation: `make redate-demo`, then with `APPLY=1` | Writes to the cloud stores |
 | Rewrite stored briefs that still have old body text | Writes to the cloud stores |
 | Delete the empty `kairos_knowledge` collection (Qdrant) and `kairos_events` index (Elasticsearch) | Nothing creates, writes or reads them any more. Harmless if left |
@@ -77,15 +78,15 @@ Where the build still differs from [`ARCHITECTURE.md`](./ARCHITECTURE.md). A lay
 
 | Layer | Gap |
 |---|---|
-| 0 Model safety | The model gate is run by hand (`make model-gate`) and only reports (`MODEL_GATE_ENFORCE=False`) |
+| 0 Model safety | The model gate can block (`MODEL_GATE_ENFORCE`), but is off until a run is on record. It is run by hand (`make model-gate`) |
 | 1 Identity | The plant asset sync reads a sample file; the bulk import is real |
 | 2 Vault | Access tags come from Kairos's own roles, because there is no plant identity system to read |
 | 3 Perception | The custom drawing parser (Path A) is not trained; the vision model (Path B) is used. No layout model |
 | 4 Graph | Timestamp drift is detected and flagged, never corrected, because there is no live historian. `CAUSED_BY` edges are not written |
-| 5 Plant data | The historian is simulated unless `PI_WEBAPI_BASE_URL` is set. OPC-UA, Honeywell and GraphQL are not written |
+| 5 Plant data | The historian is simulated unless `PI_WEBAPI_BASE_URL` is set, so failure analysis shows its readings as simulated and does not use them. OPC-UA, Honeywell and GraphQL are not written |
 | 6 Quarantine | Items have no assigned owner |
-| 7 Governance | The circuit breaker does not consider how mature a deployment is. An overdue item is marked escalated and written to the audit log, but nobody is notified |
-| 8 Events | The 30-day alert-volume gate reports and never blocks. A brief waits in the inbox until its reader opens the page: no email, text or phone notification |
+| 7 Governance | The circuit breaker does not consider how mature a deployment is. |
+| 8 Events | The 30-day alert-volume gate reports and never blocks. Alerts reach a browser that switched them on; an iPhone only when Kairos is on its home screen. No email or text |
 | 10 Attribution | A confirmed failure is recorded but lowers no document's authority |
 | 12 Deployment | Moving between phases is a setting (`KAIROS_PHASE`), not automatic |
 
@@ -135,6 +136,12 @@ The codes in the `tests/test_sec_*.py` headers (H1, M4, L9 and so on) come from 
 - The showcase's Elasticsearch indices live on each machine. After reloading the showcase, copy the two `_demo` indices to the other one.
 - The graph has `Person` and `Organisation` nodes only for documents with text in Elasticsearch. `scripts/backfill_graph_nodes.py` fills gaps after a bulk import.
 - The model extractor can name an asset the page does not mention (`EQ-101`, its own example). A showcase document cannot link to a real asset (`tenant.link_allowed`); a real one still can.
+- Attachments are not scanned for viruses. They are stored, read as text and never run, and a type Kairos cannot read is only named.
+- Replacing an e-mail does not replace its attachments. Each is a document of its own.
+- The transcript written on the device works only in browsers on a computer. No phone browser offers it yet.
+- A connector answer holds at most 50 readings, so a long window is sampled, not complete.
+- A fact marked as disputed, in a recheck or by closing a rejected change, cannot be put back from the website. The audit log keeps the status it had.
+- Two plants that use the same work order number share one open interview: the second job is not asked about while the first is open.
 - A document links only to assets it can resolve on the day it is processed, and nothing relinks it later. Load the asset aliases first.
 
 ---

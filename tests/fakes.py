@@ -3,6 +3,7 @@
 Service-free: fakes only. No stack, no secrets, no network.
 """
 
+import copy
 from types import SimpleNamespace
 
 
@@ -104,3 +105,67 @@ class Scripted:
         self.writes.append((self._table, self._op, self._payload))
         self.filters.append(self._eqs)  # one per write, in step with `writes`
         return SimpleNamespace(data=[dict(self._payload)])
+
+
+class Tables:
+    """A small table store that honours eq (also on `session_context->>key`), like and in_."""
+
+    def __init__(self, **tables):
+        self.tables = {name: copy.deepcopy(rows) for name, rows in tables.items()}
+        self.auth = SimpleNamespace()
+
+    def table(self, name):
+        return TableQuery(self.tables.setdefault(name, []))
+
+
+class TableQuery:
+    def __init__(self, rows):
+        self.rows, self.tests, self.op, self.values = rows, [], "select", None
+
+    @staticmethod
+    def _read(row, column):
+        if "->" not in column:
+            return row.get(column)
+        outer, key = column.replace("->>", "->").split("->")
+        value = (row.get(outer) or {}).get(key)
+        return value if value is None or isinstance(value, str) else str(value).lower()
+
+    def eq(self, column, value):
+        self.tests.append(lambda r: self._read(r, column) == value)
+        return self
+
+    def is_(self, column, _null):
+        return self.eq(column, None)
+
+    def in_(self, column, values):
+        self.tests.append(lambda r: r.get(column) in values)
+        return self
+
+    def like(self, column, pattern):
+        self.tests.append(lambda r: (r.get(column) or "").startswith(pattern.rstrip("*")))
+        return self
+
+    def or_(self, _filter):
+        return self
+
+    def select(self, *_a, **_k):
+        return self
+
+    order = limit = select
+
+    def insert(self, row):
+        self.op, self.values = "insert", {"review_status": "pending", **row}
+        return self
+
+    def update(self, values):
+        self.op, self.values = "update", values
+        return self
+
+    def execute(self):
+        if self.op == "insert":
+            self.rows.append(self.values)
+            return SimpleNamespace(data=[self.values])
+        hits = [r for r in self.rows if all(t(r) for t in self.tests)]
+        for row in hits if self.op == "update" else ():
+            row.update(self.values)
+        return SimpleNamespace(data=copy.deepcopy(hits))

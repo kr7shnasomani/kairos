@@ -6,11 +6,11 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import type { MocItem } from "@/lib/types";
-import { ApiError, getMoc, approveMoc } from "@/lib/api";
+import { ApiError, getMoc, approveMoc, rejectMoc } from "@/lib/api";
 import { capitalize, plainError, relativeTime } from "@/lib/utils";
 import { Button, ButtonLink, Modal, NotFoundState, PageHeader, StatusBadge, BackLink } from "@/components/ui";
 import { Panel } from "@/components/ui-card";
-import { useRole, visibleTo } from "@/components/use-role";
+import { useIsDemo, useRole, visibleTo } from "@/components/use-role";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { BlastRadiusPanel } from "@/components/lazy";
 import { SourceCard } from "../../_components/source-card";
@@ -26,13 +26,16 @@ export default function MocDetailPage() {
   const { id } = useParams<{ id: string }>();
   const role = useRole();
   // Mirrors require_role("engineer", "admin") on POST /governance/moc/{id}/approve.
-  const canApprove = visibleTo(["engineer", "admin"], role);
+  const canDecide = visibleTo(["engineer", "admin"], role);
+  const isDemo = useIsDemo();
   const [moc, setMoc] = useState<MocItem | null>(null);
   const [loadFailed, setLoadFailed] = useState<"missing" | "error" | null>(null);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState("");
+  const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -62,6 +65,25 @@ export default function MocDetailPage() {
     }
   }
 
+  async function handleReject(e: React.FormEvent) {
+    e.preventDefault();
+    if (!moc) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await rejectMoc(moc.moc_id, reason.trim());
+      setMoc({
+        ...moc, status: "rejected",
+        decision: { by: "you", at: new Date().toISOString(), reason: reason.trim(), withdrawn: Boolean(moc.requested_by_me) },
+      });
+    } catch (e) {
+      setError(`Rejection failed. ${e instanceof Error ? plainError(e) : ""}`.trim());
+    } finally {
+      setRejecting(false);
+      setBusy(false);
+    }
+  }
+
   if (loadFailed) {
     return (
       <div className="mx-auto max-w-[1400px]">
@@ -87,6 +109,11 @@ export default function MocDetailPage() {
 
   // Backend lifecycle is draft → pending_approval → approved | rejected.
   const isPending = moc.status !== "approved" && moc.status !== "rejected";
+  // The person who asked for a change may take it back but not approve it; the shared demo login may do both.
+  const mine = Boolean(moc.requested_by_me);
+  const canApprove = canDecide && (!mine || isDemo);
+  const canReject = canDecide || mine;
+  const rejectLabel = mine && !isDemo ? "Withdraw" : "Reject";
   const status = MOC_STATUS[moc.status] ?? { tone: "caution" as const, label: capitalize(moc.status) };
   const subject = moc.parameter ? capitalize(moc.parameter.replace(/_/g, " ")) : moc.description;
   const supersession = moc.kind === "supersession";
@@ -157,12 +184,23 @@ export default function MocDetailPage() {
                     />
                     {error && <p role="alert" className="text-caption text-danger">{error}</p>}
                     <Button variant="primary" onClick={() => setConfirming(true)} disabled={busy} className="text-caption">
-                      {busy ? "Approving…" : "Approve MoC"}
+                      {busy ? "Saving…" : "Approve MoC"}
                     </Button>
+                    <Button onClick={() => setRejecting(true)} disabled={busy} className="border border-line text-caption">{rejectLabel}</Button>
                   </div>
                 </>
               ) : (
-                <p className="mt-2 text-caption text-muted">Approving a change needs the engineer or admin role.</p>
+                <>
+                  <p className="mt-2 text-caption text-muted">
+                    {canDecide ? "You asked for this change, so someone else has to approve it." : "Approving a change needs the engineer or admin role."}
+                  </p>
+                  {error && <p role="alert" className="mt-2 text-caption text-danger">{error}</p>}
+                  {canReject && (
+                    <Button onClick={() => setRejecting(true)} disabled={busy} className="mt-3 w-full border border-line text-caption">
+                      {busy ? "Saving…" : rejectLabel}
+                    </Button>
+                  )}
+                </>
               )}
             </section>
           ) : (
@@ -171,6 +209,22 @@ export default function MocDetailPage() {
               <p className="mt-2 text-caption text-muted">
                 {moc.status === "approved" ? "The new value is canonical and downstream facts are cleared." : "The change was not made; the old value stands."}
               </p>
+              {moc.decision && (
+                <dl className="mt-3 space-y-2 border-t border-line pt-3 text-caption">
+                  {moc.decision.reason && (
+                    <div>
+                      <dt className="font-semibold text-ink">{moc.status === "approved" ? "Note" : "Reason"}</dt>
+                      <dd className="mt-0.5 whitespace-pre-wrap break-words text-ink">{moc.decision.reason}</dd>
+                    </div>
+                  )}
+                  {moc.decision.at && (
+                    <div>
+                      <dt className="font-semibold text-ink">{moc.status === "approved" ? "Approved" : moc.decision.withdrawn ? "Withdrawn" : "Rejected"}</dt>
+                      <dd className="mt-0.5 text-muted">{moc.decision.by ? `By ${moc.decision.by}, ` : ""}{relativeTime(moc.decision.at)}</dd>
+                    </div>
+                  )}
+                </dl>
+              )}
             </div>
           )}
           {moc.conflict_id && (
@@ -192,6 +246,31 @@ export default function MocDetailPage() {
               <Button variant="ghost" onClick={() => setConfirming(false)}>Cancel</Button>
             </div>
           </div>
+        </Modal>
+      )}
+
+      {rejecting && (
+        <Modal title={mine && !isDemo ? "Withdraw this change?" : "Reject this change?"} onClose={() => setRejecting(false)}>
+          <form onSubmit={handleReject} className="flex flex-col gap-3">
+            <p className="text-caption text-muted">
+              The old value stands{moc.conflict_id ? " and the conflict goes back to open" : ""}. This cannot be undone, and it is logged with your reason.
+            </p>
+            <label className="flex flex-col gap-1 text-caption">
+              <span className="font-semibold text-ink">Reason</span>
+              <textarea
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                required
+                rows={3}
+                maxLength={2000}
+                className="resize-y rounded-lg border border-line bg-surface px-2.5 py-2 text-body outline-none focus:border-accent"
+              />
+            </label>
+            <div className="flex items-center gap-2">
+              <Button variant="danger" type="submit" disabled={busy || !reason.trim()}>{busy ? "Saving…" : `${rejectLabel} change`}</Button>
+              <Button variant="ghost" type="button" onClick={() => setRejecting(false)}>Cancel</Button>
+            </div>
+          </form>
         </Modal>
       )}
     </div>

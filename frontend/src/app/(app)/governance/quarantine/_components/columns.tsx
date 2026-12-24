@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { StatusBadge, type TableColumn } from "@/components/ui";
-import type { QuarantineItem, QuarantineStatus } from "@/lib/types";
+import type { BriefRecheck, QuarantineItem, QuarantineStatus } from "@/lib/types";
 import { relativeTime, slaCountdown, triggerLabel } from "@/lib/utils";
 
 /** QuarantineItem re-mapped so it satisfies DataTable's Record constraint
@@ -18,11 +18,15 @@ export const STATUS_META: Record<QuarantineStatus, { tone: "caution" | "verified
 
 /** Rows the extraction pipeline files (`input_type` deviation_flag, but no person raised them). */
 const PIPELINE_SUBMITTER = "extraction_pipeline";
-const isExtraction = (i: Pick<QuarantineItem, "submitted_by">) => i.submitted_by === PIPELINE_SUBMITTER;
+export const isExtraction = (i: Pick<QuarantineItem, "submitted_by">) => i.submitted_by === PIPELINE_SUBMITTER;
 
 /** A deviation a person raised: it is resolved with Resolve deviation, never promoted or disputed. */
 export const isRaisedDeviation = (i: Pick<QuarantineItem, "submitted_by" | "input_type">) =>
   i.input_type === "deviation_flag" && !isExtraction(i);
+
+/** A brief someone reported as incorrect: it is settled with Settle recheck, never promoted or disputed. */
+export const briefRecheck = (i: Partial<Pick<QuarantineItem, "session_context">>): BriefRecheck | null =>
+  i.session_context?.kind === "brief_recheck" ? (i.session_context as unknown as BriefRecheck) : null;
 
 /** The type filter key: extraction rows are their own type, not deviations. */
 export const typeKey = (i: Pick<QuarantineItem, "submitted_by" | "input_type">) =>
@@ -35,7 +39,8 @@ const EXTRACTION_KINDS: Array<[prefix: string, label: string]> = [
 ];
 
 /** What the row is, in plant terms: the extraction kind for pipeline rows, the input type otherwise. */
-export function kindLabel(i: Pick<QuarantineItem, "submitted_by" | "input_type" | "content">): string {
+export function kindLabel(i: Pick<QuarantineItem, "submitted_by" | "input_type" | "content"> & Partial<Pick<QuarantineItem, "session_context">>): string {
+  if (briefRecheck(i)) return "Brief Recheck";
   if (!isExtraction(i)) return triggerLabel(i.input_type);
   return EXTRACTION_KINDS.find(([prefix]) => i.content.startsWith(prefix))?.[1] ?? "Extraction";
 }

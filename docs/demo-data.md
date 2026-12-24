@@ -50,6 +50,8 @@ and signing in again does not get around it.
 | Searches | 300 | 1,500 |
 | Quarantine approvals, interview answers, masked exports (each) | 60 | 300 |
 | Equipment imports, up to 50 rows each | 10 | 50 |
+| Visits with alerts switched on | 120 | 1,500 |
+| Brief alerts to devices | | 60 for all visitors together |
 
 **Statistics:** a demo action never feeds the circuit breaker or the model check (`tenant.feeds_statistics`).
 

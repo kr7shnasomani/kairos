@@ -34,6 +34,31 @@ log = structlog.get_logger(__name__)
 _NIM_IMAGE_SIZE_LIMIT = 180_000  # base64 chars
 
 
+def clean_photo(data: bytes) -> bytes | None:
+    """A phone photo as a plain JPEG, or None when the bytes are not a JPEG, PNG or WebP picture of a sane size.
+
+    Drawn onto an empty picture, so nothing the camera wrote beside the pixels (place, device, time,
+    comments) comes along.
+    """
+    from PIL import Image, ImageOps
+
+    from api.services.ocr import MAX_RASTER_PIXELS  # call time: ocr imports this module
+
+    try:
+        img = Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP"))
+        if img.width * img.height > MAX_RASTER_PIXELS:  # from the header, before decoding
+            return None
+        upright = ImageOps.exif_transpose(img).convert("RGB")
+    except Exception as exc:  # noqa: BLE001 - Pillow raises many kinds for a broken file
+        log.info("image_utils.not_a_photo", error=str(exc))
+        return None
+    clean = Image.new("RGB", upright.size)
+    clean.paste(upright)
+    out = io.BytesIO()
+    clean.save(out, format="JPEG", quality=85)
+    return out.getvalue()
+
+
 def shrink_image_for_nim(img_bytes: bytes) -> tuple[bytes, str] | None:
     """
     Re-encode an oversized image to fit the NIM inline base64 ceiling.

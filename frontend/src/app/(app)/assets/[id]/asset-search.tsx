@@ -5,7 +5,7 @@ import { useId, useState } from "react";
 import { AuthorityBadge, Button } from "@/components/ui";
 import { searchAsset, type AssetSearchHit } from "@/lib/api";
 import { plainError } from "@/lib/utils";
-import type { CopilotAnswer } from "@/lib/copilot";
+import { disputedValues, type CopilotAnswer } from "@/lib/copilot";
 import { RouteLink } from "@/components/route-link";
 
 export function AssetSearch({ assetId }: { assetId: string }) {
@@ -59,7 +59,7 @@ export function AssetSearch({ assetId }: { assetId: string }) {
         {hits && hits.length === 0 && <p className="mt-3 text-caption text-muted">No documents for {assetId} match that query.</p>}
         {hits && hits.length > 0 && (pendingMoc ?? []).length > 0 && (
           <p role="alert" className="mt-3 rounded-lg border border-[color-mix(in_srgb,var(--caution)_45%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_10%,var(--surface))] px-3 py-2 text-caption text-caution-ink">
-            Change under review: {(pendingMoc ?? []).map((m) => `${m.parameter.replaceAll("_", " ")} on ${m.asset_id}`).join(", ")} is awaiting Management of Change sign-off, so these documents may disagree.
+            {disputedValues(pendingMoc ?? [], "on this asset")} These documents may disagree: {(pendingMoc ?? []).map((m) => `${m.parameter.replaceAll("_", " ")} on ${m.asset_id}`).join(", ")}.
           </p>
         )}
         {hits && hits.length > 0 && (

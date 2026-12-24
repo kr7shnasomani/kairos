@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { getArtifactLink } from "@/lib/api";
 import { routeAllowed, useRole } from "./use-role";
 import { LinkArrow } from "@/components/icon";
 import { Modal } from "@/components/ui";
+import { isFieldNote } from "@/lib/utils";
 
 type ArtifactLink = NonNullable<Awaited<ReturnType<typeof getArtifactLink>>>;
 
@@ -39,6 +41,10 @@ export function ViewFileLink({
   const [preview, setPreview] = useState<{ file: ArtifactLink; host: Element } | null>(null);
   const role = useRole();
   if (!role || !routeAllowed("/documents", role)) return null;
+  // An approved field note has words but no stored file: its page shows them.
+  if (isFieldNote(documentId)) {
+    return <Link href={`/documents/${encodeURIComponent(documentId)}`} aria-label={accessibleName} className={className}>Read note</Link>;
+  }
   async function show(host: Element) {
     setStatus("loading");
     const file = await getArtifactLink(documentId, true);

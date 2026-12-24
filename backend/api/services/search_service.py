@@ -13,6 +13,7 @@ import structlog
 
 from api.models.document import SearchResult
 from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts, vault_authority
+from api.services.field_notes import note_rows, without_item
 from api.services.graph import GraphService
 from api.services.llm import LLMService
 from api.services.search_engine import SearchEngineService
@@ -157,10 +158,16 @@ class SearchService:
                 + [h.get("payload", {}).get("document_id") for h in quarantine_raw]
             )
             rows = await document_rows(self.db, all_ids, columns="document_id, file_name, occurred_at, authority_level, status")
+            rows += await note_rows(self.db, all_ids)
             vault = {r["document_id"]: r for r in rows}
             # The level that ranks a hit and clears the safety gate is the vault's, never the index copy's;
             # a hit with no row is unverified. Graph hits keep their edge's own level (Neo4j, not an index).
             levels = vault_authority(rows)
+            # A field note is a source only while its item reads promoted (`note_rows`).
+            withdrawn = without_item(all_ids, rows)
+            es_raw = [h for h in es_raw if h.get("document_id") not in withdrawn]
+            qdrant_raw = [h for h in qdrant_raw if (h.get("payload") or {}).get("document_id") not in withdrawn]
+            graph_raw = [h for h in graph_raw if (h.get("edge") or {}).get("document_id") not in withdrawn]
             es_raw = [
                 {**h, "authority_level": lvl}
                 for h in es_raw

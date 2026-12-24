@@ -1,5 +1,6 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { settleRecheck } from "@/lib/api";
 import type { QuarantineItem } from "@/lib/types";
 import { ActionModals } from "./actions";
 
@@ -8,6 +9,7 @@ vi.mock("@/lib/api", () => ({
   disputeQuarantine: vi.fn(),
   requestQuarantineInfo: vi.fn(),
   resolveDeviationFlag: vi.fn(),
+  settleRecheck: vi.fn().mockResolvedValue({}),
 }));
 
 let demo = false;
@@ -47,5 +49,29 @@ describe("resolve deviation", () => {
     render(<ActionModals item={flag} mode="resolve-deviation" busy={false} canConfirmDeviation onClose={vi.fn()} run={vi.fn()} />);
     expect(screen.getByRole("button", { name: "Confirm deviation" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Not a deviation" })).toBeInTheDocument();
+  });
+});
+
+describe("settle recheck", () => {
+  afterEach(cleanup);
+  const reported = {
+    ...flag,
+    input_type: "field_observation",
+    session_context: { kind: "brief_recheck", brief_id: "B-1", headline: "P-101", reports: [], sources: [{ document_id: "DOC-A", title: "Seal bulletin" }, { document_id: "DOC-B", title: "Manual" }] },
+  } as unknown as QuarantineItem;
+  const run = vi.fn((mutate: () => Promise<unknown>) => void mutate());
+
+  it("marks only the documents the reviewer ticked", () => {
+    render(<ActionModals item={reported} mode="settle-recheck" busy={false} onClose={vi.fn()} run={run} />);
+    expect(screen.getByRole("button", { name: "Mark facts as disputed" })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("Seal bulletin"));
+    fireEvent.click(screen.getByRole("button", { name: "Mark facts as disputed" }));
+    expect(settleRecheck).toHaveBeenLastCalledWith("q-1", ["DOC-A"], undefined);
+  });
+
+  it("can say the brief was right", () => {
+    render(<ActionModals item={reported} mode="settle-recheck" busy={false} onClose={vi.fn()} run={run} />);
+    fireEvent.click(screen.getByRole("button", { name: "The brief was right" }));
+    expect(settleRecheck).toHaveBeenLastCalledWith("q-1", [], undefined);
   });
 });

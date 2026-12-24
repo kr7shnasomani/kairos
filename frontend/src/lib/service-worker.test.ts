@@ -37,13 +37,25 @@ function load(openDelayMs = 0) {
   };
   const fetchMock = vi.fn();
   new Function("self", "caches", "fetch", SRC)(self, caches, fetchMock);
-  const get = (auth: string | null) => {
-    const req = new Request("https://api.test/briefs/", { headers: auth ? { Authorization: auth } : {} });
+  const get = (auth: string | null, path = "/briefs/", cache: RequestCache = "default") => {
+    const req = new Request(`https://api.test${path}`, { headers: auth ? { Authorization: auth } : {}, cache });
     let out: Promise<Response> | undefined;
     handlers.fetch({ request: req, respondWith: (p: Promise<Response>) => { out = p; } });
     return out;
   };
-  return { handlers, stores, fetchMock, get, told };
+  const open = async (path: string) => {
+    const req = new Request(`https://app.test${path}`);
+    Object.defineProperty(req, "mode", { value: "navigate" });
+    let out: Promise<Response> | undefined;
+    handlers.fetch({ request: req, respondWith: (p: Promise<Response>) => { out = p; } });
+    return (await out)!;
+  };
+  const say = async (data: unknown) => {
+    let done: Promise<unknown> | undefined;
+    handlers.message({ data, waitUntil: (p: Promise<unknown>) => { done = p; } });
+    await done;
+  };
+  return { handlers, stores, fetchMock, get, told, open, say };
 }
 
 describe("service worker API cache", () => {
@@ -67,6 +79,52 @@ describe("service worker API cache", () => {
     expect(sw.told).toEqual([{ type: "SAVED_COPY", at: expect.stringMatching(/^\d{4}-/) }]);
     const other = await sw.get(`Bearer ${jwt("b")}`);
     expect((await other!).type).toBe("error");
+  });
+
+  it("gives the saved copy when the signal is too weak to answer, and waits when there is none", async () => {
+    sw.fetchMock.mockResolvedValue(new Response("a-data"));
+    await (await sw.get(`Bearer ${jwt("a")}`))!.text();
+    await new Promise((r) => setTimeout(r, 0));
+    vi.useFakeTimers();
+    try {
+      let reply!: (r: Response) => void;
+      sw.fetchMock.mockImplementation(() => new Promise((r) => { reply = r; }));
+      const weak = sw.get(`Bearer ${jwt("a")}`)!;
+      await vi.advanceTimersByTimeAsync(7000);
+      expect(await (await weak).text()).toBe("a-data");
+      const next = sw.get(`Bearer ${jwt("a")}`)!; // it does not wait as long again
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await (await next).text()).toBe("a-data");
+      const never = sw.get(`Bearer ${jwt("a")}`, "/auth/me")!;
+      await vi.advanceTimersByTimeAsync(7000);
+      reply(new Response("late"));
+      expect(await (await never).text()).toBe("late");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not put a user's data back after their sign-out, when a read was still on its way", async () => {
+    let reply!: (r: Response) => void;
+    sw.fetchMock.mockReturnValue(new Promise((r) => { reply = r; }));
+    const late = sw.get(`Bearer ${jwt("a")}`)!;
+    await sw.say({ type: "LOGOUT" });
+    reply(new Response("a-data"));
+    await late;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sw.stores.get("kairos-data-v3")?.size ?? 0).toBe(0);
+  });
+
+  it("gives no old copy to a read that saves a new one, and says nothing of the profile's age", async () => {
+    const as = `Bearer ${jwt("a")}`;
+    sw.fetchMock.mockImplementation(async () => new Response("a-data"));
+    await sw.get(as);
+    await sw.get(as, "/auth/me");
+    await new Promise((r) => setTimeout(r, 0));
+    sw.fetchMock.mockRejectedValue(new TypeError("offline"));
+    expect((await sw.get(as, "/briefs/", "reload"))!.type).toBe("error");
+    expect(await (await sw.get(as, "/auth/me"))!.text()).toBe("a-data");
+    expect(sw.told).toEqual([]);
   });
 
   it("does not touch requests with no user to key on", () => {
@@ -139,6 +197,60 @@ describe("service worker page shell", () => {
     sw.handlers.message({ data: { type: "SAVE_PAGE", path: "/field/voice" }, waitUntil: (p: Promise<unknown>) => { done = p; } });
     await done;
     expect(await sw.stores.get("kairos-shell-v5")!.get("https://app.test/field/voice")!.clone().text()).not.toContain("new.js");
+  });
+});
+
+describe("briefs and assets nobody opened, without a signal", () => {
+  const INBOX = "/briefs/?unacknowledged_only=false&limit=50&offline_copy=true";
+  async function saved() {
+    const sw = load();
+    sw.fetchMock.mockImplementation(async (r: string | Request) => new Response(
+      typeof r === "string" || r.url.startsWith("https://app.test") ? "<html>page</html>"
+        : r.url.includes("/briefs/") ? JSON.stringify({ briefs: [{ brief_id: "B-1" }], suppressed_held: [{ brief_id: "B-2" }] }) : "{}"));
+    const as = `Bearer ${jwt("a")}`;
+    const signedIn = async () => {
+      for (const path of ["/briefs/saved", "/assets/saved", "/field/deviation"]) await sw.say({ type: "SAVE_PAGE", path });
+      await sw.get(as, INBOX);
+      await sw.get(as, "/assets/P-101");
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    const cut = () => sw.fetchMock.mockRejectedValue(new TypeError("offline"));
+    const to = async (path: string) => (await sw.open(path)).headers.get("location");
+    return { sw, signedIn, cut, to };
+  }
+
+  it("opens the copy on the device, held briefs too, and only for what is there", async () => {
+    const { sw, signedIn, cut, to } = await saved();
+    await signedIn();
+    expect(await to("/briefs")).toBeNull(); // online: always the page itself
+    sw.stores.get("kairos-shell-v5")!.delete("https://app.test/briefs");
+    cut();
+    expect(await to("/briefs")).toBe("https://app.test/briefs/saved");
+    expect(await to("/briefs/B-1")).toBe("https://app.test/briefs/saved?id=B-1");
+    expect(await to("/briefs/B-2")).toBe("https://app.test/briefs/saved?id=B-2");
+    expect(await to("/assets/P-101")).toBe("https://app.test/assets/saved?id=P-101");
+    for (const path of ["/briefs/B-9", "/assets/P-9", "/assets"]) expect(await (await sw.open(path)).text()).toContain("You Are Offline");
+    // Its data says its own age, so the page itself carries none.
+    expect(await (await sw.open("/briefs/saved?id=B-1")).text()).toBe("<html>page</html>");
+    expect(await (await sw.open("/field/deviation")).text()).toContain("data-saved-at");
+  });
+
+  it("prefers the page itself when it was saved later", async () => {
+    const { sw, signedIn, cut } = await saved();
+    await signedIn();
+    await new Promise((r) => setTimeout(r, 5));
+    await sw.open("/briefs/B-1");
+    await new Promise((r) => setTimeout(r, 0));
+    cut();
+    expect(await (await sw.open("/briefs/B-1")).text()).toContain("data-saved-at");
+  });
+
+  it("has nothing to open after a sign-out", async () => {
+    const { sw, signedIn, cut } = await saved();
+    await signedIn();
+    await sw.say({ type: "LOGOUT" });
+    cut();
+    expect(await (await sw.open("/briefs")).text()).toContain("You Are Offline");
   });
 });
 

@@ -550,7 +550,7 @@ class GraphService:
         WHERE r.relationship_type = $relationship_type
           AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
           AND r.document_id <> $new_document_id
-          AND r.verification_status <> 'superseded'
+          AND NOT r.verification_status IN ['superseded', 'disputed']
         RETURN r.edge_id AS edge_id, r.document_id AS document_id,
                r.authority_level AS authority_level, r.confidence AS confidence
         LIMIT 1
@@ -689,6 +689,60 @@ class GraphService:
             result = await session.run(cypher, document_id=document_id, valid_to=valid_to.isoformat())
             record = await result.single()
             return record["closed"] if record else 0
+
+    async def dispute_document_facts(
+        self, document_id: str, asset_ids: list[str], disputed_by: str, *, why: str, relationship_type: str | None = None,
+        take_over: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Mark the open facts `document_id` states about these assets as disputed, on a reviewer's word.
+
+        The window stays open: the document is still in force, but nothing counts these facts as verified
+        any more. Returns each fact with the status it had. `why` is the review item or conflict that decided it:
+        run again for the same one, the facts it marked are returned again, and those disputed for another
+        reason are left out, unless `take_over`: then this reason replaces theirs, and only it can restore them.
+        `relationship_type` keeps it to one kind of fact.
+        """
+        cypher = """
+        MATCH (a:Asset)-[r:KNOWLEDGE_EDGE {document_id: $document_id}]-()
+        WHERE a.asset_id IN $asset_ids
+          AND (coalesce(r.verification_status, '') <> 'disputed' OR r.disputed_for = $why OR $take_over)
+          AND ($relationship_type IS NULL OR r.relationship_type = $relationship_type)
+          AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
+        WITH DISTINCT r, CASE WHEN r.verification_status = 'disputed' THEN r.disputed_was ELSE r.verification_status END AS was
+        SET r.verification_status = 'disputed', r.disputed_was = was, r.disputed_for = $why,
+            r.disputed_by = $disputed_by, r.disputed_at = datetime()
+        RETURN r.edge_id AS edge_id, was
+        """
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(
+                cypher, document_id=document_id, asset_ids=asset_ids, disputed_by=disputed_by, why=why, relationship_type=relationship_type,
+                take_over=take_over,
+            )
+            return [dict(r) async for r in result]
+
+    async def is_fact_disputed(self, document_id: str, asset_id: str, relationship_type: str) -> bool:
+        """Whether this document's open facts of this kind on the asset are all disputed, and there is at least one."""
+        cypher = """
+        MATCH (a:Asset {asset_id: $asset_id})-[r:KNOWLEDGE_EDGE {document_id: $document_id, relationship_type: $relationship_type}]-()
+        WHERE r.valid_to IS NULL OR datetime(r.valid_to) > datetime()
+        RETURN count(r) > 0 AND count(r) = sum(CASE WHEN r.verification_status = 'disputed' THEN 1 ELSE 0 END) AS disputed
+        """
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(cypher, document_id=document_id, asset_id=asset_id, relationship_type=relationship_type)
+            record = await result.single()
+        return bool(record and record["disputed"])
+
+    async def restore_document_facts(self, asset_ids: list[str], *, why: str, still_wrong: list[str]) -> None:
+        """Give back their earlier status to the facts on these assets that `why` had disputed, except those of the
+        documents in `still_wrong`. For an answer that stopped halfway and was then given differently."""
+        cypher = """
+        MATCH (a:Asset)-[r:KNOWLEDGE_EDGE {verification_status: 'disputed', disputed_for: $why}]-()
+        WHERE a.asset_id IN $asset_ids AND NOT r.document_id IN $still_wrong
+        SET r.verification_status = r.disputed_was
+        REMOVE r.disputed_was, r.disputed_for, r.disputed_by, r.disputed_at
+        """
+        async with self.driver.session(database=self.database) as session:
+            await self._write(session, cypher, asset_ids=asset_ids, why=why, still_wrong=still_wrong)
 
     async def get_verified_topology_for_asset(
         self,
@@ -1026,12 +1080,13 @@ class GraphService:
         `last_inspection_date` was always null. (An `Event` node is also written, by
         `merge_event_node`, but it carries no inspection date, so the edge is the source here.)
 
-        Superseded edges are excluded: a retracted inspection must not read as the latest one.
-        An `inspection_complete` Event node is the fallback when no report edge exists.
+        Superseded and disputed edges are excluded: a retracted inspection must not read as the latest one.
+        An `inspection_complete` Event node is the fallback when no report edge counts. The event carries no document,
+        so the newest one up to each report taken back is read as that report's own inspection, and left out.
         """
         cypher = """
         MATCH (a:Asset {asset_id: $asset_id})-[r:KNOWLEDGE_EDGE {relationship_type: 'INSPECTION_RECORD'}]->(:Document)
-        WHERE r.verification_status <> 'superseded'
+        WHERE NOT r.verification_status IN ['superseded', 'disputed']
         RETURN r.valid_from AS inspection_date
         ORDER BY r.valid_from DESC LIMIT 1
         """
@@ -1042,8 +1097,13 @@ class GraphService:
                 # No report was attached to the event, so no edge was written; the event itself
                 # still dates the inspection (the bulk loader and any feed without a document).
                 result = await session.run(
+                    "OPTIONAL MATCH (:Asset {asset_id: $asset_id})-[r:KNOWLEDGE_EDGE {relationship_type: 'INSPECTION_RECORD'}]->(:Document) "
+                    "WITH collect(datetime(r.valid_from)) AS taken_back "
                     "MATCH (e:Event {asset_id: $asset_id, event_type: 'inspection_complete'}) "
-                    "RETURN e.occurred_at AS inspection_date ORDER BY e.occurred_at DESC LIMIT 1",
+                    "WITH taken_back, e ORDER BY datetime(e.occurred_at) DESC "
+                    "WITH taken_back, collect(e.occurred_at) AS dates "
+                    "WITH dates, [t IN taken_back | head([d IN dates WHERE datetime(d) <= t])] AS theirs "
+                    "RETURN head([d IN dates WHERE NOT d IN [x IN theirs WHERE x IS NOT NULL]]) AS inspection_date",
                     asset_id=asset_id,
                 )
                 record = await result.single()

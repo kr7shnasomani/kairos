@@ -7,8 +7,9 @@ import { VoiceNoteCapture } from "./voice-note-capture";
 
 let recorded: (blob: Blob | null) => void;
 let part: (blob: Blob) => void;
+let words: (text: string) => void;
 vi.mock("@/components/voice-recorder", () => ({
-  VoiceRecorder: ({ onBlob, onPart }: { onBlob: typeof recorded; onPart: typeof part }) => { recorded ??= onBlob; part ??= onPart; return <p>Recorder</p>; },
+  VoiceRecorder: ({ onBlob, onPart, onDraft }: { onBlob: typeof recorded; onPart: typeof part; onDraft: typeof words }) => { recorded ??= onBlob; part ??= onPart; words ??= onDraft; return <p>Recorder</p>; },
 }));
 const path = vi.hoisted(() => ({ current: "/field/voice" }));
 vi.mock("next/navigation", () => ({ usePathname: () => path.current }));
@@ -33,6 +34,7 @@ describe("VoiceNoteCapture", () => {
     localStorage.setItem("kairos-token", `h.${btoa(JSON.stringify({ sub: "tech" }))}.s`);
     recorded = undefined as unknown as typeof recorded;
     part = undefined as unknown as typeof part;
+    words = undefined as unknown as typeof words;
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -67,6 +69,19 @@ describe("VoiceNoteCapture", () => {
     view.unmount(); // the app is closed before Stop
     render(<VoiceNoteCapture target="" />);
     expect(await screen.findByText("Not submitted")).toBeInTheDocument();
+  });
+
+  it("shows the draft written on the device as a draft, and keeps its last words with the note", async () => {
+    render(<VoiceNoteCapture target="WO-1" />);
+    act(() => words("seal"));
+    expect(screen.getByText("Draft written on this device")).toBeInTheDocument();
+    expect(screen.getByText(/Not checked/)).toBeInTheDocument();
+    await record();
+    await act(async () => words("seal replaced")); // comes after the recording has stopped
+    await waitFor(() => expect(rows[0].draft).toBe("seal replaced"));
+    expect(rows).toHaveLength(1);
+    await act(async () => recorded(null));
+    expect(screen.queryByText("Draft written on this device")).toBeNull();
   });
 
   it("changes to submitted when a waiting note goes out by itself", async () => {
@@ -304,6 +319,15 @@ describe("VoiceNoteCapture", () => {
     path.current = "/briefs";
     render(<RefusedNotesBanner />);
     expect(await screen.findByRole("alert")).toHaveTextContent("A voice note was not accepted");
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/field/voice");
+    const flag = { id: 2, kind: "flag", flagId: "f", user: "tech", target: "P-9", description: "d", savedAt: new Date().toISOString(), submitted: true, problem: "Not registered" };
+    rows.push(flag as unknown as VoiceNote);
+    act(() => { window.dispatchEvent(new Event(VOICE_NOTES_CHANGED)); });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("2 notes and flags were not accepted"));
+    rows.shift();
+    act(() => { window.dispatchEvent(new Event(VOICE_NOTES_CHANGED)); });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("A deviation flag was not accepted"));
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/field/deviation");
     path.current = "/field/voice";
   });
 });

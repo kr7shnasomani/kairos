@@ -64,7 +64,7 @@ export const ROUTES: Array<[RegExp, Shape]> = [
   [/^\/overview\/coverage$/, { title: "Knowledge Coverage", back: "Overview", blocks: [6, card(2, 140, 218), 6, table(6, 10, 53, 13)] }],
   [/^\/overview\/cross-site$/, { title: "Cross-Site Pattern Alerts", back: "Overview", blocks: [6, note(43, 80), 3, { k: "grid", cols: EVEN, gap: 3, n: 6, lines: 4, h: 182, p: 202 }] }],
   [/^\/overview\/plant-state$/, { title: "Plant Operating State", back: "Overview", blocks: [5, split(ASIDE_300, 5, [card(2, 162, 182), 5, card(6, 297, 540)], [card(8, 329, 300)])] }],
-  [/^\/briefs$/, { title: "Briefs", blocks: [6, filters([[72, 151]]), 4, table(6, 3, 86, 13), 4, table(6, 6, 86, 13)] }],
+  [/^\/briefs(\/saved)?$/, { title: "Briefs", blocks: [6, filters([[72, 151]]), 4, table(6, 3, 86, 13), 4, table(6, 6, 86, 13)] }],
   [/^\/briefs\/[^/]+$/, { ...RECORD, back: "Briefs", badges: 1, blocks: [5, split("lg:grid-cols-[minmax(0,1fr)_340px]", 5, [card(2, 105, 140), 5, card(1, 78), 5, panel(3, 179, 180)], [card(4, 211, 194), 5, panel(6, 324, 334)])] }],
   [/^\/copilot$/, { title: "Copilot", blocks: [{ k: "copilot" }] }],
   [/^\/assets$/, { title: "Assets", actions: [115, 161], blocks: [5, { k: "strip", cols: "sm:grid-cols-[10rem_minmax(0,1fr)]", n: 2, h: 99 }, 4, table(6, 14, 38, 13)] }],

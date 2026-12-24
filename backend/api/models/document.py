@@ -77,6 +77,8 @@ class RCAPackResponse(BaseModel):
     # The agent's lookups in order: tool, args, why, and what it found.
     investigation: list[dict[str, Any]] = Field(default_factory=list)
     supporting_documents: list[dict[str, Any]] = Field(default_factory=list)
+    # Sensor readings before the failure against a normal period; `status` says when there are none or they are simulated.
+    operating_conditions: dict[str, Any] | None = None
     confidence: float | None = None
     refused: bool = False
     synthesis_available: bool = False
@@ -102,6 +104,8 @@ class VaultDocument(BaseModel):
     version_chain: str | None = Field(None, description="document_id this supersedes (new version → old version pointer)")
     superseded_by: str | None = Field(None, description="document_id of the version that replaced this one, on a superseded document")
     asset_links: list[str] = Field(default_factory=list, description="Linked canonical asset IDs")
+    attached_to: str | None = Field(None, description="document_id of the email this file came attached to")
+    attachments: list[dict[str, Any]] = Field(default_factory=list, description="On an email: each attachment's `name`, its `document_id` in the vault, and in `skipped` why it was not read")
     # Layer 2 IAM-derived permission tags, stamped at ingestion. Declared as a
     # `list[str]` before it was ever populated, which could not carry the structured tags the
     # spec describes: {site_id, required_action, classification, ingested_by, derived_from}.
@@ -109,6 +113,9 @@ class VaultDocument(BaseModel):
     # The same test `tenant.guard_document` applies to a demo write, so the page offers the demo
     # account only the actions the API will take.
     showcase: bool = False
+    field_note: dict[str, Any] | None = Field(
+        None, description="On an approved field note (`PROMOTED-` id, no stored file): its text, when it was recorded, who approved it and when",
+    )
 
     @computed_field
     @property
@@ -215,6 +222,25 @@ class PromoteQuarantineRequest(BaseModel):
     # one typed as a procedure satisfied every clause requiring a documented procedure.
     document_type: str = Field("field_observation", description="Type of document for the promoted edge: field_observation, inspection_report, procedure, …")
     notes: str | None = None
+
+
+class RejectMocRequest(BaseModel):
+    """Why a change was refused. Kept in the audit log and shown on the MoC."""
+
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class SettleRecheckRequest(BaseModel):
+    """A reviewer's answer on a brief reported as incorrect. No document named means the brief was right."""
+
+    wrong_document_ids: list[Annotated[str, StringConstraints(max_length=128)]] = Field(default_factory=list, max_length=50)
+    note: str | None = Field(None, max_length=2000)
+
+
+class AnswerInfoRequest(BaseModel):
+    """The submitter's answer to a reviewer's question about their item."""
+
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
 
 class RequestQuarantineInfoRequest(BaseModel):

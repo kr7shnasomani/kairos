@@ -11,10 +11,14 @@ from typing import Any
 
 import structlog
 
+from api.config import Settings, get_settings
+
 log = structlog.get_logger(__name__)
 
 _WEEKS = 4  # week 0 is the current 7 days, weeks 1 to 3 are the baseline
 _MIN_STD = 1.0
+EVERY_CLASS = "All classes"
+_NO_CLASS = "unclassified"  # the gate's name for corpus documents with no asset; linking calls that class "unknown"
 
 
 def _weekly_counts(timestamps: list[str], now: datetime) -> list[int]:
@@ -33,35 +37,48 @@ def _weekly_counts(timestamps: list[str], now: datetime) -> list[int]:
 
 
 class CircuitBreakerService:
-    def __init__(self, db) -> None:
+    def __init__(self, db, settings: Settings | None = None) -> None:
         self.db = db
+        self.settings = settings or get_settings()
+
+    async def _gate_blocked(self) -> frozenset[str]:
+        """
+        The asset classes the extraction model in use may not write to the graph (Layer 0 model gate).
+
+        Decided here, from the setting and the runs as they stand, and never stored with a run: the
+        newest run of *this* model that really reached the model counts. So a candidate's failure
+        blocks nothing, a new model name is not covered by the old one's pass, and a run scored on the
+        regex fallback (SUSPECT) neither blocks nor releases. A later passing run releases by itself.
+
+        Enforcement goes through the circuit breaker because it is already what halts linking per asset
+        class; a second mechanism would be two places to check and two ways to disagree.
+        """
+        if not self.settings.MODEL_GATE_ENFORCE:
+            return frozenset()
+        # An error here is raised: with the gate on, "could not check" must not read as "passed".
+        result = await asyncio.to_thread(
+            lambda: self.db.table("audit_log")
+            .select("details")
+            .eq("action", "model_gate_result")
+            .eq("entity_id", self.settings.NVIDIA_NIM_NER_MODEL)
+            .eq("details->>validity", "VALID")
+            .order("timestamp", desc=True)
+            .limit(1)
+            .execute()
+        )
+        if not result.data:
+            return frozenset({EVERY_CLASS})  # this model has never been through the gate
+        run = result.data[0].get("details") or {}
+        regressed = set(run.get("regressed_asset_classes") or [])
+        named = regressed - {_NO_CLASS}
+        if not run.get("passed") and not named:
+            return frozenset({EVERY_CLASS})  # it did worse, and no class can be singled out
+        return frozenset(named | ({"unknown"} if _NO_CLASS in regressed else set()))
 
     async def model_gate_block(self, asset_class: str) -> bool:
-        """
-        Whether the most recent Layer 0 model gate blocked this asset class.
-
-        Enforcement deliberately routes through the circuit breaker rather than a parallel gate:
-        the breaker is already the thing that halts extraction per asset class and is already
-        consulted by the extraction path, so a second mechanism would mean two places to check and
-        two ways to disagree. The gate only ever publishes `blocked_asset_classes` when
-        `MODEL_GATE_ENFORCE` is on, so this is inert by default.
-        """
-        try:
-            result = await asyncio.to_thread(
-                lambda: self.db.table("audit_log")
-                .select("details")
-                .eq("action", "model_gate_result")
-                .order("timestamp", desc=True)
-                .limit(1)
-                .execute()
-            )
-        except Exception as exc:  # noqa: BLE001 — a reporting lookup must not break extraction
-            log.warning("circuit_breaker.model_gate_lookup_failed", error=str(exc))
-            return False
-        if not result.data:
-            return False
-        blocked = (result.data[0].get("details") or {}).get("blocked_asset_classes") or []
-        return asset_class in blocked
+        """Whether the Layer 0 model gate holds this asset class out of the graph."""
+        blocked = await self._gate_blocked()
+        return asset_class in blocked or EVERY_CLASS in blocked
 
     async def check(self, asset_class: str) -> dict[str, Any]:
         """
@@ -149,7 +166,7 @@ class CircuitBreakerService:
         )
 
     async def get_all_states(self) -> list[dict[str, Any]]:
-        """Current breaker state per asset class with an override inside the `_WEEKS` window.
+        """Current breaker state per asset class with an override inside the `_WEEKS` window, or held by the model gate.
 
         Only the window is read (a whole-table scan hit PostgREST's 1000-row cap), and the
         per-class checks run together rather than one after another.
@@ -161,6 +178,7 @@ class CircuitBreakerService:
             .gte("created_at", window_start)
             .execute()
         )
-        classes = sorted({r["asset_class"] for r in (result.data or []) if r.get("asset_class")})
+        # A class the model gate holds is listed too, or its halt would show nowhere.
+        classes = sorted({r["asset_class"] for r in (result.data or []) if r.get("asset_class")} | await self._gate_blocked())
         checked = await asyncio.gather(*(self.check(ac) for ac in classes))
         return [{**state, "asset_class": ac} for ac, state in zip(classes, checked, strict=True)]

@@ -57,7 +57,7 @@ function toggleContrast() {
 }
 
 /** A labelled on/off switch with a visible thumb, for a settings row. */
-function PillSwitch({ on, onClick, label }: { on: boolean; onClick: () => void; label: string }) {
+export function PillSwitch({ on, onClick, label, disabled }: { on: boolean; onClick: () => void; label: string; disabled?: boolean }) {
   return (
     <button
       type="button"
@@ -65,7 +65,8 @@ function PillSwitch({ on, onClick, label }: { on: boolean; onClick: () => void; 
       aria-checked={on}
       aria-label={label}
       onClick={onClick}
-      className="inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-1 text-caption font-medium text-muted"
+      disabled={disabled}
+      className="inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-1 text-caption font-medium text-muted disabled:opacity-60"
     >
       <span aria-hidden="true" className="tabular w-6 text-right">{on ? "On" : "Off"}</span>
       <span

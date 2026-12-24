@@ -65,6 +65,37 @@ describe("DocumentDetailPage", () => {
     expect(held).toHaveTextContent("has not been indexed or linked");
   });
 
+  it("shows an approved field note as its words and who stands behind them, with no file actions", async () => {
+    vi.mocked(getDocument).mockResolvedValueOnce({
+      data: {
+        document_id: "PROMOTED-1", file_name: "Voice note on EQ-101, 2026-12-03", document_type: "field_observation",
+        authority_level: 4, source_system: "voice_note", vault_url: null, status: "active",
+        ingested_at: "2026-12-04T09:00:00Z", ingested_by: "u-1", ingested_by_name: "Asha", asset_links: ["EQ-101"],
+        field_note: { text: "The seal weeps.", recorded_at: "2026-12-03T21:10:00Z", approved_at: "2026-12-05T08:00:00Z", approved_by: "Ravi", work_order_id: null },
+      },
+      source: "live",
+    });
+    render(await DocumentDetailPage({ params: Promise.resolve({ id: "PROMOTED-1" }) }));
+    expect(screen.getByRole("heading", { name: "Voice note on EQ-101, 2026-12-03" })).toBeInTheDocument();
+    for (const said of ["The seal weeps.", "Asha", "Ravi"]) expect(screen.getByText(said)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Supersede" })).not.toBeInTheDocument();
+  });
+
+  it("lists what came of each file attached to an email, and links a file back to its email", async () => {
+    const { data } = await getDocument("DOC-1");
+    vi.mocked(getDocument).mockResolvedValueOnce({
+      data: { ...data!, attached_to: "DOC-MAIL", attachments: [
+        { name: "seal.pdf", document_id: "DOC-A", skipped: null },
+        { name: "tool.exe", document_id: null, skipped: "this type of file is not read" },
+      ] },
+      source: "live",
+    });
+    render(await DocumentDetailPage({ params: Promise.resolve({ id: "DOC-1" }) }));
+    expect(screen.getByRole("link", { name: "DOC-A" })).toHaveAttribute("href", "/documents/DOC-A");
+    expect(screen.getByText("Not read: this type of file is not read.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Email DOC-MAIL" })).toHaveAttribute("href", "/documents/DOC-MAIL");
+  });
+
   it("sends an unknown document id to the not-found page instead of the error screen", async () => {
     vi.mocked(getDocument).mockRejectedValueOnce(new Error("/documents/DOC-GONE → HTTP 404"));
     await expect(DocumentDetailPage({ params: Promise.resolve({ id: "DOC-GONE" }) })).rejects.toThrow("NEXT_NOT_FOUND");

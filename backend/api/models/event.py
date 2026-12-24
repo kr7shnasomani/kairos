@@ -106,6 +106,8 @@ class DeviationFlagEvent(BaseModel):
     asset_id: str
     description: FreeText
     affected_topology_path: OptionalFreeText = None
+    flag_id: uuid.UUID | None = Field(None, description="Made by the sender. The same flag sent again is filed once")
+    flagged_at: datetime | None = Field(None, description="When it was made, if it waited on the phone (ISO 8601)")
 
     @field_validator("description")
     @classmethod

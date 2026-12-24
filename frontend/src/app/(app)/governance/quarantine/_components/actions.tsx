@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import type { AuthorityLevel, QuarantineItem } from "@/lib/types";
-import { promoteQuarantine, disputeQuarantine, requestQuarantineInfo, resolveDeviationFlag } from "@/lib/api";
+import type { AuthorityLevel, BriefRecheck, QuarantineItem } from "@/lib/types";
+import { promoteQuarantine, disputeQuarantine, requestQuarantineInfo, resolveDeviationFlag, settleRecheck } from "@/lib/api";
 import { Button, Modal } from "@/components/ui";
 import { useIsDemo } from "@/components/use-role";
+import { briefRecheck } from "./columns";
 
-export type ActionMode = "promote" | "dispute" | "request-info" | "resolve-deviation";
+export type ActionMode = "promote" | "dispute" | "request-info" | "resolve-deviation" | "settle-recheck";
 
 const AUTH_LEVELS: AuthorityLevel[] = [1, 2, 3, 4, 5];
 
@@ -15,6 +16,16 @@ const RELATIONSHIPS: Array<[value: string, name: string]> = [
   ["DOCUMENTED_BY", "Documented by"],
   ["INSPECTION_RECORD", "Inspection record"],
 ];
+
+/** `success` may read the reply: a promotion can hold while its words did not reach search. */
+export type Run = <T>(mutate: () => Promise<T>, success: string | ((reply: T) => string), failure: string) => void;
+
+export const NOT_SEARCHABLE = "Promoted, but its words could not be added to search. Open the item and select Add to search.";
+
+export const promoted = (reply: { searchable: boolean | null }) =>
+  reply.searchable === false ? NOT_SEARCHABLE
+  : reply.searchable ? "Promoted to the canonical graph. Search and the Copilot can now find it."
+  : "Promoted to the canonical graph.";
 
 /** Hosts the existing Modal flows; assembles the frozen api.ts payloads — byte-identical to pre-redesign. */
 export function ActionModals({
@@ -32,7 +43,7 @@ export function ActionModals({
   canConfirmDeviation?: boolean;
   onClose: () => void;
   /** Page-owned mutation runner: busy/notice/error/refetch lifecycle. */
-  run: (mutate: () => Promise<unknown>, success: string, failure: string) => void;
+  run: Run;
 }) {
   const id = item.item_id;
   if (mode === "promote") {
@@ -53,7 +64,7 @@ export function ActionModals({
                   document_type: "field_observation",
                   notes: notes || undefined,
                 }),
-              "Promoted to the canonical graph.",
+              promoted,
               "Could not promote this input.",
             )
           }
@@ -94,13 +105,37 @@ export function ActionModals({
       </Modal>
     );
   }
+  const recheck = briefRecheck(item);
+  if (mode === "settle-recheck" && recheck) {
+    return (
+      <Modal title="Settle recheck" onClose={onClose}>
+        <SettleRecheckForm
+          sources={recheck.sources}
+          busy={busy}
+          onCancel={onClose}
+          onSubmit={(wrong, note) =>
+            run(
+              () => settleRecheck(id, wrong, note || undefined),
+              (reply) =>
+                !wrong.length
+                  ? "Recheck settled. The brief was right."
+                  : reply.facts_disputed
+                    ? "Recheck settled. The facts from the documents you named now show as disputed."
+                    : "Recheck settled. The documents you named state no facts about this equipment, so nothing else changed.",
+              "Could not settle the recheck.",
+            )
+          }
+        />
+      </Modal>
+    );
+  }
   return (
     <Modal title="Request information" onClose={onClose}>
       <RequestInfoForm
         busy={busy}
         onCancel={onClose}
         onSubmit={(note) =>
-          run(() => requestQuarantineInfo(id, note), "Request for more information recorded.", "Could not record the request.")
+          run(() => requestQuarantineInfo(id, note), "Question sent. It waits on the sender's Briefs page.", "Could not send the question.")
         }
       />
     </Modal>
@@ -244,6 +279,57 @@ function ResolveDeviationForm({ busy, canConfirm, onCancel, onSubmit }: {
   );
 }
 
+function SettleRecheckForm({ sources, busy, onCancel, onSubmit }: {
+  sources: BriefRecheck["sources"];
+  busy: boolean;
+  onCancel: () => void;
+  onSubmit: (wrongDocumentIds: string[], note: string) => void;
+}) {
+  const [wrong, setWrong] = useState<string[]>([]);
+  const [note, setNote] = useState("");
+  const toggle = (id: string, on: boolean) => setWrong((w) => (on ? [...w, id] : w.filter((d) => d !== id)));
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-caption text-pretty text-muted">
+        {sources.length > 0
+          ? "Tick each document that is wrong about this asset. The facts it gave are marked as disputed and stop counting as verified. The document stays in the vault."
+          : "This brief cited no document, so there are no facts to mark. Record what you found."}
+      </p>
+      {sources.length > 0 && (
+        <fieldset className="flex max-h-60 flex-col overflow-y-auto">
+          <legend className="sr-only">Wrong documents</legend>
+          {sources.map((s) => (
+            <label key={s.document_id} className="flex min-h-11 items-center gap-2 text-caption text-ink sm:min-h-8">
+              <input type="checkbox" checked={wrong.includes(s.document_id)} onChange={(e) => toggle(s.document_id, e.target.checked)} className="size-5 shrink-0 sm:size-4" />
+              <span className="min-w-0 break-words">{s.title}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder="What you found (optional)"
+        aria-label="What you found"
+        maxLength={2000}
+        rows={3}
+        className="resize-y rounded-lg border border-line bg-surface px-2 py-1.5 text-caption outline-none focus:border-accent"
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        {sources.length > 0 && (
+          <Button variant="danger" type="button" disabled={busy || wrong.length === 0} onClick={() => onSubmit(wrong, note)}>
+            {busy ? "Saving…" : "Mark facts as disputed"}
+          </Button>
+        )}
+        <Button variant="ghost" type="button" disabled={busy || wrong.length > 0} onClick={() => onSubmit([], note)}>
+          {sources.length > 0 ? "The brief was right" : "Close the recheck"}
+        </Button>
+        <Button variant="ghost" type="button" onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
 function RequestInfoForm({ busy, onCancel, onSubmit }: {
   busy: boolean;
   onCancel: () => void;
@@ -253,7 +339,7 @@ function RequestInfoForm({ busy, onCancel, onSubmit }: {
   return (
     <form onSubmit={(e) => { e.preventDefault(); onSubmit(note); }} className="flex flex-col gap-2.5">
       <p className="text-caption text-muted">
-        This follow-up is recorded in the audit trail and leaves the item pending for review.
+        The person who sent this sees your question on their Briefs page. The item stays pending, and the answer appears on it.
       </p>
       <textarea
         value={note}
@@ -266,7 +352,7 @@ function RequestInfoForm({ busy, onCancel, onSubmit }: {
       />
       <div className="flex items-center gap-2">
         <Button variant="primary" type="submit" disabled={busy || !note.trim()}>
-          {busy ? "Saving…" : "Record request"}
+          {busy ? "Saving…" : "Send question"}
         </Button>
         <Button variant="ghost" type="button" onClick={onCancel}>Cancel</Button>
       </div>

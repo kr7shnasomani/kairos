@@ -129,13 +129,21 @@ describe("app shell session", () => {
     await waitFor(() => expect(mocks.leaveTo).toHaveBeenCalledWith("/login"));
   });
 
+  it("names deviation flags apart from voice notes", async () => {
+    mocks.pendingWrites.mockResolvedValue(1);
+    mocks.savedNotes.mockResolvedValue([{}, { kind: "flag" }, { kind: "flag" }]);
+    await open();
+    await clickSignOut();
+    expect(await screen.findByRole("dialog", { name: "Not Sent Yet" })).toHaveTextContent("You have 1 set of answers, 1 voice note and 2 deviation flags on this device");
+  });
+
   const fails = () => Promise.reject(new Error("storage"));
   const hangs = () => new Promise(() => {});
   const found = (value: unknown) => () => Promise.resolve(value);
   it.each([
     ["answers fail", fails, found([]), "Kairos could not check this device for unsent answers."],
-    ["notes fail", found(0), fails, "Kairos could not check this device for unsent voice notes."],
-    ["both hang", hangs, hangs, "Kairos could not check this device for unsent answers or voice notes."],
+    ["notes fail", found(0), fails, "Kairos could not check this device for unsent voice notes or deviation flags."],
+    ["both hang", hangs, hangs, "Kairos could not check this device for unsent answers, voice notes or deviation flags."],
     ["answers fail, a note is there", fails, found([{}]), "You have 1 voice note on this device that Kairos does not have yet. Kairos could not check this device for unsent answers."],
   ])("asks before a sign-out when saved work cannot be read: %s", async (_name, answers, notes, text) => {
     mocks.pendingWrites.mockImplementation(answers);
@@ -183,7 +191,9 @@ describe("app shell session", () => {
       value: { controller: scriptURL ? { scriptURL, postMessage } : null, register, addEventListener: listen, removeEventListener: vi.fn(), ready: Promise.resolve({ active: { postMessage } }) }, configurable: true });
     try {
       await open();
-      expect(postMessage).toHaveBeenCalledWith({ type: "SAVE_PAGE", path: "/field/voice" }); // opens without a signal
+      for (const path of ["/field/voice", "/field/deviation", "/briefs/saved", "/assets/saved"]) {
+        expect(postMessage).toHaveBeenCalledWith({ type: "SAVE_PAGE", path }); // opens without a signal
+      }
       expect(register).toHaveBeenCalledWith("/sw.js?api=https%3A%2F%2Fnew.test");
       // Taking over: a replaced worker reloads the page; otherwise the profile is read once more, so it is saved.
       const reads = vi.fn().mockResolvedValue(new Response("{}"));

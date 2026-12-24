@@ -9,6 +9,7 @@ import { BarList } from "@/components/charts/bar-list";
 import { ChartSkeleton } from "@/components/skeleton";
 import { useFetch } from "@/lib/use-fetch";
 import { fmtNum } from "@/lib/format";
+import { label } from "@/lib/labels";
 import { plainError, triggerLabel } from "@/lib/utils";
 
 
@@ -20,11 +21,11 @@ function zTone(e: BreakerRow): "danger" | "caution" | "verified" {
 }
 
 const COLUMNS: TableColumn<BreakerRow>[] = [
-  { key: "asset_class", label: "Asset class", sortable: true, render: (r) => <span className="font-semibold text-ink">{r.asset_class}</span> },
-  { key: "halted", label: "Status", sortable: true, sortValue: (r) => (r.halted ? 1 : 0), render: (r) => <StatusBadge dot tone={r.halted ? "danger" : "verified"}>{r.halted ? "Halted" : "Clear"}</StatusBadge> },
-  { key: "z_score", label: "z-score", sortable: true, sortValue: (r) => r.z_score ?? 0, render: (r) => <span className="tabular" style={{ color: `var(--${zTone(r)})` }}>{fmtNum(r.z_score, 1)}σ</span> },
-  { key: "override_count_7d", label: "Corrections 7d", sortable: true, sortValue: (r) => r.override_count_7d ?? 0, render: (r) => <span className="tabular">{fmtNum(r.override_count_7d)}</span> },
-  { key: "reason", label: "Reason", render: (r) => <span className="block max-w-[220px] truncate text-muted" title={r.reason ?? undefined}>{r.reason ? triggerLabel(r.reason) : "None"}</span> },
+  { key: "asset_class", label: "Asset class", className: "w-[25%]", sortable: true, render: (r) => <span className="font-semibold text-ink">{label(r.asset_class)}</span> },
+  { key: "halted", label: "Status", className: "w-[18%]", sortable: true, sortValue: (r) => (r.halted ? 1 : 0), render: (r) => <StatusBadge dot tone={r.halted ? "danger" : "verified"}>{r.halted ? "Halted" : "Clear"}</StatusBadge> },
+  { key: "z_score", label: "z-score", className: "w-[15%]", sortable: true, sortValue: (r) => r.z_score ?? 0, render: (r) => <span className="tabular" style={{ color: `var(--${zTone(r)})` }}>{fmtNum(r.z_score, 1)}σ</span> },
+  { key: "override_count_7d", label: "Corrections 7d", className: "w-[24%]", sortable: true, sortValue: (r) => r.override_count_7d ?? 0, render: (r) => <span className="tabular">{fmtNum(r.override_count_7d)}</span> },
+  { key: "reason", label: "Reason", render: (r) => <span className="text-muted">{r.reason ? triggerLabel(r.reason) : "None"}</span> },
 ];
 
 export default function CircuitBreakerPage() {
@@ -39,7 +40,7 @@ export default function CircuitBreakerPage() {
     () =>
       [...states]
         .sort((a, b) => (b.z_score ?? 0) - (a.z_score ?? 0))
-        .map((e) => ({ label: e.asset_class, value: e.z_score ?? 0, tone: zTone(e) })),
+        .map((e) => ({ label: label(e.asset_class), value: e.z_score ?? 0, tone: zTone(e) })),
     [states],
   );
 
@@ -97,13 +98,14 @@ export default function CircuitBreakerPage() {
           <p className="mt-2 max-w-[34rem] leading-relaxed">
             A class halts when this week&apos;s reviewer corrections exceed its 3-week baseline by more than 2.0σ, or when the
             latest model gate run regressed on it. New documents of that class still enter the vault but are held out of the
-            graph for review. The halt lifts by itself once the rate falls back.
+            graph for review. The halt lifts by itself once the rate falls back or the model passes, and the held documents
+            are then linked.
           </p>
           {cb && (
             <div className="mt-4 border-t border-line pt-3">
               <p className="text-micro font-semibold uppercase tracking-[0.1em] text-muted">Current posture</p>
               <p className="mt-1.5 font-medium text-ink">
-                {halted.length === 0 ? "No class is held out of the graph." : `${halted.length} asset ${halted.length === 1 ? "class is" : "classes are"} held out of the graph.`}
+                {halted.length === 0 ? "No class is held out of the graph." : halted.some((e) => e.asset_class === "All classes") ? "Every asset class is held out of the graph." : `${halted.length} asset ${halted.length === 1 ? "class is" : "classes are"} held out of the graph.`}
               </p>
             </div>
           )}

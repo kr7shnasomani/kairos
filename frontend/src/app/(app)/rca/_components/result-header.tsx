@@ -2,7 +2,7 @@
 
 import { buttonClass, ConfidenceMeter, StatusBadge } from "@/components/ui";
 import { Card } from "@/components/ui-card";
-import type { PendingMoc } from "@/lib/copilot";
+import { disputedValues, type PendingMoc } from "@/lib/copilot";
 import { label } from "@/lib/labels";
 import type { RcaPack } from "@/lib/types";
 
@@ -69,8 +69,7 @@ export function PendingMocNotice({ items }: { items: PendingMoc[] }) {
     >
       {/* Caution on the title only; the list reads as text, like the timeline-only banner. */}
       <p className="font-semibold text-caution-ink">
-        Change under review: {items.length === 1 ? "a parameter" : "parameters"} on this asset{" "}
-        {items.length === 1 ? "is" : "are"} awaiting Management of Change sign-off. Check any hypothesis that relies on {items.length === 1 ? "it" : "them"}.
+        {disputedValues(items, "on this asset")} Check any hypothesis that relies on {items.length === 1 ? "it" : "them"}.
       </p>
       <ul className="mt-1.5 space-y-0.5">
         {items.map((m) => (

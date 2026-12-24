@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import structlog
 
+from api.services.email_archive import read_email
 from api.services.http import shared_client
 from api.services.image_utils import _NIM_IMAGE_SIZE_LIMIT, shrink_image_for_nim
 
@@ -103,9 +104,6 @@ _SPREADSHEET_MIMES = (
 
 # Email archives: the "scattered across email" corpus in the problem statement.
 _EMAIL_MIMES = ("message/rfc822", "application/mbox", "text/rfc822-headers")
-
-# Headers worth keeping — they carry the personnel/date entities NER looks for.
-_EMAIL_HEADERS = ("Date", "From", "To", "Cc", "Subject")
 
 
 _HIDDEN_OPEN = re.compile(r"<(script|style|head)\b", re.I)
@@ -197,9 +195,10 @@ class OCRService:
 
         # Fast path: email archives (.eml / .mbox) — stdlib parsing, no API cost
         if mime_type in _EMAIL_MIMES:
-            text = self._extract_email(file_bytes)
-            if text:
-                return self._native(text, "email")
+            content = await asyncio.to_thread(read_email, file_bytes, _html_text)
+            if content.text:
+                # Unopened: the pipeline files each one as its own document (`email_archive.file_attachments`).
+                return {**self._native(content.text, "email"), "attachments": content.attachments}
             return self._empty("email_unreadable")
 
         # Fast path: native text from digital PDFs — no API cost
@@ -546,67 +545,6 @@ class OCRService:
             wb.close()
 
         return "\n".join(lines).strip()
-
-    @staticmethod
-    def _extract_email(file_bytes: bytes) -> str:
-        """
-        Extracts headers + plaintext bodies from a .eml or .mbox archive.
-
-        stdlib `email` only — no dependency needed. An mbox is concatenated messages
-        separated by a line starting "From "; splitting on that is the format's own
-        delimiter. Attachments are listed by filename, not decoded: their bytes belong
-        in the vault as their own documents, not inlined into this one's text.
-        """
-        from email import message_from_bytes
-        from email.message import Message
-
-        raw = file_bytes.lstrip()
-        # mbox: split on the "From " line that opens each message.
-        chunks = [c for c in raw.split(b"\nFrom ") if c.strip()] if raw.startswith(b"From ") else [raw]
-
-        def render(msg: Message) -> str:
-            parts: list[str] = []
-            for header in _EMAIL_HEADERS:
-                value = msg.get(header)
-                if value:
-                    parts.append(f"{header}: {value}")
-
-            attachments: list[str] = []
-            bodies: dict[str, list[str]] = {"text/plain": [], "text/html": []}
-            for part in msg.walk() if msg.is_multipart() else [msg]:
-                disposition = str(part.get("Content-Disposition") or "")
-                if "attachment" in disposition:
-                    name = part.get_filename()
-                    if name:
-                        attachments.append(name)
-                    continue
-                if part.get_content_type() in bodies:
-                    payload = part.get_payload(decode=True) or b""
-                    try:
-                        body = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
-                    except LookupError:  # a charset name Python does not know: the text is still there
-                        body = payload.decode("utf-8", errors="replace")
-                    if body.strip():
-                        bodies[part.get_content_type()].append(body.strip())
-
-            # An HTML-only message (most mail clients) used to be filed as its headers alone.
-            if not bodies["text/plain"]:
-                bodies["text/plain"] = [t for t in map(_html_text, bodies["text/html"]) if t]
-            for body in bodies["text/plain"]:
-                parts += ["", body]
-
-            if attachments:
-                parts.append(f"\n[Attachments: {', '.join(attachments)}]")
-            return "\n".join(parts).strip()
-
-        rendered = []
-        for i, chunk in enumerate(chunks):
-            try:
-                rendered.append(render(message_from_bytes(chunk if i == 0 else b"From " + chunk)))
-            except Exception as exc:
-                log.warning("ocr.email_parse_failed", index=i, error=str(exc))
-
-        return "\n\n---\n\n".join(r for r in rendered if r).strip()
 
     def _to_images(self, file_bytes: bytes, mime_type: str) -> list[tuple]:
         """Returns list of (image_bytes, mime) — one per page for PDFs, one for images."""

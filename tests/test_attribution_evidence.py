@@ -226,7 +226,7 @@ def test_the_readings_after_a_repair_are_compared_with_those_from_before_the_fai
     async def coverage(_self, _asset):
         return {"has_direct_sensors": True, "sensor_tags": ["VT-1"]}
 
-    def query(_url, params, **_k):
+    async def query(_url, params, **_k):
         windows.append((params["from"][:10], params["to"][:10]))
         values = before if len(windows) == 1 else after
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": [{"value": v} for v in values], "mock": False})
@@ -234,7 +234,7 @@ def test_the_readings_after_a_repair_are_compared_with_those_from_before_the_fai
     monkeypatch.setattr("api.services.ot_coverage.OtCoverageService.asset_coverage", coverage)
     monkeypatch.setattr(attribution, "_db", lambda: None)
     monkeypatch.setattr(attribution, "_repair_times", lambda *_a: (opened, repaired, again))
-    monkeypatch.setattr(attribution.httpx, "get", query)
+    monkeypatch.setattr("api.services.ot_readings.shared_client", lambda: SimpleNamespace(get=query))
     out = attribution._check_telemetry_baseline("P-1", "OLD", "NEW")
     assert windows == [("2026-10-06", "2026-10-21"), ("2026-11-08", "2026-11-20")]
     assert (out["conclusive"], out["failed"]) == (failed is not None, bool(failed))

@@ -16,6 +16,7 @@ from api.dependencies import BriefIdDep, CurrentUserDep, DbDep, RedisDep, Settin
 from api.models.brief import BriefFeedback
 from api.services import tenant
 from api.services.brief_engine import distinct_sources
+from api.services.brief_recheck import queue_recheck
 from api.services.event_bus import EventBusService, governor_exempt
 from api.services.identity import display_names, readable_signer
 from api.services.metrics import governor_suppressed
@@ -219,6 +220,7 @@ async def get_my_briefs(
     settings: SettingsDep,
     unacknowledged_only: bool = Query(True),
     limit: int = Query(10, ge=1, le=50),
+    offline_copy: bool = Query(False, description="Saved on the device to read without a signal: nobody has seen it, so nothing counts against the hour"),
 ) -> dict:
     """Your briefs, plus the ones for your whole site. At most six an hour are delivered to one person; the rest
     are listed in `suppressed_held`. Permit briefs always come through.
@@ -276,7 +278,7 @@ async def get_my_briefs(
     frozen_page = page["frozen_page"]
     suppressed_count = page["suppressed_count"]
 
-    if suppressed_count:
+    if suppressed_count and not offline_copy:
         # The governor is applied here, at inbox read, so this is where the dashboard's
         # `kairos_governor_suppressed_total` is counted (it used to sit in an uncalled helper).
         governor_suppressed.add(suppressed_count, {"reason": "plant_state" if plant_suppressed else "rate_ceiling"})
@@ -292,7 +294,7 @@ async def get_my_briefs(
     # record_push_once is idempotent per brief_id, so re-opening the inbox (a page
     # refresh) never re-pushes already-delivered briefs — otherwise simply viewing
     # your briefs twice would exhaust the ceiling and suppress your own inbox.
-    for b in delivered:
+    for b in [] if offline_copy else delivered:
         if not _outside_push_window(b, now):
             await bus.record_push_once(user_id, b["brief_id"])
 
@@ -578,13 +580,17 @@ async def submit_feedback(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> dict:
-    """Stores a person's rating of a brief. `incorrect` also starts a new check of the documents it cited."""
+    """Stores a person's rating of a brief. `incorrect` also puts the brief and the documents it cited in the
+    review queue, one item per brief, for a reviewer to settle."""
     user_id = current_user.get("user_id", "")
     await tenant.guard_row(db, current_user, "briefs", brief_id)
     # Same visibility rule as reading the brief: feedback on a brief you cannot open is a 404.
     found = await asyncio.to_thread(
         lambda: db.table("briefs")
-        .select("brief_id, recipient_user_id, requires_countersignature")
+        .select(
+            "brief_id, recipient_user_id, requires_countersignature, headline, sources, asset_id, work_order_id, "
+            "ptw_id, trigger_event_id"
+        )
         .eq("brief_id", brief_id)
         .limit(1)
         .execute()
@@ -607,44 +613,25 @@ async def submit_feedback(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief {brief_id} not found.")
         raise
 
+    recheck_item_id = None
     if payload.rating == "incorrect":
-        # Before the reply: work left running after it is lost on a host that freezes between requests.
-        await _recheck_brief_sources(brief_id, user_id, db)
+        try:
+            recheck_item_id = await queue_recheck(db, found.data[0], user_id, payload.notes)
+            await asyncio.to_thread(
+                lambda: db.table("audit_log").insert({
+                    "action": "confidence_recheck_queued",
+                    "entity_type": "brief",
+                    "entity_id": brief_id,
+                    "performed_by": user_id,
+                    "details": {"item_id": recheck_item_id, "asset_id": found.data[0].get("asset_id")},
+                }).execute()
+            )
+        except Exception as exc:
+            # Said, not swallowed: the page tells the reporter that a recheck is queued.
+            log.error("brief.recheck_failed", brief_id=brief_id, error=str(exc))
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Your rating is saved, but the recheck could not be queued. Try again.",
+            ) from exc
 
-    return {"status": "received", "brief_id": brief_id, "rating": payload.rating}
-
-
-async def _recheck_brief_sources(brief_id: str, submitted_by: str, db) -> None:
-    """
-    Fetches source document IDs from the brief and queues a confidence
-    recheck entry in audit_log. Task 16 attribution worker reads these entries and applies
-    the actual Neo4j edge confidence adjustment.
-    """
-    from datetime import datetime
-    try:
-        result = await asyncio.to_thread(
-            lambda: db.table("briefs").select("sources, asset_id").eq("brief_id", brief_id).limit(1).execute()
-        )
-        if not result.data:
-            return
-        brief_row = result.data[0]
-        sources = brief_row.get("sources") or []
-        doc_ids = [s["document_id"] for s in sources if isinstance(s, dict) and s.get("document_id")]
-
-        await asyncio.to_thread(
-            lambda: db.table("audit_log").insert({
-                "action": "confidence_recheck_queued",
-                "entity_type": "brief",
-                "entity_id": brief_id,
-                "performed_by": submitted_by,
-                "details": {
-                    "reason": "incorrect_feedback",
-                    "source_document_ids": doc_ids,
-                    "asset_id": brief_row.get("asset_id"),
-                    "queued_at": datetime.now(UTC).isoformat(),
-                },
-            }).execute()
-        )
-        log.info("brief.confidence_recheck_queued", brief_id=brief_id, doc_count=len(doc_ids))
-    except Exception as e:
-        log.error("brief.recheck_task_failed", brief_id=brief_id, error=str(e))
+    return {"status": "received", "brief_id": brief_id, "rating": payload.rating, "recheck_item_id": recheck_item_id}

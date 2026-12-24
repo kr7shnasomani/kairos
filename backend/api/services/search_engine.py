@@ -4,6 +4,7 @@ Handles tag number, part number, document ID, and regulatory clause lookup.
 """
 
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
@@ -59,6 +60,29 @@ class SearchEngineService:
             if not exists:
                 await self.client.indices.create(index=index_name, body=mapping)
                 log.info("elasticsearch.index_created", index=index_name)
+
+    async def index_document(
+        self, document_id: str, text: str, *, showcase: bool, asset_id: str | None, title: str,
+        document_type: str, authority_level: int,
+    ) -> None:
+        """Store one document's full text for keyword search. The id is the document's, so a repeat overwrites."""
+        await self.ensure_indices()
+        if showcase:
+            await self.ensure_demo_indices()
+        await self.client.index(
+            index=tenant.store_for(self.settings.ELASTICSEARCH_INDEX_DOCUMENTS, demo=showcase),
+            id=document_id,
+            document={
+                "document_id": document_id,
+                "asset_id": asset_id,
+                "title": title,
+                "content": text,
+                "document_type": document_type,
+                "authority_level": authority_level,
+                "status": "active",
+                "ingested_at": datetime.now(UTC).isoformat(),
+            },
+        )
 
     async def search(
         self,

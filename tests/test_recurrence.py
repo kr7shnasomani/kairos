@@ -23,7 +23,7 @@ def test_brief_vector_search_uses_the_documents_collection():
             return [0.0]
 
     engine = BriefEngine.__new__(BriefEngine)
-    engine.settings, engine.vector, engine.llm = Settings(), _Vector(), _Llm()
+    engine.settings, engine.vector, engine.llm, engine.db = Settings(), _Vector(), _Llm(), None
 
     hits = asyncio.run(engine._vector_search("failure SEAL-FAIL", "EQ-1"))
 

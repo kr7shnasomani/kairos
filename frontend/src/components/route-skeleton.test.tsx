@@ -37,8 +37,9 @@ describe("route skeletons", () => {
     const pages = routes();
     const wrong = files().flatMap((f, i) => {
       const { title, back } = shapeFor(pages[i]);
-      // The brief's header is in its own component.
-      const source = readFileSync(join(APP, f), "utf8") + (pages[i] === "/briefs/X-1" ? readFileSync(join(__dirname, "brief-detail.tsx"), "utf8") : "");
+      // The header of a brief and of an asset is in a component of its own.
+      const own = pages[i] === "/briefs/X-1" ? join(__dirname, "brief-detail.tsx") : /^\/assets\/(X-1|saved)$/.test(pages[i]) ? join(APP, "assets", "[id]", "asset-view.tsx") : null;
+      const source = readFileSync(join(APP, f), "utf8") + (own ? readFileSync(own, "utf8") : "");
       const named = !title || title === "Copilot" || source.includes(`title="${title}"`);
       const linked = back ? source.includes(`>${back}</BackLink>`) : !source.includes("<BackLink");
       return named && linked ? [] : [pages[i]];

@@ -33,6 +33,7 @@ from api.models.document import (
 from api.routers.assets import scoped_asset
 from api.services import tenant
 from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts, vault_authority
+from api.services.field_notes import approved_hits, note_rows
 from api.services.graph import GraphService
 from api.services.llm import (
     SAFETY_CRITICAL_CATEGORIES,
@@ -42,10 +43,11 @@ from api.services.llm import (
     rca_refusal,
     valid_citations,
 )
+from api.services.ot_readings import operating_conditions
 from api.services.rca_agent import RcaAgent
 from api.services.search_engine import SearchEngineService
 from api.services.search_service import SearchService
-from api.services.timeline import merge_timeline, rca_window_end
+from api.services.timeline import as_utc, merge_timeline, rca_window_end
 from api.services.topology import fixture_document_ids, fixture_exclusions, trusted_topology
 from api.services.vector_store import VectorStoreService
 
@@ -70,7 +72,7 @@ def parse_as_of(value: str | None) -> datetime | None:
 
 async def pending_moc_warnings(db, sources: list[dict]) -> list[dict]:
     """
-    Open engineering-track conflicts awaiting MoC resolution for any asset cited in an answer.
+    Engineering-track conflicts nobody has settled yet, for any asset cited in an answer.
 
     ARCHITECTURE.md Layer 7 and Flow C both require it: while a parameter conflict is in the MoC
     queue the canonical graph is deliberately NOT updated, so an answer drawn from that asset is
@@ -87,7 +89,8 @@ async def pending_moc_warnings(db, sources: list[dict]) -> list[dict]:
         conflicts = await asyncio.to_thread(
             lambda: db.table("knowledge_conflicts")
             .select("conflict_id, asset_id, parameter, severity, sla_deadline")
-            .eq("status", "pending_moc")
+            # `open` too: a rejected change puts the conflict back to open, and the sources still disagree.
+            .eq("track", "engineering").in_("status", ["open", "pending_moc"])
             .in_("asset_id", asset_ids)
             .execute()
         )
@@ -345,6 +348,7 @@ async def _site_visible(results: list, db, user: dict | None) -> tuple[list, dic
     """
     doc_ids = [r.document_id for r in results if r.document_id]
     rows = await document_rows(db, doc_ids, "document_id, vault_url, access_tags") if doc_ids else []
+    rows += await note_rows(db, doc_ids)
     vault = {row["document_id"]: row.get("vault_url") for row in rows}
     pinned = site_scope(user, None) if user else None
     if pinned is None:
@@ -644,6 +648,8 @@ async def generate_rca_pack(
 
     It reads `Event` nodes (Neo4j), document chunks matching the failure (Qdrant) and the stored events
     (DSQL) in parallel, then asks the model. With no model it returns the timeline and documents.
+    `operating_conditions` is what the asset's verified sensors read in the 7 days before the incident against
+    an earlier normal period. Made-up readings come back as `simulated` and the model never sees them.
     A safety-critical failure code is refused unless confidence >= 0.7 AND a hypothesis cites a verified
     source of authority 3 or better (`llm.rca_refusal`). Every call is written to `audit_log`.
     """
@@ -714,6 +720,9 @@ async def generate_rca_pack(
     # One entry per event, ordered on a UTC clock. DSQL first: its copy carries the description.
     timeline = merge_timeline(db_events, neo4j_events)
 
+    # Reads the sensors while the search and the lookups run, so a slow connector adds no wait of its own.
+    conditions = asyncio.create_task(operating_conditions(db, payload.asset_id, as_utc(payload.incident_date)))
+
     # -- Qdrant semantic search --
     asset_class = (asset_result.data[0].get("equipment_class") or "") if asset_result.data else ""
     embed_query = f"{payload.failure_code} {asset_class}".strip()
@@ -726,6 +735,7 @@ async def generate_rca_pack(
         asset_id=payload.asset_id,
         include_quarantine=payload.include_quarantine,
     )
+    evidence_hits = await approved_hits(db, evidence_hits)
 
     evidence = [
         {
@@ -742,6 +752,7 @@ async def generate_rca_pack(
     # "DOC-9V7Z7YCEEXEC" ids under "Supporting documents". The same rows drop test artifacts
     # before synthesis, so a hypothesis can never rest on a test-suite file.
     doc_rows = await document_rows(db, [e["document_id"] for e in evidence if e.get("document_id")], "document_id, file_name, document_type, authority_level")
+    doc_rows += await note_rows(db, [e["document_id"] for e in evidence])
     file_names = {r["document_id"]: r.get("file_name") for r in doc_rows}
     # The vault's level, not the Qdrant payload's copy: `rca_refusal` trusts it (`corpus.vault_authority`).
     levels = vault_authority(doc_rows)
@@ -759,9 +770,10 @@ async def generate_rca_pack(
         user=current_user, asset_id=payload.asset_id, asset_class=asset_class, site_pin=caller_site,
         include_quarantine=payload.include_quarantine,
     )
-    run = await agent.run(payload.failure_code, payload.incident_date, timeline, evidence)
+    run = await agent.run(payload.failure_code, payload.incident_date, timeline, evidence, conditions)
     timeline, evidence = run["investigation"].timeline, run["investigation"].evidence
     rca_result = run["synthesis"]
+    sensors = await conditions
 
     hypotheses: list = []
     dropped: list = []
@@ -817,6 +829,7 @@ async def generate_rca_pack(
                     "evidence_docs": len(evidence),
                     "hypotheses_count": len(hypotheses),
                     "hypotheses_dropped": len(dropped),
+                    "sensor_readings": sensors["status"],
                     "investigation_steps": [s["tool"] for s in run["investigation"].steps],
                     "refused": refused,
                     "synthesis_available": synthesis_available,
@@ -844,6 +857,7 @@ async def generate_rca_pack(
         hypotheses=hypotheses,
         dropped_hypotheses=dropped,
         investigation=run["investigation"].steps,
+        operating_conditions=sensors,
         supporting_documents=supporting_documents,
         confidence=confidence,
         refused=refused,

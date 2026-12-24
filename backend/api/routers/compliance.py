@@ -115,7 +115,7 @@ WHERE (reg.applies_to_equipment_class IS NULL
   AND {tenant.SITE_PIN_CYPHER}
 OPTIONAL MATCH (a)-[r:KNOWLEDGE_EDGE]->(d:Document)
 WHERE (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
-  AND r.verification_status <> 'superseded'
+  AND NOT r.verification_status IN ['superseded', 'disputed']
   AND (reg.requires_document_type IS NULL
        OR d.document_type IN reg.requires_document_type)
 WITH reg, a,

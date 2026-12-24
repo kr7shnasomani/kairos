@@ -244,6 +244,69 @@ describe("RcaPage", () => {
     expect(screen.getByText("18 Jun 2021, 06:12 UTC")).toBeInTheDocument();
   });
 
+  const sensors = (over: object) => ({
+    status: "read", tags_not_read: 0, source_documents: ["DOC-PID"], unverified_topology_present: false,
+    before: { from: "2026-11-13T00:00:00Z", to: "2026-11-20T00:00:00Z" },
+    normal: { from: "2026-10-21T00:00:00Z", to: "2026-11-05T00:00:00Z" },
+    tags: [{
+      tag: "VT-1", shift: "above", unanswered: [],
+      before: { count: 50, mean: 6.02, min: 5.9, max: 6.1, first: "2026-11-19T20:00:00Z", last: "2026-11-19T23:50:00Z" },
+      normal: { count: 50, mean: 2.02, min: 1.9, max: 2.1, first: "2026-10-21T00:00:00Z", last: "2026-10-21T04:00:00Z" },
+    }],
+    ...over,
+  }) as RcaPack["operating_conditions"];
+
+  it("shows what the sensors read before the failure against a normal period, with the times and the drawing", async () => {
+    mocks.getRcaPack.mockResolvedValue({ ...rcaFor("P-101", "SEAL-FAIL"), operating_conditions: sensors({}) });
+    render(<RcaPage />);
+    await assemble();
+    expect(await screen.findByRole("heading", { name: "Operating conditions" })).toBeInTheDocument();
+    for (const said of ["VT-1", "Average 6.02", "Average 2.02", "Above its normal range", "DOC-PID"]) expect(screen.getByText(said)).toBeInTheDocument();
+    expect(screen.getByText(/50 readings, 19 Nov, 20:00 UTC to 19 Nov, 23:50 UTC/)).toBeInTheDocument();
+    expect(screen.queryByText("Simulated")).not.toBeInTheDocument();
+  });
+
+  it("labels made-up readings as simulated and draws no conclusion from them", async () => {
+    mocks.getRcaPack.mockResolvedValue({ ...rcaFor("P-101", "PSV-RELIEF"), operating_conditions: sensors({ status: "simulated", tags: [{ ...sensors({})!.tags[0], shift: null }] }) });
+    render(<RcaPage />);
+    await assemble();
+    expect(await screen.findByText("Simulated")).toBeInTheDocument();
+    expect(screen.getByText(/were not used in the analysis/)).toBeInTheDocument();
+    expect(screen.queryByText("Above its normal range")).not.toBeInTheDocument();
+  });
+
+  it("tells a sensor the historian did not answer for from one with no readings", async () => {
+    const tag = { tag: "VT-1", shift: null, before: null, normal: null, unanswered: ["normal" as const] };
+    mocks.getRcaPack.mockResolvedValue({ ...rcaFor("P-101", "SEAL-FAIL"), operating_conditions: sensors({ tags: [tag] }) });
+    render(<RcaPage />);
+    await assemble();
+    expect(await screen.findByText("No readings")).toBeInTheDocument();
+    expect(screen.getByText("The historian did not answer")).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ status: "no_coverage" }, /No verified drawing shows a sensor/],
+    [{ status: "no_coverage", unverified_topology_present: true }, /no engineer has verified them yet/],
+    [{ status: "unavailable" }, /did not answer in time/],
+  ])("says why there are no readings: %o", async (over, reason) => {
+    mocks.getRcaPack.mockResolvedValue({ ...rcaFor("P-101", "SEAL-FAIL"), operating_conditions: sensors({ ...over, tags: [] }) });
+    render(<RcaPage />);
+    await assemble();
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+  });
+
+  it("still warns after the change was rejected, without claiming a sign-off is awaited", async () => {
+    mocks.getRcaPack.mockResolvedValue({
+      ...rcaFor("P-101", "SEAL-FAIL"),
+      pending_moc: [{ conflict_id: "C-1", asset_id: "P-101", parameter: "relief_setpoint", severity: "major", moc_id: "MOC-7", moc_status: "rejected" }],
+    } satisfies RcaPack);
+    render(<RcaPage />);
+    await assemble();
+    const banner = await screen.findByTestId("pending-moc-banner");
+    expect(banner).toHaveTextContent("Sources disagree on a parameter on this asset. The proposed change was rejected");
+    expect(banner).not.toHaveTextContent("sign-off");
+  });
+
   it("discloses a pending MoC on the asset", async () => {
     mocks.getRcaPack.mockResolvedValue({
       ...rcaFor("P-101", "SEAL-FAIL"),

@@ -5,7 +5,9 @@ Publishes to Redis Streams for async brief generation.
 """
 
 import asyncio
+import hashlib
 import re
+import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
@@ -20,6 +22,7 @@ from api.config import settings as app_settings
 from api.dependencies import (
     CurrentUserDep,
     DbDep,
+    DemoVisitorDep,
     ElasticsearchDep,
     Neo4jDep,
     QdrantDep,
@@ -27,6 +30,7 @@ from api.dependencies import (
     RedisDep,
     SettingsDep,
     demo_llm_budget,
+    demo_upload_cap,
     require_role,
     site_scope,
 )
@@ -43,13 +47,21 @@ from api.models.event import (
     WorkOrderEvent,
 )
 from api.routers.briefs import _brief_recipients, _may_read, _sign_acknowledgment
+from api.s3_storage import StorageApiError
 from api.services import tenant
 from api.services.brief_engine import BriefEngine, raised_deviation_open
 from api.services.event_bus import EventBusService
 from api.services.identity import display_name, display_names
+from api.services.image_utils import clean_photo
+from api.services.push import alert_released, note_visitor
+from api.services.review_items import changed, still
+from api.services.timeline import phone_time
+from api.services.uploads import ReceivedFileDep
 from api.utils.failure_families import failure_family
+from api.utils.undo import undo
 from workers.attribution import evaluate_outcome, previous_work_order
 from workers.brief_assembly import assemble_brief
+from workers.interviews import interview_finished_job
 
 log = structlog.get_logger(__name__)
 router = APIRouter()
@@ -212,6 +224,7 @@ async def ingest_work_order(
     driver: Neo4jDep,
     qdrant: QdrantDep,
     es: ElasticsearchDep,
+    visitor: DemoVisitorDep = None,
 ) -> dict:
     """
     Stores a work order from the maintenance system and prepares a brief for its technician. The same
@@ -220,6 +233,8 @@ async def ingest_work_order(
     site_scope(current_user, payload.site_id, write=True)  # a non-admin may only report for their own site
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
+    if visitor:
+        await note_visitor(redis, payload.event_id, visitor)
     tenant.guard_recipient(current_user, payload.assigned_technician_id)
     await tenant.guard_work_order(db, current_user, payload.work_order_id)
     payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
@@ -228,7 +243,10 @@ async def ingest_work_order(
     # Scoped by work_order_id: two *different* work orders on one asset inside the window are
     # two real events, not a duplicate — collapsing them loses the second technician's brief.
     # And by site, here and for permits and alarms: two plants can issue the same number.
-    order_key = f"{payload.site_id}:{payload.work_order_id}"
+    # A closeout is a new fact about the job, not its first report sent again: a quick repair closed
+    # inside the window was dropped, and its work order stayed open for good.
+    finished = bool((payload.close_notes or "").strip())
+    order_key = f"{payload.site_id}:{payload.work_order_id}" + (":closed" if finished else "")
     if await bus.is_duplicate(payload.asset_id, payload.event_type, business_id=order_key):
         log.info("events.work_order_deduplicated", event_id=payload.event_id, asset_id=payload.asset_id)
         return {"status": "deduplicated", "event_id": payload.event_id,
@@ -333,6 +351,15 @@ async def ingest_work_order(
     except Exception as exc:
         log.warning("attribution.enqueue_failed", error=str(exc))
 
+    if finished:
+        try:
+            interview_finished_job.delay({
+                "site_id": payload.site_id, "asset_id": payload.asset_id,
+                "work_order_id": payload.work_order_id, "failure_code": payload.failure_code,
+            })
+        except Exception as exc:  # the event is stored; an interview is never worth failing it
+            log.warning("elicitation.enqueue_failed", work_order_id=payload.work_order_id, error=str(exc))
+
     await bus.mark_seen(payload.asset_id, payload.event_type, business_id=order_key)
 
     log.info("events.work_order_ingested", event_id=payload.event_id, asset_id=payload.asset_id,
@@ -359,6 +386,7 @@ async def ingest_ptw(
     driver: Neo4jDep,
     qdrant: QdrantDep,
     es: ElasticsearchDep,
+    visitor: DemoVisitorDep = None,
 ) -> dict:
     """
     Stores a permit to work and writes its safety brief at once. The brief needs two signatures, and
@@ -369,6 +397,8 @@ async def ingest_ptw(
     site_scope(current_user, payload.site_id, write=True)
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
+    if visitor:
+        await note_visitor(redis, payload.event_id, visitor)
     tenant.guard_recipient(current_user, payload.issuing_engineer_id)
     payload.asset_ids = [await _canonical_asset(a, driver, db, current_user) for a in payload.asset_ids]
     bus = EventBusService(redis, settings)
@@ -437,11 +467,14 @@ async def ingest_shift_handover(
     driver: Neo4jDep,
     qdrant: QdrantDep,
     es: ElasticsearchDep,
+    visitor: DemoVisitorDep = None,
 ) -> dict:
     """Triggers a shift handover brief for the incoming crew."""
     site_scope(current_user, payload.site_id, write=True)
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
+    if visitor:
+        await note_visitor(redis, payload.event_id, visitor)
     tenant.guard_recipient(current_user, payload.incoming_shift_lead_id)
     bus = EventBusService(redis, settings)
 
@@ -568,6 +601,24 @@ async def ingest_alarm(
 # Physical Deviation Flag (Layer 6 / Layer 8)
 # =============================================================================
 
+async def _flag_filed_before(db, item_id: str) -> dict | None:
+    """The answer the first send of this flag got, or None when that send stopped before its audit row, its last step."""
+    rows = await asyncio.to_thread(
+        lambda: db.table("audit_log").select("details")
+        .eq("entity_id", item_id).eq("action", "deviation_flag_raised").limit(1).execute()
+    )
+    if not rows.data:
+        return None
+    details = rows.data[0].get("details") or {}
+    return {
+        "status": "duplicate",
+        "item_id": item_id,
+        "asset_id": details.get("asset_id"),
+        "briefs_frozen": details.get("briefs_frozen", 0),
+        "stream_entry_id": details.get("stream_id"),
+    }
+
+
 @router.post("/deviation-flag", summary="Flag a physical deviation from engineering drawings", status_code=status.HTTP_202_ACCEPTED)
 async def flag_deviation(
     payload: DeviationFlagEvent,
@@ -580,6 +631,7 @@ async def flag_deviation(
     """
     Field technicians flag a physical state that does not match engineering drawings.
     Freezes the asset's unacknowledged briefs until the flag is resolved, which is due in 24 hours.
+    With a `flag_id` it is safe to send again: the same flag on the same asset is filed once.
     """
     # A technician types the tag painted on the equipment, which may be an alias. Unresolved, the
     # flag froze no briefs (they are keyed by canonical id) and the insert could fail its FK.
@@ -589,31 +641,47 @@ async def flag_deviation(
     reported_by = current_user.get("user_id", "unknown")
 
     deviation_sla = (datetime.now(UTC) + timedelta(hours=24)).isoformat()
-    insert_result = await asyncio.to_thread(
-        lambda: db.table("quarantine_items").insert({
+    flagged_at = phone_time(payload.flagged_at)
+    item = {
+        "asset_id": payload.asset_id,
+        "content": payload.description,
+        "input_type": "deviation_flag",
+        "submitted_by": reported_by,
+        "sla_due_at": deviation_sla,
+        "session_context": {
+            "reported_by": reported_by,
+            "affected_topology_path": payload.affected_topology_path,
             "asset_id": payload.asset_id,
-            "content": payload.description,
-            "input_type": "deviation_flag",
-            "submitted_by": reported_by,
-            "sla_due_at": deviation_sla,
-            "session_context": {
-                "reported_by": reported_by,
-                "affected_topology_path": payload.affected_topology_path,
-                "asset_id": payload.asset_id,
-            },
-        }).execute()
-    )
-    item_id = insert_result.data[0]["item_id"]
+            "flagged_at": flagged_at,
+        },
+    }
+    if payload.flag_id:
+        # The same id for the same flag, so a phone that never heard the answer can send it again. With the
+        # sender in it, nobody can take another person's; with the asset, a corrected tag still reaches the right one.
+        item["item_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"deviation_flag:{reported_by}:{payload.flag_id}:{payload.asset_id}"))
+    sent_again = False
+    try:
+        insert_result = await asyncio.to_thread(lambda: db.table("quarantine_items").insert(item).execute())
+        item_id = insert_result.data[0]["item_id"]
+    except APIError as exc:
+        if exc.code != "23505" or not payload.flag_id:
+            raise
+        item_id, sent_again = item["item_id"], True
+        if filed := await _flag_filed_before(db, item_id):
+            return filed
 
-    # Freeze all unacknowledged briefs for this asset
-    frozen_result = await asyncio.to_thread(
-        lambda: db.table("briefs")
-        .update({"delivery_frozen": True})
-        .eq("asset_id", payload.asset_id)
-        .is_("acknowledged_at", "null")
-        .execute()
-    )
-    frozen_count = len(frozen_result.data or [])
+    # Freeze all unacknowledged briefs for this asset. Finishing a send that stopped halfway, only while the flag
+    # is open: resolved since, nothing would ever release them.
+    frozen_count = 0
+    if not sent_again or await asyncio.to_thread(raised_deviation_open, db, payload.asset_id):
+        frozen_result = await asyncio.to_thread(
+            lambda: db.table("briefs")
+            .update({"delivery_frozen": True})
+            .eq("asset_id", payload.asset_id)
+            .is_("acknowledged_at", "null")
+            .execute()
+        )
+        frozen_count = len(frozen_result.data or [])
 
     bus = EventBusService(redis, settings)
     stream_id = await bus.publish(settings.REDIS_STREAM_ALARMS, {
@@ -635,6 +703,7 @@ async def flag_deviation(
                 "asset_id": payload.asset_id,
                 "description": payload.description,
                 "affected_topology_path": payload.affected_topology_path,
+                "flagged_at": flagged_at,
                 "briefs_frozen": frozen_count,
                 "stream_id": stream_id,
             },
@@ -651,8 +720,79 @@ async def flag_deviation(
     }
 
 
-# Waits before each try at undoing a half-done resolve: a store that failed a moment ago is often back in seconds.
-_UNDO_WAITS_S = (0, 1, 3, 6)
+MAX_PHOTO_MB = 10  # a phone sends well under 1 MB, already shrunk
+
+
+@router.post("/deviation-flag/{item_id}/photo", dependencies=[Depends(demo_upload_cap)],
+             summary="Attach a photo to a deviation flag", status_code=status.HTTP_202_ACCEPTED)
+async def attach_deviation_photo(item_id: QuarantineItemIdDep, file: ReceivedFileDep, current_user: CurrentUserDep, db: DbDep) -> dict:
+    """One photo per flag, from the person who raised it. A JPEG, PNG or WebP picture, checked by its bytes and
+    stored without its metadata, such as where it was taken. The same photo sent again is stored once.
+    """
+    await tenant.guard_row(db, current_user, "quarantine_items", item_id)
+    rows = await asyncio.to_thread(
+        lambda: db.table("quarantine_items").select("asset_id, session_context")
+        .eq("item_id", item_id).eq("input_type", "deviation_flag").eq("submitted_by", current_user.get("user_id"))
+        .limit(1).execute()
+    )
+    if not rows.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="You have no deviation flag with this id.")
+    limit = MAX_PHOTO_MB * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=f"The photo is over the {MAX_PHOTO_MB} MB limit.")
+
+    sha256 = hashlib.sha256(data).hexdigest()
+    accepted = {"status": "accepted", "item_id": item_id}
+
+    def settled(context: dict) -> dict | None:
+        if not (stored := context.get("photo")):
+            return None
+        if stored.get("sha256") == sha256:
+            return accepted | {"status": "duplicate"}
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This flag already has a photo.")
+
+    if done := settled(rows.data[0].get("session_context") or {}):
+        return done
+    photo = await asyncio.to_thread(clean_photo, data)
+    if photo is None:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail="Attach a photo: JPEG, PNG or WebP, up to 16 megapixels.")
+
+    path = f"deviation_photos/{item_id}/{sha256[:16]}.jpg"
+    try:
+        await asyncio.to_thread(db.vault.upload, path, photo, {"content-type": "image/jpeg"})
+    except StorageApiError as exc:
+        if "already exists" not in str(exc):  # stored by a send that stopped before the row was written
+            raise
+
+    def add_photo() -> dict | None:
+        """The answer when the flag has a photo already, or None once this one is on it."""
+        for _ in range(3):
+            # Read again each time: storing the file takes a moment, and a reviewer's question lands in the same column.
+            now = db.table("quarantine_items").select("session_context").eq("item_id", item_id).limit(1).execute()
+            context = (now.data[0].get("session_context") or {}) if now.data else {}
+            if done := settled(context):
+                return done
+            values = {"session_context": changed(context, photo={"storage_path": path, "sha256": sha256})}
+            # Only onto a flag that still has none, so two sends at once cannot replace one photo with another.
+            query = db.table("quarantine_items").update(values).eq("item_id", item_id).is_("session_context->photo", "null")
+            if still(query, context).execute().data:
+                return None
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Others are changing this flag. Try again.")
+
+    if done := await asyncio.to_thread(add_photo):
+        return done
+    await asyncio.to_thread(
+        lambda: db.table("audit_log").insert({
+            "action": "deviation_photo_added",
+            "entity_type": "quarantine_item",
+            "entity_id": item_id,
+            "performed_by": current_user.get("user_id", "unknown"),
+            "details": {"asset_id": rows.data[0].get("asset_id"), "sha256": sha256, "storage_path": path},
+        }).execute()
+    )
+    log.info("events.deviation_photo_added", item_id=item_id, bytes=len(photo))
+    return accepted
 
 
 @router.post("/deviation-flag/{item_id}/resolve", summary="Resolve a physical deviation flag")
@@ -661,10 +801,12 @@ async def resolve_deviation_flag(
     payload: DeviationFlagResolveRequest,
     db: DbDep,
     current_user: dict = Depends(require_role("engineer", "reliability", "admin")),
+    redis: RedisDep = None,
+    settings: SettingsDep = None,
 ) -> dict:
     """
     Resolve a deviation flag: confirm it (`promoted`) or dismiss it (`disputed`), unfreeze the
-    asset's briefs, and optionally draft a MoC when a topology change is confirmed.
+    asset's briefs, alert their readers' devices, and optionally draft a MoC when a topology change is confirmed.
     """
     if payload.resolution not in ("promoted", "disputed"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="resolution must be 'promoted' or 'disputed'")
@@ -714,7 +856,10 @@ async def resolve_deviation_flag(
         held = []
         if release:
             held = (await asyncio.to_thread(
-                lambda: db.table("briefs").select("brief_id").eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
+                lambda: db.table("briefs").select(
+                    "brief_id, recipient_user_id, priority, requires_countersignature, trigger_event_id, trigger_event_type, asset_id, "
+                    "acknowledged_at, created_at"
+                ).eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
             )).data or []
         # Before the MoC: approval reads the requester from this row, so a MoC must never exist without it.
         await asyncio.to_thread(
@@ -762,23 +907,23 @@ async def resolve_deviation_flag(
     except Exception:
         # The flag back in the queue, then its briefs held, so the person can try again. In this order, because another
         # resolver that looks between the two must see the flag open. `reviewed_at` is this request's own mark.
-        for wait in _UNDO_WAITS_S:
-            await asyncio.sleep(wait)
-            try:
+        async def reopen():
+            await asyncio.to_thread(
+                lambda: db.table("quarantine_items").update({"review_status": "pending", "reviewer_id": None, "reviewed_at": None})
+                .eq("item_id", item_id).eq("reviewed_at", now_iso).execute()
+            )
+            if asset_id and await asyncio.to_thread(raised_deviation_open, db, asset_id):
                 await asyncio.to_thread(
-                    lambda: db.table("quarantine_items").update({"review_status": "pending", "reviewer_id": None, "reviewed_at": None})
-                    .eq("item_id", item_id).eq("reviewed_at", now_iso).execute()
+                    lambda: db.table("briefs").update({"delivery_frozen": True})
+                    .eq("asset_id", asset_id).is_("acknowledged_at", "null").execute()
                 )
-                if asset_id and await asyncio.to_thread(raised_deviation_open, db, asset_id):
-                    await asyncio.to_thread(
-                        lambda: db.table("briefs").update({"delivery_frozen": True})
-                        .eq("asset_id", asset_id).is_("acknowledged_at", "null").execute()
-                    )
-                break
-            except Exception as exc:
-                log.error("events.deviation_undo_failed", item_id=item_id, asset_id=asset_id, error=str(exc))
+
+        await undo(reopen, item_id=item_id, asset_id=asset_id)
         raise
 
+    # No device has heard of those written while the flag was open. Last: the decision is stored.
+    if unread := [b for b in held if not b.get("acknowledged_at")]:
+        await alert_released(redis, settings, db, asset_id, unread)
     log.info("events.deviation_flag_resolved", item_id=item_id, resolution=payload.resolution, moc_id=moc_id)
     return {
         "status": "resolved",
@@ -850,6 +995,7 @@ async def ingest_tag_out(
     db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
+    visitor: DemoVisitorDep = None,
 ) -> dict:
     """
     Stores that equipment was locked or tagged out, and prepares a brief.
@@ -857,6 +1003,8 @@ async def ingest_tag_out(
     site_scope(current_user, payload.site_id, write=True)
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
+    if visitor:
+        await note_visitor(redis, payload.event_id, visitor)
     payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
     bus = EventBusService(redis, settings)
 
@@ -935,6 +1083,7 @@ async def ingest_inspection_complete(
     db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
+    visitor: DemoVisitorDep = None,
 ) -> dict:
     """
     Receives an inspection completion event. Creates a Neo4j knowledge edge if document_id
@@ -947,6 +1096,8 @@ async def ingest_inspection_complete(
     site_scope(current_user, payload.site_id, write=True)
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
+    if visitor:
+        await note_visitor(redis, payload.event_id, visitor)
     payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
 
     if payload.document_id:

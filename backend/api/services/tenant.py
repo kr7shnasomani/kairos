@@ -37,7 +37,7 @@ log = structlog.get_logger(__name__)
 
 # The document pipeline's own name on the rows it writes (quarantine `submitted_by`, audit
 # `performed_by`). Only a deviation flag a person raised holds briefs, so every writer and reader must
-# use this one value (`brief_engine`, `governance._refuse_raised_deviation`, the pipeline, forms).
+# use this one value (`brief_engine`, `governance._refuse_settled_elsewhere`, the pipeline, forms).
 PIPELINE_SUBMITTER = "extraction_pipeline"
 
 DEMO_PREFIX = "DEMO-"
@@ -235,6 +235,13 @@ async def is_showcase_row(db, table: str, key) -> bool | None:
     )
     row = (result.data or [None])[0]
     if row is None:
+        # An approved field note is read by the id it is cited under (`services/field_notes.py`).
+        if table == "documents" and str(key).startswith("PROMOTED-"):
+            try:
+                item_id = str(uuid.UUID(str(key).removeprefix("PROMOTED-")))
+            except ValueError:  # the column is a uuid, and would answer anything else with an error
+                return None
+            return await is_showcase_row(db, "quarantine_items", item_id)
         return None
     if table == "documents":
         return is_demo_document(row)
@@ -254,7 +261,7 @@ async def guard_row(db, user: Mapping | None, table: str, key) -> None:
 # for a showcase record gets the 404 a missing record gets (`dependencies.showcase_read_fence`).
 READ_BY_ID_TABLE = {
     "document_id": "documents", "brief_id": "briefs", "conflict_id": "knowledge_conflicts", "moc_id": "moc_items",
-    "event_id": "operational_events", "session_id": "offboarding_sessions",
+    "event_id": "operational_events", "session_id": "offboarding_sessions", "item_id": "quarantine_items",
 }
 
 
@@ -274,7 +281,8 @@ async def names_showcase_record(db, path_params: Mapping) -> bool:
 
 # Routes the demo role may call with a write method. Each handler guards its own target
 # (`guard_*`), except the ones in DEMO_UNGUARDED: they only append to the audit log, or hand out a link
-# to the caller's own holding folder (the upload that follows is guarded).
+# to the caller's own holding folder (the upload that follows is guarded), or turn alerts on for the caller's
+# own browser.
 DEMO_UNGUARDED = frozenset({
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
@@ -286,6 +294,7 @@ DEMO_UNGUARDED = frozenset({
     ("POST", "/documents/{document_id}/redacted"),
     ("POST", "/documents/upload-link"),
     ("POST", "/elicitation/upload-link"),
+    ("POST", "/alerts/device"),
 })
 DEMO_GUARDED = frozenset({
     ("POST", "/annotations/"),
@@ -299,12 +308,15 @@ DEMO_GUARDED = frozenset({
     ("POST", "/elicitation/trigger"),
     ("POST", "/elicitation/{work_order_id}/responses"),
     ("POST", "/elicitation/{work_order_id}/voice"),
+    ("POST", "/elicitation/info-requests/{item_id}/answer"),
     ("POST", "/elicitation/offboarding/{session_id}/responses"),
     ("POST", "/governance/conflicts/{conflict_id}/resolve"),
     ("POST", "/governance/quarantine/{item_id}/promote"),
     ("POST", "/governance/quarantine/{item_id}/dispute"),
     ("POST", "/governance/quarantine/{item_id}/request-info"),
+    ("POST", "/governance/quarantine/{item_id}/settle-recheck"),
     ("POST", "/governance/moc/{moc_id}/approve"),
+    ("POST", "/governance/moc/{moc_id}/reject"),
     ("POST", "/governance/moc/{moc_id}/draft"),
     ("POST", "/events/work-order"),
     ("POST", "/events/ptw"),
@@ -313,6 +325,7 @@ DEMO_GUARDED = frozenset({
     ("POST", "/events/tag-out"),
     ("POST", "/events/inspection-complete"),
     ("POST", "/events/deviation-flag"),
+    ("POST", "/events/deviation-flag/{item_id}/photo"),
     ("POST", "/events/deviation-flag/{item_id}/resolve"),
     ("POST", "/events/plant-state"),
     ("POST", "/events/{event_id}/ack"),

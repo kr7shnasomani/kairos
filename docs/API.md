@@ -346,7 +346,7 @@ Returns the asset's position in the facility hierarchy by traversing PARENT_OF r
 Which components on this asset are actually monitored by historian tags (Layer 5).
 
 - **Who:** Anyone signed in
-- **Returns:** `asset_id`, `coverage_type`, `has_direct_sensors`, `sensor_tags`, `verified_loops`, `total_loops`, `derived_from`, `source_documents`, `unverified_topology_present`
+- **Returns:** `asset_id`, `coverage_type`, `has_direct_sensors`, `sensor_tags`, `verified_loops`, `total_loops`, `derived_from`, `source_documents`, `sensor_documents`, `unverified_topology_present`
 
 #### `GET /assets/{asset_id}/graph`
 
@@ -455,7 +455,7 @@ Records element-by-element engineer verification and promotes each confirmed ele
 Returns the vault metadata for a document including SHA-256 hash, version chain, and status.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Returns:** `document_id`, `sha256_hash`, `file_name`, `file_size_bytes`, `mime_type`, `document_type`, `authority_level`, `source_system`, `vault_url`, `ingested_at`, `ingested_by`, `ingested_by_name`, `status`, `version_chain`, `superseded_by`, `asset_links`, `access_tags`, `showcase`
+- **Returns:** `document_id`, `sha256_hash`, `file_name`, `file_size_bytes`, `mime_type`, `document_type`, `authority_level`, `source_system`, `vault_url`, `ingested_at`, `ingested_by`, `ingested_by_name`, `status`, `version_chain`, `superseded_by`, `asset_links`, `attached_to`, `attachments`, `access_tags`, `showcase`, `field_note`
 
 #### `POST /documents/{document_id}/redacted`
 
@@ -520,7 +520,7 @@ Builds a failure analysis for one incident: a timeline of the 90 days before it,
 
 - **Who:** Engineer, reliability, demo
 - **Takes:** `asset_id` (required), `incident_date` (required), `failure_code` (required), `include_quarantine` (default False)
-- **Returns:** `asset_id`, `incident_date`, `failure_code`, `timeline`, `hypotheses`, `dropped_hypotheses`, `investigation`, `supporting_documents`, `confidence`, `refused`, `synthesis_available`, `pending_moc`
+- **Returns:** `asset_id`, `incident_date`, `failure_code`, `timeline`, `hypotheses`, `dropped_hypotheses`, `investigation`, `supporting_documents`, `operating_conditions`, `confidence`, `refused`, `synthesis_available`, `pending_moc`
 
 ### Events
 
@@ -558,15 +558,23 @@ Received when an operator acknowledges a DCS process alarm.
 
 #### `POST /events/deviation-flag`
 
-Field technicians flag a physical state that does not match engineering drawings. Freezes the asset's unacknowledged briefs until the flag is resolved, which is due in 24 hours.
+Field technicians flag a physical state that does not match engineering drawings. Freezes the asset's unacknowledged briefs until the flag is resolved, which is due in 24 hours. With a `flag_id` it is safe to send again: the same flag on the same asset is filed once.
 
 - **Who:** Field worker, engineer, reliability, demo
-- **Takes:** `asset_id` (required), `description` (required), `affected_topology_path`
+- **Takes:** `asset_id` (required), `description` (required), `affected_topology_path`, `flag_id` (Made by the sender. The same flag sent again is filed once), `flagged_at` (When it was made, if it waited on the phone (ISO 8601))
 - **Returns (202):** `status`, `item_id`, `asset_id`, `briefs_frozen`, `stream_entry_id`
+
+#### `POST /events/deviation-flag/{item_id}/photo`
+
+One photo per flag, from the person who raised it. A JPEG, PNG or WebP picture, checked by its bytes and stored without its metadata, such as where it was taken. The same photo sent again is stored once.
+
+- **Who:** Field worker, engineer, reliability, demo
+- **Takes:** `file`, `upload_id` (From the upload-link route, in place of `file`), `file_name` (With `upload_id`: the file's name), `content_type` (With `upload_id`: the file's type)
+- **Returns (202):** `status`, `item_id`
 
 #### `POST /events/deviation-flag/{item_id}/resolve`
 
-Resolve a deviation flag: confirm it (`promoted`) or dismiss it (`disputed`), unfreeze the asset's briefs, and optionally draft a MoC when a topology change is confirmed.
+Resolve a deviation flag: confirm it (`promoted`) or dismiss it (`disputed`), unfreeze the asset's briefs, alert their readers' devices, and optionally draft a MoC when a topology change is confirmed.
 
 - **Who:** Engineer, reliability, demo
 - **Takes:** `resolution` (required; 'promoted' or 'disputed'), `moc_warranted` (ignored on a dismissal; default False), `notes`
@@ -634,6 +642,23 @@ Records cryptographically signed acknowledgment of a proactive brief. Audit trai
 - **Takes:** `user_id`, `role`, `acknowledged_at`, `signature`, `notes`
 - **Returns:** `status`, `event_id`, `user_id`, `repeat`
 
+### Alerts
+
+#### `GET /alerts/key`
+
+The key that ties a browser's subscription to this Kairos.
+
+- **Who:** Anyone signed in
+- **Returns:** `key`
+
+#### `POST /alerts/device`
+
+Saves the browser for the signed-in person and, the first time, sends it a notification to show that it works; a browser its push service does not accept is not kept (502). The website calls this on every visit too, so a browser nobody opens for 30 days is dropped. Turning alerts off happens in the browser: its push service then refuses the next one, and we forget it.
+
+- **Who:** Field worker, engineer, reliability, demo
+- **Takes:** `endpoint` (required), `p256dh` (required), `auth` (required)
+- **Returns:** `new`
+
 ### Briefs
 
 #### `GET /briefs/`
@@ -641,7 +666,7 @@ Records cryptographically signed acknowledgment of a proactive brief. Audit trai
 Your briefs, plus the ones for your whole site. At most six an hour are delivered to one person; the rest are listed in `suppressed_held`. Permit briefs always come through.
 
 - **Who:** Anyone signed in
-- **Takes:** `unacknowledged_only` (default True), `limit` (default 10; at most 50)
+- **Takes:** `unacknowledged_only` (default True), `limit` (default 10; at most 50), `offline_copy` (Saved on the device to read without a signal: nobody has seen it, so nothing counts against the hour; default False)
 - **Returns:** `briefs`, `total_pending`, `suppressed_count`, `suppressed_held`, `governor_state`, `next_delivery_allowed_at`
 
 #### `GET /briefs/governor/status`
@@ -674,11 +699,11 @@ Completes the dual sign-off required for safety-critical (PTW) briefs, architect
 
 #### `POST /briefs/{brief_id}/feedback`
 
-Stores a person's rating of a brief. `incorrect` also starts a new check of the documents it cited.
+Stores a person's rating of a brief. `incorrect` also puts the brief and the documents it cited in the review queue, one item per brief, for a reviewer to settle.
 
 - **Who:** Field worker, engineer, reliability, demo
 - **Takes:** `rating` (required; one of accurate, missing_context, incorrect), `notes`
-- **Returns:** `status`, `brief_id`, `rating`
+- **Returns:** `status`, `brief_id`, `rating`, `recheck_item_id`
 
 ### Governance
 
@@ -699,7 +724,7 @@ Returns full conflict detail including both conflicting sources and blast-radius
 
 #### `POST /governance/conflicts/{conflict_id}/resolve`
 
-Closes a conflict on the administrative track. One on the engineering track is closed by approving its change (MoC), here or from the plant's own system.
+Closes a conflict on the administrative track. One on the engineering track is closed by approving its change (MoC), here or from the plant's own system, and can be closed here only once that change was rejected: the old value stands and there is no approval left to wait for. The facts the rejected source states about that parameter are then marked disputed, so they stop counting as verified.
 
 - **Who:** Engineer, reliability, demo
 - **Takes:** any JSON object up to 4,000 characters; it is kept in the audit log
@@ -713,13 +738,20 @@ Returns unverified field inputs awaiting review. All quarantine results are clea
 - **Takes:** `asset_id`, `reviewer_id`, `review_status` (pending, promoted, disputed, archived), `limit` (default 50; at most 200), `offset` (default 0)
 - **Returns:** `items`, `total`, `limit`, `offset`, `note`, `excluded_test_items`
 
+#### `GET /governance/quarantine/{item_id}/photo`
+
+Open to whoever may read the review queue, like the item the photo belongs to.
+
+- **Who:** Engineer, reliability, compliance, demo
+- **Returns:** `signed_url`, `expires_in`
+
 #### `POST /governance/quarantine/{item_id}/promote`
 
 Human authority promotes an unverified field input to the canonical temporal graph. Requires reliability or admin role, matches OPA `promote_quarantine` and the frontend PROMOTE_ROLES. Engineers resolve conflicts/MoC but do not promote quarantine.
 
 - **Who:** Reliability, demo
 - **Takes:** `authority_level` (required; 1=Regulatory 2=Engineering 3=OEM 4=Procedure 5=Field; at most 5), `relationship_type` (required; Neo4j relationship type for the promoted edge, e.g. DOCUMENTED_BY), `document_type` (Type of document for the promoted edge: field_observation, inspection_report, procedure, …; default field_observation), `notes`
-- **Returns:** `status`, `item_id`, `edge_id`, `authority_level`, `conflict_detected`, `conflict_id`
+- **Returns:** `status`, `item_id`, `edge_id`, `authority_level`, `conflict_detected`, `conflict_id`, `searchable`
 
 #### `POST /governance/quarantine/{item_id}/dispute`
 
@@ -729,9 +761,17 @@ Flags a quarantine item as disputed with a reason. Does not delete it.
 - **Takes:** `reason`
 - **Returns:** `status`, `item_id`, `reason`
 
+#### `POST /governance/quarantine/{item_id}/settle-recheck`
+
+The reviewer's answer. Naming a cited document as wrong marks the facts it states about the brief's assets as disputed, so they no longer count as verified; naming none records that the brief was right.
+
+- **Who:** Reliability, demo
+- **Takes:** `wrong_document_ids`, `note`
+- **Returns:** `status`, `item_id`, `facts_disputed`
+
 #### `POST /governance/quarantine/{item_id}/request-info`
 
-Asks the person who sent an item for more information. The item stays `pending`, and the note is kept in the audit log.
+Asks the person who sent an item for more information. The item stays `pending`. The question waits on their Briefs page (`GET /elicitation/waiting`), and their answer comes back onto the item.
 
 - **Who:** Reliability, demo
 - **Takes:** `note` (required)
@@ -761,10 +801,10 @@ Returns Management of Change items, optionally filtered by status.
 
 #### `POST /governance/moc/webhook`
 
-Receives MoC resolution from the plant's EAM/SAP MoC system. On approval: closes old validity window, promotes new fact to canonical, clears conflict. On rejection: logs outcome, keeps conflict open.
+Receives MoC resolution from the plant's EAM/SAP MoC system. On approval: closes old validity window, promotes new fact to canonical, clears conflict. On rejection: logs outcome and the optional `reason`, puts the conflict back to open.
 
 - **Who:** Signed request
-- **Takes:** `moc_id` (required), `status` (required; approved or rejected), `approved_by`
+- **Takes:** `moc_id` (required), `status` (required; approved or rejected), `approved_by`, `reason`
 - **Returns:** `status`, `moc_id`, `resolution`
 
 #### `GET /governance/moc/{moc_id}`
@@ -772,14 +812,22 @@ Receives MoC resolution from the plant's EAM/SAP MoC system. On approval: closes
 Return one MoC item enriched with the conflicting sources + blast-radius count from its linked knowledge_conflicts row. The moc_items table stores only the linkage; the parameter/source_a/source_b live on the conflict, so the detail view joins them here.
 
 - **Who:** Engineer, reliability, demo
-- **Returns:** `moc_id`, `asset_id`, `conflict_id`, `kind`, `parameter`, `source_a`, `source_b`, `authority_a`, `authority_b`, `blast_document_id`, `blast_radius_count`, `status`, `created_at`, `draft_content`, `draft`, `draft_generated_at`
+- **Returns:** `moc_id`, `asset_id`, `conflict_id`, `kind`, `parameter`, `source_a`, `source_b`, `authority_a`, `authority_b`, `blast_document_id`, `blast_radius_count`, `status`, `created_at`, `draft_content`, `draft`, `draft_generated_at`, `requested_by_me`, `decision`
 
 #### `POST /governance/moc/{moc_id}/approve`
 
-In-app MoC sign-off, engineer/admin authority. Marks the MoC approved, closes the superseded edge's validity window, and resolves the linked engineering-track conflict. Same effect as an approved MoC webhook, human-initiated. The person who asked for the change cannot approve it (403), except in the demo login.
+In-app MoC sign-off, engineer/admin authority. Marks the MoC approved, closes the superseded edge's validity window, and resolves the linked engineering-track conflict. Same effect as an approved MoC webhook, human-initiated. The person who asked for the change, or promoted the source that caused it, cannot approve it (403), except in the demo login.
 
 - **Who:** Engineer, demo
 - **Takes:** `note`
+- **Returns:** `status`, `moc_id`
+
+#### `POST /governance/moc/{moc_id}/reject`
+
+Refuse a change, with a reason: the old value stands. Same effect as a rejection from the plant's MoC system: the MoC is final, and its conflict goes back to open so it can be closed.
+
+- **Who:** Engineer, reliability, demo
+- **Takes:** `reason` (required)
 - **Returns:** `status`, `moc_id`
 
 #### `POST /governance/moc/{moc_id}/draft`
@@ -877,6 +925,21 @@ Starts a short interview about a finished job, if the job was unusual: a rare fa
 - **Takes:** `work_order_id` (required), `asset_id` (required), `failure_code` (required), `equipment_class` (required), `resolution_time_hours` (default 0.0; at most 100000), `novel_troubleshooting` (default False), `triggered_by`
 - **Returns:** `triggered`, `workflow_id`, `reasons`, `message`
 
+#### `GET /elicitation/waiting`
+
+What the caller still has to answer: interviews about their own jobs (or their site's, when the job named no technician), and questions a reviewer asked about something they sent.
+
+- **Who:** Anyone signed in
+- **Returns:** `interviews`, `info_requests`
+
+#### `POST /elicitation/info-requests/{item_id}/answer`
+
+Only the person who sent the item may answer. The answer is kept on the item, which stays in review.
+
+- **Who:** Field worker, engineer, reliability, demo
+- **Takes:** `answer` (required)
+- **Returns:** `status`, `item_id`
+
 #### `GET /elicitation/{work_order_id}/questions`
 
 The questions for a job. `status` is `pending` while they are still being written.
@@ -912,7 +975,7 @@ PUT the audio to `url` with `headers`, then call `/elicitation/{work_order_id}/v
 Stores a voice note, turns it into text in the background and sends the text to review. The work order or tag must be one Kairos knows.
 
 - **Who:** Field worker, engineer, reliability, demo
-- **Takes:** `submitted_by`, `recorded_at` (When it was recorded, if it waited on the phone (ISO 8601)), `file`, `upload_id` (From the upload-link route, in place of `file`), `file_name` (With `upload_id`: the file's name), `content_type` (With `upload_id`: the file's type)
+- **Takes:** `submitted_by`, `recorded_at` (When it was recorded, if it waited on the phone (ISO 8601)), `device_transcript` (A draft of the text the phone wrote itself. Used only if the transcription here fails for good), `file`, `upload_id` (From the upload-link route, in place of `file`), `file_name` (With `upload_id`: the file's name), `content_type` (With `upload_id`: the file's type)
 - **Returns (202):** `status`, `work_order_id`, `task_id`, `storage_path`, `sha256`, `message`, `item_id`
 
 #### `POST /elicitation/offboarding`

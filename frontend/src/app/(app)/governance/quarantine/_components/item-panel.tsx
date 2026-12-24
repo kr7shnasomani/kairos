@@ -2,10 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import type { QuarantineItem } from "@/lib/types";
+import type { BriefRecheck, InfoRequest, QuarantineItem } from "@/lib/types";
 import { capitalize, cn, relativeTime, triggerLabel } from "@/lib/utils";
 import { Button, CloseButton, StatusBadge } from "@/components/ui";
-import { STATUS_META, SlaChip, formatContent, isRaisedDeviation, kindLabel, submitterLabel } from "./columns";
+import { Skeleton } from "@/components/skeleton";
+import { getItemPhoto } from "@/lib/api";
+import { useFetch } from "@/lib/use-fetch";
+import { STATUS_META, SlaChip, briefRecheck, formatContent, isExtraction, isRaisedDeviation, kindLabel, submitterLabel } from "./columns";
 import type { ActionMode } from "./actions";
 
 import { Icon } from "@/components/icon";
@@ -27,9 +30,12 @@ function contextDetails(item: QuarantineItem): Array<[label: string, value: Reac
   const entity = (ctx.entity && typeof ctx.entity === "object" ? ctx.entity : {}) as Record<string, unknown>;
   const doc = text(ctx.document_id) ?? text(ctx.source_document_id);
   const recorded = item.input_type === "voice_note" ? text(ctx.recorded_at) : null;
+  const flagged = item.input_type === "deviation_flag" ? text(ctx.flagged_at) : null;
   const rows: Array<[string, React.ReactNode | null]> = [
     // A note recorded without a signal arrives later, and the reviewer needs to know when it was seen.
     ["Recorded (phone clock)", recorded && <span className="tabular-nums">{relativeTime(recorded)}</span>],
+    ["Flagged (phone clock)", flagged && <span className="tabular-nums">{relativeTime(flagged)}</span>],
+    ["Affected path", item.input_type === "deviation_flag" && text(ctx.affected_topology_path)],
     ["Reason", text(ctx.reason) && capitalize(String(ctx.reason))],
     ["Source document", doc && (
       <Link href={`/documents/${encodeURIComponent(doc)}`} className="font-mono text-link hover:underline">{doc}</Link>
@@ -89,6 +95,96 @@ function ContentBody({ item }: { item: QuarantineItem }) {
   );
 }
 
+/** The photo sent with a deviation flag, through a link that lasts an hour. */
+function ItemPhoto({ itemId }: { itemId: string }) {
+  const link = useFetch(() => getItemPhoto(itemId).then((data) => ({ data, source: "live" as const })), [itemId]);
+  const [broken, setBroken] = useState(false);
+  if (link.status === "loading") return <Skeleton className="h-48 w-full" />;
+  if (link.status === "error" || broken) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border border-line bg-surface-2 p-3 text-body text-muted">
+        The photo could not be shown.
+        {link.status === "error" && <Button onClick={link.retry}>Retry</Button>}
+      </div>
+    );
+  }
+  return (
+    <a href={link.data} target="_blank" rel="noopener noreferrer" className="block focus-visible:outline-2 focus-visible:outline-accent">
+      {/* eslint-disable-next-line @next/next/no-img-element -- a private link that lasts an hour, nothing to optimise */}
+      <img src={link.data} alt="Photo of the deviation, opens in a new tab" onError={() => setBroken(true)} className="max-h-80 max-w-full border border-line" />
+    </a>
+  );
+}
+
+/** What a reported brief said and rested on, and how the recheck ended. */
+function RecheckBody({ recheck }: { recheck: BriefRecheck }) {
+  const notes = recheck.reports.filter((r) => r.note);
+  const { outcome } = recheck;
+  return (
+    <div className="space-y-5">
+      <div>
+        <p className="text-body text-pretty text-ink">{recheck.headline}</p>
+        <Link href={`/briefs/${encodeURIComponent(recheck.brief_id)}`} className="mt-1 inline-flex min-h-11 items-center text-caption font-medium text-link hover:underline sm:min-h-0">
+          Open the brief
+        </Link>
+      </div>
+      <section aria-label="Reports">
+        <h3 className="text-caption font-medium text-muted">
+          Reported as incorrect {recheck.reports.length === 1 ? "once" : `${recheck.reports.length} times`}
+        </h3>
+        {notes.length > 0 ? (
+          <ul className="mt-1 space-y-2">
+            {notes.map((r, i) => <li key={i} className="whitespace-pre-wrap break-words text-body text-ink">{r.note}</li>)}
+          </ul>
+        ) : <p className="mt-1 text-body text-ink">No note was left.</p>}
+      </section>
+      {recheck.sources.length > 0 && (
+        <section aria-label="Documents to check">
+          <h3 className="text-caption font-medium text-muted">Documents it cited</h3>
+          <ul className="mt-1 space-y-1">
+            {recheck.sources.map((s) => (
+              <li key={s.document_id} className="flex flex-wrap items-baseline gap-x-2 text-body">
+                <Link href={`/documents/${encodeURIComponent(s.document_id)}`} className="break-words text-link hover:underline">{s.title}</Link>
+                {outcome?.wrong_document_ids.includes(s.document_id) && <StatusBadge tone="danger">Wrong</StatusBadge>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {outcome && (
+        <section aria-label="Outcome">
+          <h3 className="text-caption font-medium text-muted">Outcome</h3>
+          <p className="mt-1 text-body text-pretty text-ink">
+            {outcome.wrong_document_ids.length === 0
+              ? "No document was found wrong."
+              : `${outcome.facts_disputed} fact${outcome.facts_disputed === 1 ? "" : "s"} marked as disputed.`}
+          </p>
+          {outcome.note && <p className="mt-1 whitespace-pre-wrap break-words text-body text-ink">{outcome.note}</p>}
+        </section>
+      )}
+    </div>
+  );
+}
+
+/** What was asked of the sender, and what they said. */
+function Questions({ requests }: { requests: InfoRequest[] }) {
+  return (
+    <section aria-label="Questions to the sender">
+      <h3 className="text-caption font-medium text-muted">Questions to the sender</h3>
+      <ul className="mt-1 space-y-3">
+        {requests.map((r, i) => (
+          <li key={i}>
+            <p className="whitespace-pre-wrap break-words text-caption text-muted">{r.question}</p>
+            <p className={cn("mt-0.5 whitespace-pre-wrap break-words text-body", r.answer ? "text-ink" : "text-muted")}>
+              {r.answer ?? "Not answered yet"}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** Right slide-in detail panel. Esc + backdrop close, focus returns to the
  *  trigger. Action buttons hand off to the existing Modal flows via onAction. */
 export function ItemPanel({
@@ -100,6 +196,7 @@ export function ItemPanel({
   escDisabled = false,
   onClose,
   onAction,
+  onFinishPromotion,
 }: {
   item: QuarantineItem;
   nowMs: number;
@@ -111,6 +208,8 @@ export function ItemPanel({
   escDisabled?: boolean;
   onClose: () => void;
   onAction: (mode: ActionMode) => void;
+  /** Runs what is missing of a promotion: all of it, or only the indexing. */
+  onFinishPromotion: () => void;
 }) {
   // A NULL asset means real (`services/tenant.py`).
   const fenced = useIsDemo() && !item.asset_id?.startsWith("DEMO-");
@@ -132,6 +231,11 @@ export function ItemPanel({
 
   const pending = item.review_status === "pending";
   const raisedDeviation = isRaisedDeviation(item);
+  const recheck = briefRecheck(item);
+  const requests = (item.session_context?.info_requests as InfoRequest[] | undefined) ?? [];
+  const promotion = item.session_context?.promotion as { searchable?: boolean | null; recorded?: boolean } | undefined;
+  const unfinished = item.review_status === "promoted" && promotion?.recorded === false;
+  const notSearchable = item.review_status === "promoted" && promotion?.searchable === false;
   const status = STATUS_META[item.review_status] ?? STATUS_META.pending;
 
   return (
@@ -155,12 +259,14 @@ export function ItemPanel({
             <h2 className="pr-12 font-display text-title font-medium leading-tight text-ink">{kindLabel(item)}</h2>
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-              <SlaChip item={item} nowMs={nowMs} />
+              {pending && <SlaChip item={item} nowMs={nowMs} />}
             </div>
           </header>
 
           <div className="mt-5 space-y-6">
-            <ContentBody item={item} />
+            {recheck ? <RecheckBody recheck={recheck} /> : <ContentBody item={item} />}
+            {!!item.session_context?.photo && <ItemPhoto itemId={item.item_id} />}
+            {requests.length > 0 && <Questions requests={requests} />}
 
             {raisedDeviation && pending && (
               <div className="flex items-start gap-3 rounded-xl border border-danger/20 bg-danger/5 px-4 py-3">
@@ -210,6 +316,12 @@ export function ItemPanel({
                     Resolve deviation
                   </Button>
                 )
+              ) : recheck ? (
+                canPromote && (
+                  <Button className="w-full" variant="primary" onClick={() => onAction("settle-recheck")} disabled={busy}>
+                    Settle recheck
+                  </Button>
+                )
               ) : (
                 <div className="flex items-center gap-3">
                   {canPromote && (
@@ -222,16 +334,30 @@ export function ItemPanel({
                   </Button>
                 </div>
               )}
-              <Button className="w-full border border-line" variant="ghost" onClick={() => onAction("request-info")} disabled={busy}>
-                Request additional info
-              </Button>
-              {!raisedDeviation && !canPromote && (
-                <p className="text-center text-xs text-muted">Promotion requires the reliability or admin role.</p>
+              {/* A line read from a document has no sender to ask. */}
+              {!isExtraction(item) && (
+                <Button className="w-full border border-line" variant="ghost" onClick={() => onAction("request-info")} disabled={busy}>
+                  Request additional info
+                </Button>
               )}
+              {!raisedDeviation && !canPromote && (
+                <p className="text-center text-xs text-muted">
+                  {recheck ? "Settling a recheck" : "Promotion"} requires the reliability or admin role.
+                </p>
+              )}
+            </div>
+          ) : (unfinished || notSearchable) && canPromote && !fenced ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-center text-sm text-muted">
+                {unfinished ? "This promotion stopped before it was complete." : "Promoted, but search cannot find its words yet."}
+              </p>
+              <Button className="w-full" variant="primary" onClick={onFinishPromotion} disabled={busy}>
+                {unfinished ? (busy ? "Finishing…" : "Finish the promotion") : busy ? "Adding…" : "Add to search"}
+              </Button>
             </div>
           ) : (
             <p className="py-2 text-center text-sm font-medium text-muted">
-              {item.review_status === "promoted" ? "Promoted to the canonical graph" : status.label}
+              {item.review_status === "promoted" ? "Promoted to the canonical graph" : recheck ? "Recheck settled" : status.label}
             </p>
           )}
         </footer>

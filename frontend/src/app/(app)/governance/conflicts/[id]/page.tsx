@@ -61,13 +61,16 @@ export default function ConflictDetailPage() {
 
   const resolvedBy = resolved ? "you" : c.resolved_by_name ?? null;
   const resolvedAt = resolved?.at ?? c.resolved_at ?? null;
-  const mocId = mocs.status === "live" ? mocs.data.items.find((m) => m.conflict_id === c.conflict_id)?.moc_id : undefined;
+  const changes = mocs.status === "live" ? mocs.data.items.filter((m) => m.conflict_id === c.conflict_id) : [];
+  const mocId = changes[0]?.moc_id;
+  // No approval is coming once every change was rejected, so the conflict is closed here (the API agrees).
+  const changeRejected = c.track === "engineering" && changes.length > 0 && changes.every((m) => m.status === "rejected");
 
   async function resolve() {
     setBusy(true);
     setError(null);
     try {
-      await resolveConflict(c.conflict_id, { decision: "accept_higher_authority", note: note.trim() || undefined });
+      await resolveConflict(c.conflict_id, { decision: changeRejected ? "change_rejected" : "accept_higher_authority", note: note.trim() || undefined });
       setResolved({ at: new Date().toISOString() });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Resolution failed.");
@@ -114,14 +117,14 @@ export default function ConflictDetailPage() {
           <p className="tabular break-all text-label text-muted">{c.conflict_id}</p>
           {status === "resolved" ? (
             <div role="status" className="space-y-1 text-caption">
-              <p className="font-semibold text-verified">Resolved. {winningLabel(c)} stands.</p>
+              <p className="font-semibold text-verified">Resolved. {changeRejected ? "The old value" : winningLabel(c)} stands.</p>
               {(resolvedBy || resolvedAt) && (
                 <p className="text-muted">
                   {resolvedBy ? `By ${resolvedBy}` : "Decision recorded"}{resolvedAt ? `, ${relativeTime(resolvedAt)}` : ""}
                 </p>
               )}
             </div>
-          ) : c.track === "engineering" ? (
+          ) : c.track === "engineering" && !changeRejected ? (
             <>
               <p className="text-caption text-muted">Engineering-track conflicts close only through Management of Change sign-off.</p>
               {mocId
@@ -130,12 +133,19 @@ export default function ConflictDetailPage() {
             </>
           ) : visibleTo(RESOLVE_ROLES, role) ? (
             <>
+              {changeRejected && (
+                <p className="text-caption text-muted">
+                  The change in{" "}
+                  <Link href={`/governance/moc/${encodeURIComponent(mocId)}`} className="tabular text-link hover:underline">{mocId}</Link>
+                  {" "}was rejected. Close the conflict to record that the old value stands.
+                </p>
+              )}
               <label className="flex flex-col gap-1 text-caption">
                 <span className="font-semibold text-ink">Resolution note</span>
                 <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="Optional" className="rounded-lg border border-line bg-surface px-2.5 py-2 text-body" />
               </label>
-              <Button variant="primary" onClick={resolve} disabled={busy}>{busy ? "Resolving…" : `Keep ${winningLabel(c)}`}</Button>
-              <p className="text-label text-muted">The higher-authority source stands; the decision is recorded in the audit trail.</p>
+              <Button variant="primary" onClick={resolve} disabled={busy}>{busy ? "Resolving…" : changeRejected ? "Close the conflict" : `Keep ${winningLabel(c)}`}</Button>
+              {!changeRejected && <p className="text-label text-muted">The higher-authority source stands; the decision is recorded in the audit trail.</p>}
               {error && <p role="alert" className="text-caption text-danger">{error}</p>}
             </>
           ) : (

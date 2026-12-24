@@ -15,6 +15,11 @@ describe("ViewFileLink", () => {
     vi.unstubAllGlobals();
   });
 
+  it("links an approved field note to its page: it has no stored file to open", () => {
+    render(<ViewFileLink documentId="PROMOTED-1" />);
+    expect(screen.getByRole("link", { name: "Read note" })).toHaveAttribute("href", "/documents/PROMOTED-1");
+  });
+
   // Brief evidence linked the authenticated vault URL (always a 400), and a
   // window.open after an await is blocked as a popup on Safari and iOS.
   it("opens the tab inside the click, then points it at a signed URL", async () => {

@@ -6,6 +6,7 @@ import QuarantinePage from "./page";
 const mocks = vi.hoisted(() => ({
   getQuarantine: vi.fn(),
   promoteQuarantine: vi.fn(),
+  getItemPhoto: vi.fn(),
 }));
 
 const search = vi.hoisted(() => ({ value: "" }));
@@ -13,6 +14,7 @@ const demo = vi.hoisted(() => ({ on: false }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search.value) }));
 vi.mock("@/lib/api", () => ({
   getQuarantine: mocks.getQuarantine,
+  getItemPhoto: mocks.getItemPhoto,
   promoteQuarantine: mocks.promoteQuarantine,
   disputeQuarantine: vi.fn(),
   requestQuarantineInfo: vi.fn(),
@@ -132,6 +134,30 @@ describe("QuarantinePage", () => {
     expect(screen.queryByTestId("quarantine-panel")).not.toBeInTheDocument();
   });
 
+  it("says when a promoted note is not searchable yet and lets the reviewer finish it", async () => {
+    respond([item(0, { review_status: "promoted", session_context: { promotion: { searchable: false } } })]);
+    mocks.promoteQuarantine.mockResolvedValueOnce({ searchable: false }).mockResolvedValueOnce({ searchable: true });
+    render(<QuarantinePage />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Resolved/ }));
+
+    for (const says of [/could not be added to search/, /can now find it/]) {
+      fireEvent.click(await screen.findByText("Observation 0"));
+      fireEvent.click(screen.getByRole("button", { name: "Add to search" }));
+      expect(await screen.findByText(says)).toBeInTheDocument();
+    }
+  });
+
+  it("lets a reviewer finish a promotion that stopped halfway, with or without words to index", async () => {
+    respond([item(0, { review_status: "promoted", session_context: { promotion: { searchable: null, recorded: false } } })]);
+    mocks.promoteQuarantine.mockResolvedValueOnce({ searchable: null });
+    render(<QuarantinePage />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Resolved/ }));
+    fireEvent.click(await screen.findByText("Observation 0"));
+    expect(screen.getByText("This promotion stopped before it was complete.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Finish the promotion" }));
+    await waitFor(() => expect(mocks.promoteQuarantine).toHaveBeenCalled());
+  });
+
   // The API refuses Promote and Dispute on a deviation a person raised (409); only the pipeline's rows take them.
   it("offers a raised deviation only its own resolution, and a pipeline row the review actions", async () => {
     respond([
@@ -173,5 +199,40 @@ describe("QuarantinePage", () => {
     // Seven input types collapse into a dropdown (FilterTabs past five options).
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Input type" })).toHaveValue("offboarding_response"));
     search.value = "";
+  });
+
+  it("shows the photo sent with a deviation flag, and asks for a new link when the first one fails", async () => {
+    respond([item(0, { input_type: "deviation_flag", session_context: { affected_topology_path: "L-1 to V-2", flagged_at: "2026-07-01T00:00:00Z", photo: { storage_path: "x" } } })]);
+    mocks.getItemPhoto.mockRejectedValueOnce(new Error("no")).mockResolvedValueOnce("https://files.test/p.jpg");
+    render(<QuarantinePage />);
+    fireEvent.click(await screen.findByText("Observation 0"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The photo could not be shown.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const photo = await screen.findByRole("img", { name: /Photo of the deviation/ });
+    expect(photo).toHaveAttribute("src", "https://files.test/p.jpg");
+    expect(mocks.getItemPhoto).toHaveBeenCalledWith("q-0");
+    expect(screen.getByText("Flagged (phone clock)")).toBeInTheDocument();
+    fireEvent.error(photo);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The photo could not be shown.");
+  });
+
+  it("shows a reported brief with its documents, and the sender's answer, and offers no promote", async () => {
+    respond([item(0, {
+      content: "Brief reported as incorrect: P-101",
+      session_context: {
+        kind: "brief_recheck", brief_id: "B-1", headline: "P-101: 2 records", reports: [{ by: "u", note: "Wrong seal", at: "" }],
+        sources: [{ document_id: "DOC-A", title: "Seal bulletin" }],
+        info_requests: [{ question: "Which seal?", asked_at: "", answer: "The outer one" }],
+      },
+    })]);
+    render(<QuarantinePage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Brief reported as incorrect/ }));
+
+    expect(screen.getByRole("link", { name: "Open the brief" })).toHaveAttribute("href", "/briefs/B-1");
+    expect(screen.getByRole("link", { name: "Seal bulletin" })).toHaveAttribute("href", "/documents/DOC-A");
+    expect(screen.getByText("Wrong seal")).toBeInTheDocument();
+    expect(screen.getByText("The outer one")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Settle recheck" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Promote" })).not.toBeInTheDocument();
   });
 });

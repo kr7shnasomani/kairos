@@ -35,6 +35,14 @@ export interface PendingMoc {
   moc_status: string | null;
 }
 
+/** What a disputed value means for the reader. After a rejected change nothing waits for a sign-off, but the sources still disagree. */
+export function disputedValues(items: PendingMoc[], place: string): string {
+  const one = items.length === 1;
+  if (items.every((m) => m.moc_status === "rejected"))
+    return `Sources disagree on ${one ? "a parameter" : "parameters"} ${place}. The proposed change was rejected and the conflict is still open.`;
+  return `Change under review: ${one ? "a parameter" : "parameters"} ${place} ${one ? "is" : "are"} awaiting Management of Change sign-off.`;
+}
+
 export interface CopilotAnswer {
   answer: string | null;
   sources: CopilotSource[];

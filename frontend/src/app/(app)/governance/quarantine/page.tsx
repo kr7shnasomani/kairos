@@ -3,13 +3,13 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { QuarantineItem } from "@/lib/types";
-import { getQuarantine } from "@/lib/api";
+import { getQuarantine, promoteQuarantine } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { Button, DataTable, EmptyState, FilterTabs, PageHeader, BackLink } from "@/components/ui";
 import { useRole, PROMOTE_ROLES, visibleTo } from "@/components/use-role";
 import { QueuePills } from "@/components/stat-pills";
 import { ItemPanel } from "./_components/item-panel";
-import { ActionModals, type ActionMode } from "./_components/actions";
+import { ActionModals, NOT_SEARCHABLE, promoted, type ActionMode, type Run } from "./_components/actions";
 import { buildColumns, typeKey, type QuarantineRow } from "./_components/columns";
 import { plainError } from "@/lib/utils";
 
@@ -99,14 +99,16 @@ function QuarantineWorkspace() {
   const columns = useMemo(() => buildColumns(nowMs, (r) => setPanelId(r.item_id)), [nowMs]);
   const panelItem = panelId ? items.find((i) => i.item_id === panelId) ?? null : null;
 
-  async function run(mutate: () => Promise<unknown>, success: string, failure: string) {
+  const run: Run = async (mutate, success, failure) => {
     if (!panelItem) return;
     setBusy(panelItem.item_id);
     setError(null);
     setNotice(null);
     try {
-      await mutate();
-      setNotice(success);
+      const reply = await mutate();
+      const said = typeof success === "function" ? success(reply) : success;
+      if (said === NOT_SEARCHABLE) setError(said);
+      else setNotice(said);
       setReload((r) => r + 1);
     } catch (e) {
       // The server's own reason (a 409 on a raised deviation, a role refusal) beats a generic line.
@@ -116,7 +118,7 @@ function QuarantineWorkspace() {
       setPanelId(null);
       setBusy(null);
     }
-  }
+  };
 
   return (
     <div data-testid="quarantine-workspace" className="mx-auto max-w-[1400px]">
@@ -207,6 +209,12 @@ function QuarantineWorkspace() {
           escDisabled={modal !== null}
           onClose={() => setPanelId(null)}
           onAction={setModal}
+          onFinishPromotion={() => run(
+            // The server finishes it as it was approved, whatever this says, and runs only what is missing.
+            () => promoteQuarantine(panelItem.item_id, { authority_level: 5, relationship_type: "DOCUMENTED_BY" }),
+            promoted,
+            "Could not finish this promotion.",
+          )}
         />
       )}
       {panelItem && modal && (

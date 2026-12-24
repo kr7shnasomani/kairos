@@ -28,6 +28,7 @@ from api.middleware.ratelimit import RateLimitMiddleware
 from api.middleware.telemetry import setup_telemetry
 from api.middleware.wake import WakeMiddleware
 from api.routers import (
+    alerts,
     annotations,
     assets,
     audit_log,
@@ -201,6 +202,7 @@ def create_app() -> FastAPI:
     app.include_router(documents.router, prefix="/documents", tags=["Documents (Layer 2-3)"])
     app.include_router(search.router, prefix="/search", tags=["Search (Layer 11)"])
     app.include_router(events.router, prefix="/events", tags=["Events (Layer 8)"])
+    app.include_router(alerts.router, prefix="/alerts", tags=["Alerts (Layer 8)"])
     app.include_router(briefs.router, prefix="/briefs", tags=["Briefs (Layer 8)"])
     app.include_router(governance.router, prefix="/governance", tags=["Governance (Layer 7)"])
     app.include_router(compliance.router, prefix="/compliance", tags=["Compliance"])

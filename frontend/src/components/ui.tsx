@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { AuthorityLevel, BriefSource } from "@/lib/types";
-import { authorityDescription, authorityLabel, cn } from "@/lib/utils";
+import { authorityDescription, authorityLabel, cn, isFieldNote } from "@/lib/utils";
 import { fmtRelTime } from "@/lib/format";
 import { useCountUp } from "@/lib/motion";
 import { KpiCardSkeleton, Skeleton } from "@/components/skeleton";
@@ -910,7 +910,7 @@ export function EvidenceLineage({ sources }: { sources?: BriefSource[] }) {
                         <StatusBadge tone="caution">Unverified</StatusBadge>
                       )}
                     </span>
-                    {s.vault_url && <ViewFileLink documentId={s.document_id} />}
+                    {(s.vault_url || isFieldNote(s.document_id)) && <ViewFileLink documentId={s.document_id} />}
                   </li>
                 ))}
               </ul>

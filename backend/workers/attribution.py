@@ -5,12 +5,10 @@ confidence adjustment is made in the knowledge graph.
 All three checks must confirm a genuine failure before any action is taken.
 """
 
-import os
 import statistics
 from datetime import datetime, timedelta
 from typing import Any
 
-import httpx
 import structlog
 
 from api.cloud import connect
@@ -19,8 +17,6 @@ from api.utils.failure_families import FAILURE_FAMILIES as _FAILURE_FAMILIES
 from workers.celery_app import celery_app
 
 log = structlog.get_logger(__name__)
-
-_GO_URL = os.getenv("GO_CONNECTOR_URL", "http://kairos-backend-go:8090")
 
 
 def _db():
@@ -121,19 +117,6 @@ def _repair_times(asset_id: str, prior_event_id: str, event_id: str) -> tuple[da
     return _report_time(first), _report_time(repair), _report_time(by_event[event_id])
 
 
-def _readings(asset_id: str, tag: str, start: datetime, end: datetime) -> tuple[list[float], bool]:
-    """The sensor's values between two times (the connector returns the earliest 50), and whether they are made up."""
-    resp = httpx.get(f"{_GO_URL}/ot/query",
-                     params={"asset_id": asset_id, "tag": tag, "from": start.isoformat(), "to": end.isoformat()},
-                     headers={"X-Connector-Secret": os.getenv("CONNECTOR_SHARED_SECRET", "")},
-                     timeout=15)
-    resp.raise_for_status()
-    body = resp.json()
-    # A historian answers a sensor fault with a word or an object in place of the number.
-    values = [float(p["value"]) for p in body.get("data") or [] if isinstance(p.get("value"), int | float)]
-    return values, bool(body.get("mock"))
-
-
 def _check_telemetry_baseline(asset_id: str, prior_event_id: str, event_id: str) -> dict[str, Any]:
     """
     Post-maintenance telemetry check, gated on real instrumentation coverage.
@@ -183,8 +166,10 @@ def _check_telemetry_baseline(asset_id: str, prior_event_id: str, event_id: str)
         return {"evidence_role": "unavailable", "conclusive": False, "failed": False, "reason": "db_query_failed"}
 
     try:
-        baseline, mock = _readings(asset_id, tag, opened - timedelta(days=30), opened - timedelta(days=15))
-        post, _ = _readings(asset_id, tag, repaired, failed_again)
+        from api.services.ot_readings import read
+
+        baseline, _, mock = run_with_client(read(asset_id, tag, opened - timedelta(days=30), opened - timedelta(days=15)))
+        post = run_with_client(read(asset_id, tag, repaired, failed_again)).values
     except Exception as exc:
         log.warning("attribution.historian_unreachable", error=str(exc))
         return {"evidence_role": "unavailable", "conclusive": False, "failed": False, "reason": "historian_unreachable"}
