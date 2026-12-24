@@ -133,16 +133,16 @@ export default function SlaPage() {
           keyFn={(r) => `${r.kind}-${r.id}`}
           pageSize={25}
           minWidth={820}
-          loading={loading}
+          loading={loading} loadingRow={53}
           onRowClick={(r) => router.push(r.href)}
           toolbar={
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <FilterTabs
               label="Filter overdue items"
               tabs={[
-                { key: "all", label: "All", count: report ? rows.length : undefined },
-                { key: "conflict", label: "Conflicts", count: report ? conflicts.length : undefined },
-                { key: "quarantine", label: "Quarantine", count: report ? quarantine.length : undefined },
+                { key: "all", label: "All" },
+                { key: "conflict", label: "Conflicts" },
+                { key: "quarantine", label: "Quarantine" },
               ]}
               active={filter}
               onChange={setFilter}

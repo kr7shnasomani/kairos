@@ -96,7 +96,7 @@ export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void
         r.asset_id ? (
           <Link
             href={`/assets/${encodeURIComponent(r.asset_id)}`}
-            className="tabular whitespace-nowrap text-accent"
+            className="tabular whitespace-nowrap text-link"
           >
             {r.asset_id}
           </Link>
@@ -115,7 +115,7 @@ export function buildColumns(nowMs: number, onOpen: (row: QuarantineRow) => void
       key: "submitted_by",
       label: "Submitted by",
       className: "hidden w-37 @5xl:table-cell",
-      render: (r) => <span className="block truncate text-muted">{submitterLabel(r)}</span>,
+      render: (r) => <span className="block truncate text-muted" title={submitterLabel(r)}>{submitterLabel(r)}</span>,
     },
     {
       key: "age",

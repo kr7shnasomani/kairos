@@ -55,7 +55,7 @@ export function RelationshipList({ graph }: { graph: KnowledgeGraphData }) {
   const columns: TableColumn<RelationshipRow>[] = [
     { key: "from", label: "From", sortValue: (r) => r.from, render: (r) => <span className="break-words">{r.from}</span> },
     { key: "relationship", label: "Relationship", sortValue: (r) => r.edge.label, render: (r) => relationshipLabel(r.edge.label) },
-    { key: "to", label: "To", sortValue: (r) => r.to, render: (r) => <span className="break-words">{r.to}</span> },
+    { key: "to", label: "To", className: "w-[24%]", sortValue: (r) => r.to, render: (r) => <span className="break-words">{r.to}</span> },
     {
       key: "authority",
       label: "Authority",
@@ -71,6 +71,7 @@ export function RelationshipList({ graph }: { graph: KnowledgeGraphData }) {
     {
       key: "valid",
       label: "Valid",
+      className: "w-[19%]",
       sortValue: (r) => r.edge.valid_from ?? "",
       render: (r) => r.edge.structural ? null : (
         // Each date stays whole, but the range may wrap: on one line it ran past the fixed-width cell ("to n").

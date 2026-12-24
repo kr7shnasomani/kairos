@@ -38,8 +38,8 @@ export function SignalsFeed({
       <div className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-line px-3">
         <h2 className="whitespace-nowrap text-xs font-bold uppercase tracking-[0.1em] text-muted">Recent signals</h2>
         <span className="flex items-center gap-3">
-          {spark && <Sparkline data={spark} className="hidden text-accent opacity-70 xl:block" />}
-          <Link href="/events" className="inline-flex min-h-6 items-center text-label font-medium text-accent hover:underline">View all</Link>
+          {spark && <Sparkline data={spark} className="hidden text-muted opacity-70 xl:block" />}
+          <Link href="/events" className="inline-flex min-h-6 items-center text-label font-medium text-link hover:underline">View all</Link>
         </span>
       </div>
       {/* overflow-x-hidden is load-bearing: `overflow-y-auto` sets only the vertical axis, but CSS

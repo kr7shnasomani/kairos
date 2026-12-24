@@ -7,7 +7,7 @@ import { Suspense, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { BarList } from "@/components/charts/bar-list";
 import { Donut } from "@/components/charts/donut";
-import { ChartSkeleton } from "@/components/skeleton";
+import { ChartSkeleton, Skeleton } from "@/components/skeleton";
 import { Button, DataTable, EmptyState, FilterTabs, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
 import { Card } from "@/components/ui-card";
 import { getComplianceDashboard, getComplianceGaps, type Fetched } from "@/lib/api";
@@ -147,7 +147,7 @@ function ComplianceHub() {
 
   const frameworks = useMemo(() => [...new Set(gaps.map((g) => g.framework))].sort(), [gaps]);
 
-  // The tabs and "N of M" count the same rows the table shows: every finding, gap or unverified.
+  // The tabs count the same rows the table shows: every finding, gap or unverified.
   const inFramework = useMemo(() => (framework === "all" ? gaps : gaps.filter((g) => g.framework === framework)), [gaps, framework]);
   const tabCounts = useMemo(() => {
     const acc = { critical: 0, major: 0, minor: 0 };
@@ -233,7 +233,7 @@ function ComplianceHub() {
               pageSize={25}
               minWidth={800}
               onRowClick={(g) => router.push(`/assets/${encodeURIComponent(g.asset_id)}`)}
-              loading={loading}
+              loading={loading} loadingRow={61}
               emptyState={
                 gaps.length > 0 ? (
                   <EmptyState message="No findings match these filters." action={{ label: "Clear filters", onClick: () => router.replace(pathname, { scroll: false }) }} />
@@ -243,6 +243,7 @@ function ComplianceHub() {
               }
               toolbar={
                 <div className="flex w-full flex-wrap items-center gap-2">
+                  {loading && <Skeleton className="h-8 w-72 max-w-full" />}
                   {frameworks.length > 1 && (
                     <FilterTabs
                       tabs={[{ key: "all", label: "All frameworks" }, ...frameworks.map((f) => ({ key: f, label: frameworkLabel(f) }))]}
@@ -253,17 +254,16 @@ function ComplianceHub() {
                   )}
                   <FilterTabs
                     tabs={[
-                      { key: "all", label: "All severity", count: inFramework.length },
-                      ...SEVERITIES.map((s) => ({ key: s, label: s[0].toUpperCase() + s.slice(1), count: tabCounts[s] })),
+                      { key: "all", label: "All severity", count: loading ? null : inFramework.length },
+                      ...SEVERITIES.map((s) => ({ key: s, label: s[0].toUpperCase() + s.slice(1), count: loading ? null : tabCounts[s] })),
                     ]}
                     active={severity}
                     onChange={(k) => setParam("severity", k)}
                     label="Severity"
                   />
-                  <span className="tabular ml-auto text-caption font-medium text-muted">
-                    {rows.length} of {gaps.length} findings
-                    {(data?.excluded ?? 0) > 0 && `, ${data?.excluded} test assets excluded`}
-                  </span>
+                  {(data?.excluded ?? 0) > 0 && (
+                    <span className="tabular ml-auto text-caption font-medium text-muted">{data?.excluded} test assets excluded</span>
+                  )}
                 </div>
               }
             />

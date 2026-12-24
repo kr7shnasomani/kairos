@@ -81,9 +81,8 @@ describe("EventsPage", () => {
     expect((await screen.findAllByText("High pressure on pump")).length).toBeGreaterThan(0);
     expect(screen.getByText("HX-2")).toBeInTheDocument();
     expect(screen.getByText("Acknowledged")).toBeInTheDocument();
-    // The table is a server page; the whole set is counted by the summary, not by what is loaded.
     expect(mocks.getEvents).toHaveBeenCalledWith({ event_type: "", priority: "", q: "", limit: 25, offset: 0 });
-    expect(await screen.findByText("12 events")).toBeInTheDocument();
+    expect(screen.queryByText("12 events")).not.toBeInTheDocument(); // the footer and the tabs count them
   });
 
   it("never flashes the empty state or a zero count while loading", () => {
@@ -109,7 +108,6 @@ describe("EventsPage", () => {
     expect(mocks.replace).toHaveBeenLastCalledWith("/events?priority=high");
     await waitFor(() => expect(mocks.getEvents).toHaveBeenLastCalledWith(expect.objectContaining({ priority: "high", offset: 0 })));
     expect(mocks.getEventSummary).toHaveBeenLastCalledWith(expect.objectContaining({ priority: "high" }));
-    expect(await screen.findByText("12 of 12 events")).toBeInTheDocument();
   });
 
   it("searches on the server once typing pauses", async () => {

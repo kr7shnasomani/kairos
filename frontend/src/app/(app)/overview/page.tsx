@@ -5,7 +5,7 @@
 // every zone: loading skeletons → live data → error + retry.
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
-import { AXIS, ChartCard, GRID, TOOLTIP } from "@/components/charts";
+import { AXIS, ChartCard, GRID, TONE_VAR, TOOLTIP } from "@/components/charts";
 import { Button, ButtonLink, KpiCard, PageHeader } from "@/components/ui";
 import type { Fetched } from "@/lib/api";
 import { getComplianceDashboard, getEventSummary, getEvents, getHealthDetailed, getPendingConflictTotal, getPendingQuarantineTotal, getPlantState, getSlaReport } from "@/lib/api";
@@ -189,7 +189,7 @@ export default function ManagementPage() {
                 <XAxis dataKey="day" {...AXIS} interval={phone ? 2 : 0} />
                 <YAxis {...AXIS} allowDecimals={false} interval={0} width={36} />
                 <Tooltip {...TOOLTIP} cursor={{ fill: "var(--surface-2)" }} />
-                <Bar dataKey="count" name="Events" fill="var(--accent)" isAnimationActive={!reduced} />
+                <Bar dataKey="count" name="Events" fill={TONE_VAR.info} isAnimationActive={!reduced} />
               </BarChart>
             </ChartCard>
           </div>

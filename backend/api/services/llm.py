@@ -106,8 +106,8 @@ _ASSET_TAG_IN_QUERY_RE = re.compile(r"\b([A-Z]{1,4}-\d{2,4}[A-Z]?)\b")
 # extrapolation the gate exists to prevent.
 _ASSET_SERIES_IN_QUERY_RE = re.compile(r"\b([A-Z]{1,4}-\d{1,3}X{1,3})\b")
 
-# Wordings the keyword lists above used to miss, each of which silently skipped the gate (security
-# review M5). The classifier fails CLOSED: a question that reads like a safety parameter but fits no
+# Wordings the keyword lists above used to miss, each of which silently skipped the gate. The
+# classifier fails CLOSED: a question that reads like a safety parameter but fits no
 # specific list lands in `safety_parameter_unspecified`, which is gated like the rest. A false
 # positive costs a refusal that points at the source documents; a miss costs an ungated answer.
 _TORQUE_UNIT_RE = re.compile(r"\b(?:nm|n\.m|ft[- ]?lbs?|lbf|kgf)\b|n·m")
@@ -117,7 +117,7 @@ _TRIP_VALUE_RE = re.compile(
 _PRESSURE_UNIT_RE = re.compile(r"\b(?:psi|psig|psia|barg|kpa|mpa)\b")
 _SAFE_LIMIT_RE = re.compile(r"\bsafely\b|\bsafe\s+(?:limit|operating|working|to)\b")
 
-# Second fail-closed net, for questions that fit no category above (security review M5, round 2):
+# Second fail-closed net, for questions that fit no category above:
 # "Can HE-302 handle 45 bar?", "How tight should the P-101 flange bolts be?", "At what temperature does
 # K-101 shut down?". A question that names a specific tag AND asks about a limit, rating, setting or
 # quantity is safety-critical; so is any number with an engineering unit, and "withstand/tolerate"
@@ -819,7 +819,7 @@ class LLMService:
         cited = parsed.get("sources_used") or []
         # Fail closed. This gate used to pass an answer that carried no CONFIDENCE line, on the
         # reasoning that a false refusal trains operators to route around it. But the line is what a
-        # prompt-injected document asks the model to leave out (security review M4), and an answer
+        # prompt-injected document asks the model to leave out, and an answer
         # that does not follow the contract has no self-assessment to trust. A citation to a source
         # number the context does not have is likewise the model (or a forged header) inventing
         # provenance.
@@ -865,7 +865,7 @@ class LLMService:
         """Formats retrieved chunks as delimited, escaped `<document>` blocks.
 
         Index, authority, id, date and status are tag attributes; the text is escaped so it cannot close the tag or
-        pose as a `[Source n | Authority Level n]` header (security review M4)."""
+        pose as a `[Source n | Authority Level n]` header."""
         blocks = []
         for i, chunk in enumerate(context, 1):
             authority = html.escape(str(chunk.get("authority_level", "unknown")))

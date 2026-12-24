@@ -1,13 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 import { PageHeader } from "@/components/ui";
 import { VoiceNoteCapture } from "@/components/voice-note-capture";
 
 // Ad-hoc voice capture (no work order in the URL). The observation is tagged to an asset or work order
 // the worker types, then routed to the knowledge quarantine, the same pipeline as the work-order page.
 export default function VoiceCapturePage() {
-  const [tag, setTag] = useState("");
+  return <Suspense><VoiceCapture /></Suspense>;
+}
+
+function VoiceCapture() {
+  // Offline, the service worker sends a work order's voice page here with its id (public/sw.js).
+  const asked = useSearchParams()?.get("tag") ?? "";
+  const [tag, setTag] = useState(asked);
 
   return (
     <div data-testid="field-voice-workspace" className="mx-auto max-w-[1400px]">
@@ -32,7 +39,7 @@ export default function VoiceCapturePage() {
                 required
                 aria-required="true"
                 autoComplete="off"
-                className="mt-1.5 min-h-[52px] sm:min-h-10 w-full rounded-xl border border-line bg-surface px-4 text-[16px] text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-accent sm:text-body"
+                className="mt-1.5 min-h-[52px] sm:min-h-10 w-full rounded-xl border border-line bg-surface px-4 text-[16px] text-ink focus-visible:outline-2 focus-visible:outline-accent sm:text-body"
               />
             </div>
           </VoiceNoteCapture>

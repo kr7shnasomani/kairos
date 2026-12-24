@@ -7,7 +7,8 @@ import type { Fetched } from "@/lib/api";
 // envelope). api.ts is frozen — this hook only consumes it.
 
 export type FetchState<T> =
-  | { status: "loading" }
+  /** `last` is what was on screen before a refetch, for parts that would otherwise blink on every filter change. */
+  | { status: "loading"; last?: T }
   | { status: "live"; data: T }
   | { status: "error"; error: Error; retry: () => void };
 
@@ -26,7 +27,7 @@ export function useFetch<T>(fn: () => Promise<Fetched<T>>, deps: React.Dependenc
   useEffect(() => {
     let stale = false;
     const load = async () => {
-      setState({ status: "loading" });
+      setState((s) => ({ status: "loading", last: s.status === "live" ? s.data : s.status === "loading" ? s.last : undefined }));
       try {
         const { data } = await fn();
         if (!stale) {

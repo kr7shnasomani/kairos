@@ -3,7 +3,8 @@ import { cn } from "@/lib/utils";
 /** Low-fatigue loading placeholder. Pulses on the hairline tone, which shows on both the page and a
  *  card: surface-2 all but vanished on the off-white page. */
 export function Skeleton({ className, style }: { className?: string; style?: React.CSSProperties }) {
-  return <div className={cn("animate-pulse rounded-md bg-line", className)} style={style} aria-hidden="true" />;
+  // A span, so it can also stand inside a heading or a paragraph.
+  return <span className={cn("block animate-pulse rounded-md bg-line", className)} style={style} aria-hidden="true" />;
 }
 
 /** Matches KpiCard geometry exactly (min-h, padding, bars) — zero layout
@@ -13,7 +14,7 @@ export function KpiCardSkeleton() {
     <div className="flex min-h-[96px] w-full flex-col gap-2 border border-line bg-surface px-5 py-4" aria-hidden="true">
       <Skeleton className="h-3 w-24" />
       {/* Value at the foot with the sub line under it, as KpiCard lays them out. */}
-      <Skeleton className="mt-auto h-10 w-20" />
+      <Skeleton className="mt-auto h-10.75 w-20" />
       <Skeleton className="h-3 w-28" />
     </div>
   );
@@ -44,17 +45,23 @@ export function ChartSkeleton({ height = 280 }: { height?: number }) {
   return <Skeleton className="w-full" style={{ height }} />;
 }
 
-/** Table placeholder: header bar + row bars, sized to the real column count. */
-export function TableSkeleton({ rows = 8, cols = 5 }: { rows?: number; cols?: number }) {
+/** Table placeholder: header bar + row bars, sized to the real column count. `rowHeight` and `toolbar`
+ *  (its height in spacing units) stand in for a table with taller rows or a filter row above it. */
+export function TableSkeleton({ rows = 8, cols = 5, rowHeight = 38, toolbar }: { rows?: number; cols?: number; rowHeight?: number; toolbar?: number }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-surface" aria-hidden="true">
-      <div className="flex gap-3 border-b border-line bg-surface-2 px-3 py-2.5">
+    <div className="overflow-hidden border border-line bg-surface" aria-hidden="true">
+      {toolbar && (
+        <div className="flex items-center border-b border-line px-3" style={{ height: `calc(${toolbar} * var(--spacing))` }}>
+          <Skeleton className="h-3 w-40" />
+        </div>
+      )}
+      <div className="flex gap-3 border-b border-line bg-surface-2 px-3 py-3">
         {Array.from({ length: cols }).map((_, i) => (
           <Skeleton key={i} className="h-3 flex-1" />
         ))}
       </div>
       {Array.from({ length: rows }).map((_, r) => (
-        <div key={r} className="flex gap-3 border-b border-line/60 bg-surface px-3 py-3 last:border-0">
+        <div key={r} className="flex gap-3 border-b border-line/60 px-3 pt-3 last:border-0" style={{ height: `calc(${rowHeight} * var(--u))` }}>
           {Array.from({ length: cols }).map((_, c) => (
             <Skeleton key={c} className="h-3.5 flex-1" />
           ))}
@@ -64,29 +71,38 @@ export function TableSkeleton({ rows = 8, cols = 5 }: { rows?: number; cols?: nu
   );
 }
 
-/** Stacked card rows for list pages. */
+/** Two-line rows with a rule between them, for a feed. */
 export function ListSkeleton({ rows = 6 }: { rows?: number }) {
   return (
-    <div className="space-y-3" aria-hidden="true">
+    <div className="divide-y divide-line/60" aria-hidden="true">
       {Array.from({ length: rows }).map((_, i) => (
-        <Skeleton key={i} className="h-16 w-full rounded-xl" />
+        <div key={i} className="space-y-2.5 px-3 py-3">
+          <Skeleton className="h-3 w-1/2" />
+          <Skeleton className="h-3 w-24" />
+        </div>
       ))}
     </div>
   );
 }
 
+/** Bars for lines of text. */
+export function TextLines({ lines }: { lines: number }) {
+  return Array.from({ length: lines }).map((_, i) => (
+    <Skeleton key={i} className={cn("mt-4 h-3", i % 3 === 0 ? "w-full" : i % 3 === 1 ? "w-5/6" : "w-2/3")} />
+  ));
+}
+
 /** A card outline with text bars inside, the shape every page section takes. A blank pulsing card
  *  read as an empty box on the white surface, so a loading section always shows its bars. */
-export function CardSkeleton({ className, lines = 3, label }: { className?: string; lines?: number; label?: string }) {
+export function CardSkeleton({ className, style, lines = 3, label }: { className?: string; style?: React.CSSProperties; lines?: number; label?: string }) {
   return (
     <div
       className={cn("border border-line bg-surface p-5", className)}
+      style={style}
       {...(label ? { role: "status", "aria-label": label } : { "aria-hidden": true })}
     >
       <Skeleton className="h-3 w-32" />
-      {Array.from({ length: lines }).map((_, i) => (
-        <Skeleton key={i} className={cn("mt-4 h-3", i % 3 === 0 ? "w-full" : i % 3 === 1 ? "w-5/6" : "w-2/3")} />
-      ))}
+      <TextLines lines={lines} />
     </div>
   );
 }

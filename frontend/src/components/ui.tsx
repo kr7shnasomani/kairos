@@ -5,7 +5,7 @@ import type { AuthorityLevel, BriefSource } from "@/lib/types";
 import { authorityDescription, authorityLabel, cn } from "@/lib/utils";
 import { fmtRelTime } from "@/lib/format";
 import { useCountUp } from "@/lib/motion";
-import { KpiCardSkeleton, TableSkeleton } from "@/components/skeleton";
+import { KpiCardSkeleton, Skeleton } from "@/components/skeleton";
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { Icon, type IconName, LinkArrow } from "@/components/icon";
@@ -529,6 +529,8 @@ export function DataTable<T extends Record<string, unknown>>({
   onRowClick,
   rowOpens = () => true,
   loading = false,
+  loadingRow = 38,
+  loadingRows = 10,
   toolbar,
   minWidth,
   pagerLabel,
@@ -542,8 +544,12 @@ export function DataTable<T extends Record<string, unknown>>({
   onRowClick?: (row: T) => void;
   /** False for a row with nothing to open: it gets no hover and no click. */
   rowOpens?: (row: T) => boolean;
-  /** Renders TableSkeleton sized to the real column count. */
+  /** Placeholder rows under the real header, so only the rows change when the data lands. */
   loading?: boolean;
+  /** The usual height of a row, in px of the type scale, for a table whose rows hold more than one line. */
+  loadingRow?: number;
+  /** How many placeholder rows, for a table that is usually short. */
+  loadingRows?: number;
   /** Filter/search row rendered above the header inside the table chrome. */
   toolbar?: React.ReactNode;
   /** Scroll width on a narrow screen, for tables whose fixed-width columns need more than 110 px each. */
@@ -570,17 +576,7 @@ export function DataTable<T extends Record<string, unknown>>({
   // scroller: a reload used to remove the filter the person was typing in (focus fell to <body>),
   // and on a phone the tabs and search box scrolled off sideways with the columns.
   const toolbarRow = toolbar && <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-2">{toolbar}</div>;
-  if (loading) {
-    const skeleton = <TableSkeleton rows={pageSize ? Math.min(pageSize, 10) : 8} cols={columns.length} />;
-    return toolbar ? (
-      <div className="border border-line bg-surface" aria-busy="true">
-        {toolbarRow}
-        <div className="[&>div]:rounded-none [&>div]:border-0">{skeleton}</div>
-      </div>
-    ) : skeleton;
-  }
-
-  if (rows.length === 0 && emptyState) {
+  if (!loading && rows.length === 0 && emptyState) {
     return toolbar ? (
       <div className="border border-line bg-surface">
         {toolbarRow}
@@ -603,7 +599,7 @@ export function DataTable<T extends Record<string, unknown>>({
   }
 
   return (
-    <div className="border border-line bg-surface">
+    <div className="border border-line bg-surface" aria-busy={loading || undefined}>
       {toolbarRow}
       {/* A container, so a column can hide by the table's own width (`@xl:`): the rail makes the window's
           width say little about the space a table has. */}
@@ -649,7 +645,16 @@ export function DataTable<T extends Record<string, unknown>>({
           </tr>
         </thead>
         <tbody>
-          {visible.map((row) => {
+          {loading && Array.from({ length: loadingRows }).map((_, r) => (
+            <tr key={r} aria-hidden="true" className="border-b border-line/60 last:border-0" style={{ height: `calc(${loadingRow} * var(--u))` }}>
+              {columns.map((col) => (
+                <td key={col.key} className={cn("px-3 py-3 align-top", col.className)}>
+                  <Skeleton className={cn("h-3.5 w-3/4", col.align === "right" && "ml-auto")} />
+                </td>
+              ))}
+            </tr>
+          ))}
+          {!loading && visible.map((row) => {
             const open = onRowClick && rowOpens(row) ? onRowClick : undefined;
             return (
             <tr
@@ -672,7 +677,7 @@ export function DataTable<T extends Record<string, unknown>>({
         </tbody>
       </table>
       </div>
-      {pageSize && sorted.length > pageSize && (
+      {!loading && pageSize && sorted.length > pageSize && (
         <Pager
           inside
           label={pagerLabel}
@@ -752,7 +757,8 @@ export function FilterTabs({
   onChange,
   label = "Filters",
 }: {
-  tabs: Array<{ key: string; label: string; count?: number }>;
+  /** A null count is still loading: its box is held, so the row does not grow when the number lands. */
+  tabs: Array<{ key: string; label: string; count?: number | null }>;
   active: string;
   onChange: (key: string) => void;
   /** Names the group for a screen reader; two groups on one page need two names. */
@@ -772,7 +778,7 @@ export function FilterTabs({
       >
         {tabs.map((tab) => (
           <option key={tab.key} value={tab.key}>
-            {tab.count !== undefined ? `${tab.label} (${tab.count})` : tab.label}
+            {tab.count != null ? `${tab.label} (${tab.count})` : tab.label}
           </option>
         ))}
       </select>
@@ -806,7 +812,7 @@ export function FilterTabs({
               {tab.label}
               {tab.count !== undefined && (
                 <span className={cn("tabular px-1.5 text-label", on ? "bg-surface text-accent" : "bg-surface-2 text-muted")}>
-                  {tab.count}
+                  {tab.count ?? <span className="block w-[2ch]" aria-hidden="true">&nbsp;</span>}
                 </span>
               )}
             </span>
@@ -1096,7 +1102,8 @@ export function PageHeader({
   title: React.ReactNode;
   /** Facts about the record on this page (its tag, age, site). What a page is for goes in `info`. */
   lede?: React.ReactNode;
-  info?: string;
+  /** `true` draws the closed square alone: a loading outline has no text for it yet. */
+  info?: string | boolean;
   actions?: React.ReactNode;
   compact?: boolean;
   /** A record page's title, facts and badges sit in a white card of their own. */
@@ -1115,7 +1122,11 @@ export function PageHeader({
       {/* Top right on every page, as on the Copilot. On a phone the actions drop to their own row below. */}
       {info && (
         <div className="relative sm:order-last print:static print:order-last print:w-full">
-          <InfoButton label={typeof title === "string" ? `About ${title}` : "About this page"} className="right-0">{info}</InfoButton>
+          {info === true ? (
+            <span aria-hidden="true" className={cn(BUTTON_CHROME, "pointer-events-none aspect-square border border-line bg-surface px-0 text-ink")}>i</span>
+          ) : (
+            <InfoButton label={typeof title === "string" ? `About ${title}` : "About this page"} className="right-0">{info}</InfoButton>
+          )}
         </div>
       )}
       {actions && <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">{actions}</div>}

@@ -134,7 +134,7 @@ export function AssetRegistry({ assets }: { assets: AssetSummary[] }) {
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Search asset, tag, class, or site…"
-                className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-3 text-body outline-none transition-colors placeholder:text-muted focus:border-accent"
+                className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-3 text-body outline-none transition-colors focus:border-accent"
               />
             </label>
             <label className="basis-full sm:basis-auto">
@@ -158,7 +158,7 @@ export function AssetRegistry({ assets }: { assets: AssetSummary[] }) {
                 Clear
               </button>
             )}
-            <p aria-live="polite" className="tabular ml-auto whitespace-nowrap text-caption font-medium text-muted">{rows.length} of {assets.length} assets</p>
+            <p aria-live="polite" className="sr-only">{rows.length} of {assets.length} assets</p>
           </div>
         }
         emptyState={hasFilters

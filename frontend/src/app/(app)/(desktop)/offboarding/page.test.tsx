@@ -32,8 +32,8 @@ describe("OffboardingPage", () => {
 
     expect(screen.getByTestId("offboarding-workspace")).toHaveClass("max-w-[1400px]");
     expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/2\s*programmes still capturing/);
-    expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/1\s*complete/);
-    expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/6 of 10\s*sessions captured/);
+    expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/complete\s*1/);
+    expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/sessions captured\s*6 of 10/);
     expect(screen.getByTestId("offboarding-programmes")).toHaveClass("md:grid-cols-2");
 
     const priya = screen.getByTestId("offboarding-programme-P-1");

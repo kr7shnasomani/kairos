@@ -30,7 +30,7 @@ describe("CrossSiteAlertsPage", () => {
     const rows = within(card).getAllByRole("row").slice(1);
     expect(rows[0]).toHaveTextContent("SITE_A");
     expect(rows[0]).toHaveTextContent("2 of 5");
-    expect(rows[1]).toHaveTextContent("Not seen here");
+    expect(rows[1]).toHaveTextContent("Not seen");
   });
 
   it("names sites from the server's map and keeps the card a warning, not an alarm", async () => {
@@ -41,7 +41,7 @@ describe("CrossSiteAlertsPage", () => {
     render(<CrossSiteAlertsPage />);
     const card = await screen.findByTestId("cross-site-pattern");
     expect(within(card).getAllByRole("row")[1]).toHaveTextContent("Bharuch Complex");
-    expect(within(card).getByText("Seen at more than one site").className).not.toMatch(/danger/);
+    expect(within(card).getByText("Several sites").className).not.toMatch(/danger/);
   });
 
   it("shows an unmapped failure code in sentence case, not capitals", async () => {

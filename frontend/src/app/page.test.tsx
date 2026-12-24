@@ -86,20 +86,22 @@ describe("Home", () => {
   // itself rather than the section that used to duplicate it.
   it("covers every build target the brief named, in the capabilities themselves", () => {
     render(<Home />);
+    // The system map below has buttons of the same names.
+    const tabs = within(document.getElementById("capabilities") as HTMLElement);
 
     for (const tab of ["Ingestion", "Expert copilot", "Root cause", "Compliance", "Briefs"]) {
-      expect(screen.getByRole("button", { name: tab })).toBeInTheDocument();
+      expect(tabs.getByRole("button", { name: tab })).toBeInTheDocument();
     }
 
     const panel = document.getElementById("capability-panel") as HTMLElement;
 
-    fireEvent.click(screen.getByRole("button", { name: "Root cause" }));
+    fireEvent.click(tabs.getByRole("button", { name: "Root cause" }));
     expect(panel).toHaveTextContent(/maintenance intelligence/i);
 
     // Computer vision and OCR are claimed here and nowhere else. They used to be
     // restated in the capability list below, which is the duplication that list
     // was trimmed to remove — so this is now the only guard on them.
-    fireEvent.click(screen.getByRole("button", { name: "Ingestion" }));
+    fireEvent.click(tabs.getByRole("button", { name: "Ingestion" }));
     expect(panel).toHaveTextContent(/universal ingestion/i);
     expect(panel).toHaveTextContent(/vision model/i);
     expect(panel).toHaveTextContent(/OCR/);
@@ -109,7 +111,7 @@ describe("Home", () => {
     // the rest are named as options, which is what `GET /compliance/frameworks`
     // reports. "Factories Act" is deliberately absent: it appears in the dataset's
     // clause-excerpt document, never as a framework the product can be set to.
-    fireEvent.click(screen.getByRole("button", { name: "Compliance" }));
+    fireEvent.click(tabs.getByRole("button", { name: "Compliance" }));
     expect(panel).toHaveTextContent(/quality and regulatory/i);
     expect(panel).toHaveTextContent(/OISD-117/);
     expect(panel).toHaveTextContent(/ISO 45001/);
@@ -120,10 +122,10 @@ describe("Home", () => {
     // moc_items runs draft -> pending_approval -> approved and circuit_breaker.check
     // halts the graph write on a z-score (Governance); get_blast_radius walks what a
     // change leaves out of date (Assets). PII-at-export is stated in the FAQ.
-    fireEvent.click(screen.getByRole("button", { name: "Governance" }));
+    fireEvent.click(tabs.getByRole("button", { name: "Governance" }));
     expect(panel).toHaveTextContent(/management of change/i);
     expect(panel).toHaveTextContent(/spike in corrections/i);
-    fireEvent.click(screen.getByRole("button", { name: "Assets" }));
+    fireEvent.click(tabs.getByRole("button", { name: "Assets" }));
     expect(panel).toHaveTextContent(/everything downstream/i);
     const section = document.getElementById("capabilities") as HTMLElement;
 
@@ -203,14 +205,15 @@ describe("Home", () => {
 
   it("swaps the capability panel when another capability is selected", () => {
     render(<Home />);
+    const tabs = within(document.getElementById("capabilities") as HTMLElement);
 
     const panel = document.getElementById("capability-panel") as HTMLElement;
     expect(within(panel).getByRole("heading", { name: /told before you ask, but never spammed/i })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Field capture" }));
+    fireEvent.click(tabs.getByRole("button", { name: "Field capture" }));
 
     expect(within(panel).getByRole("heading", { name: /capture that survives a dead zone/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Field capture" })).toHaveAttribute("aria-pressed", "true");
+    expect(tabs.getByRole("button", { name: "Field capture" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("swaps the audience panel when another audience is selected", () => {

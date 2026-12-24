@@ -1,11 +1,9 @@
 # System diagrams
 
-Mermaid sources for the landing page **System design** section (`frontend/src/app/page.tsx`,
-`systemDesign[]`). One overview plus one drill-down per tab; each heading here is the tab `id`.
+Seven diagrams of the system: one overview and one drill-down for each of its parts. This page is their only home. The landing page's **System design** section is a separate,
+animated map ([FRONTEND.md](./FRONTEND.md#the-system-map-on-the-landing-page)).
 
-The overview carries **block names only** — every box in it has its own diagram below, which is what
-the tabs switch between. Keep that split: the moment the overview starts naming services it stops
-being readable at panel size and duplicates a drill-down that says it better.
+The overview carries **block names only**: every box in it has its own diagram below. Keep that split, or the overview stops being readable and repeats a drill-down that says it better.
 
 ---
 
@@ -176,11 +174,13 @@ flowchart TB
         T5["index_vectors"]
         T6["index_text"]
         T7["mark_complete"]
-        T1 --> T2 --> T3 --> T4 --> T5 --> T6 --> T7
+        T1 --> T2 --> T3 --> T4
+        T4 --> T5 --> T7
+        T4 --> T6 --> T7
     end
 
     subgraph CEL["Celery · 6 queues"]
-        Q["ingestion · extraction · attribution<br/>transcription · elicitation · validation"]
+        Q["ingestion · extraction<br/>attribution · transcription<br/>elicitation · validation"]
         BRIEFS["Brief engine"]
         Q ~~~ BRIEFS
     end
@@ -219,8 +219,9 @@ flowchart TB
 ## `svc` — Intelligence services
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph P["Perception · Layer 3"]
+        direction LR
         P1["PyMuPDF native path"]
         P2["NIM Nemotron OCR"]
         P3["P&amp;ID vision to topology JSON"]
@@ -229,9 +230,10 @@ flowchart LR
     end
 
     subgraph RET["Retrieval and synthesis · Layer 11"]
+        direction TB
         R1["Exact · Elasticsearch"]
         R2["Semantic · Qdrant"]
-        R3["Graph traversal · Neo4j"]
+        R3["Graph links · Neo4j<br/>only when an asset is given"]
         RRF["RRF fusion, then authority re-rank"]
         GATE{"Safety gate<br/>evidence, then result"}
         SYN["Answer with mandatory citations"]
@@ -245,6 +247,7 @@ flowchart LR
     end
 
     subgraph G["Governance · Layers 6 and 7"]
+        direction TB
         G1["Quarantine · one-way gate"]
         G2["Conflicts · administrative vs engineering"]
         G3["MoC · signature-verified webhook"]
@@ -352,8 +355,7 @@ Edit the text above, then render only the ones you changed:
 It runs in Docker and writes `frontend/public/diagrams/<id>.svg`. The website shows those pictures, so no visitor downloads a diagram library.
 
 - **`overview` and `svc` come out slightly different on every run.** If you did not change them, do not commit them.
-- **Keep them narrow.** `A ~~~ B` is an invisible link that stacks two boxes instead of putting them side by side. The panel is about 620 px wide and the picture is scaled to fit, so a narrower diagram has larger labels. That is why `svc`, `data` and `ext`
-  run left to right and the rest run top to bottom. If you add a box, compare the width in the `viewBox` before and after.
+- **Keep them narrow.** `A ~~~ B` is an invisible link that stacks two boxes instead of putting them side by side. The page is narrow and the picture is scaled to fit, so a narrower diagram has larger labels. That is why `data` and `ext` run left to right and the rest run top to bottom. If you add a box, compare the width in the `viewBox` before and after.
 - **`direction TB` inside `TMP` in `orch` matters.** Without it the seven steps lie side by side and the picture is twice as wide. The steps stay seven boxes because each
   one can fail and resume on its own.
 - **No `%%` comments inside a block.** They show up as a stray box.

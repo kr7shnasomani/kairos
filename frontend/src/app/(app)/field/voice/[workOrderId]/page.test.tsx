@@ -31,6 +31,19 @@ describe("VoicePage", () => {
     expect(screen.getByTestId("work-order-voice-context")).toHaveTextContent("Asset EQ-101");
   });
 
+  it.each([new TypeError("Failed to fetch"), new ApiError(503, "Down (HTTP 503)")])("still records when the server does not answer, and not when it refuses: %s", async (down) => {
+    vi.mocked(getVoiceTarget).mockRejectedValueOnce(down);
+    const view = render(<VoicePage />);
+    expect(await screen.findByText("Start recording")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("could not be checked");
+    view.unmount();
+
+    vi.mocked(getVoiceTarget).mockRejectedValueOnce(new ApiError(403, "You do not have access to this (HTTP 403)"));
+    render(<VoicePage />);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByText("Start recording")).not.toBeInTheDocument();
+  });
+
   it("says an unknown work order is not found instead of offering a recorder", async () => {
     params.workOrderId = "NOPE%20123";
     vi.mocked(getVoiceTarget).mockRejectedValueOnce(new ApiError(404, "No work order or asset (HTTP 404)"));

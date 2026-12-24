@@ -121,10 +121,11 @@ export function HeroVisual() {
       </div>
 
       <div className="mt-5 flex flex-col gap-4 lg:relative lg:mt-6 lg:block lg:aspect-[16/9] xl:aspect-[16/7.8]">
+        {/* `content-visibility` stops the pulses while this is scrolled out of view. */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 hidden [content-visibility:auto] lg:block">
         <svg
           viewBox="0 0 1000 530"
-          className="pointer-events-none absolute inset-0 hidden size-full lg:block"
-          aria-hidden="true"
+          className="size-full"
           preserveAspectRatio="none"
         >
           {/* Every pale stroke is drawn twice: a wider dark pass underneath, then
@@ -193,6 +194,7 @@ export function HeroVisual() {
             />
           ))}
         </svg>
+        </div>
 
         {/* `lg:contents` hands each chip straight to the orbit field, so one
             element can be a flow chip on a phone and a ring node on a laptop. */}

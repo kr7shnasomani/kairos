@@ -66,7 +66,7 @@ export function DraftedChange({
               {draft.changes.map((c, i) => (
                 <li key={`${c.document_id}-${i}`} className="rounded-lg border border-line bg-surface-2 p-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <Link href={`/documents/${c.document_id}`} className="text-caption font-semibold text-accent hover:underline">
+                    <Link href={`/documents/${c.document_id}`} className="text-caption font-semibold text-link hover:underline">
                       {c.title || c.document_id}
                     </Link>
                     {c.location && <span className="text-label text-muted">{c.location}</span>}

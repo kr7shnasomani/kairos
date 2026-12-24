@@ -234,7 +234,7 @@ async def test_submit_elicitation_responses(admin_client, shared_asset_id):
 
 
 # ---------------------------------------------------------------------------
-# Off-boarding access (M9): staff or the person concerned only
+# Off-boarding access: staff or the person concerned only
 # ---------------------------------------------------------------------------
 
 async def _programme(client, email):

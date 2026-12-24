@@ -156,7 +156,7 @@ A reply has either an `answer` with its `sources`, or `refused: true` with a rea
 
 - `questions` is a list of texts. Answer with `question` (the text) or `question_index`.
 - An interview is answered once. After that it is a `409`, unless the same `submission_id` is sent again.
-- Voice notes may be WAV, MP3, M4A, AAC, OGG or WEBM (`415` otherwise). One that cannot be turned into text is still sent to review, with the reason.
+- Voice notes may be WAV, MP3, M4A, AAC, OGG or WEBM (`415` otherwise). One that cannot be turned into text is still sent to review, with the reason. `recorded_at` says when it was recorded, by the phone's clock, for a note that waited on it. The same recording for the same tag is filed once.
 - `retirement_date` must be in the future. The sessions are spread to fit before it.
 
 ### Corrections and the audit log
@@ -912,7 +912,7 @@ PUT the audio to `url` with `headers`, then call `/elicitation/{work_order_id}/v
 Stores a voice note, turns it into text in the background and sends the text to review. The work order or tag must be one Kairos knows.
 
 - **Who:** Field worker, engineer, reliability, demo
-- **Takes:** `submitted_by`, `file`, `upload_id` (From the upload-link route, in place of `file`), `file_name` (With `upload_id`: the file's name), `content_type` (With `upload_id`: the file's type)
+- **Takes:** `submitted_by`, `recorded_at` (When it was recorded, if it waited on the phone (ISO 8601)), `file`, `upload_id` (From the upload-link route, in place of `file`), `file_name` (With `upload_id`: the file's name), `content_type` (With `upload_id`: the file's type)
 - **Returns (202):** `status`, `work_order_id`, `task_id`, `storage_path`, `sha256`, `message`, `item_id`
 
 #### `POST /elicitation/offboarding`

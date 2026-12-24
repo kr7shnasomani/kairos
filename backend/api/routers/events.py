@@ -651,6 +651,10 @@ async def flag_deviation(
     }
 
 
+# Waits before each try at undoing a half-done resolve: a store that failed a moment ago is often back in seconds.
+_UNDO_WAITS_S = (0, 1, 3, 6)
+
+
 @router.post("/deviation-flag/{item_id}/resolve", summary="Resolve a physical deviation flag")
 async def resolve_deviation_flag(
     item_id: QuarantineItemIdDep,
@@ -665,7 +669,7 @@ async def resolve_deviation_flag(
     if payload.resolution not in ("promoted", "disputed"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="resolution must be 'promoted' or 'disputed'")
     # Confirming marks the quarantine item `promoted`, and promotion is reliability/admin only, as on
-    # POST /governance/quarantine/{id}/promote. An engineer could promote through here before (review C17);
+    # POST /governance/quarantine/{id}/promote. An engineer could promote through here before;
     # dismissing stays open to engineers.
     if payload.resolution == "promoted" and not tenant.has_role(current_user, "reliability", "admin"):
         raise HTTPException(
@@ -692,19 +696,19 @@ async def resolve_deviation_flag(
     now_iso = datetime.now(UTC).isoformat()
     reviewer_id = current_user.get("user_id", "unknown")
 
-    # Conditional: a confirm racing a dismiss each wrote its audit row (and a confirm its MoC).
-    claim = await asyncio.to_thread(
-        lambda: db.table("quarantine_items").update({
-            "review_status": payload.resolution,
-            "reviewer_id": reviewer_id,
-            "reviewed_at": now_iso,
-        }).eq("item_id", item_id).eq("review_status", "pending").execute()
-    )
-    if not claim.data:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This flag was resolved by someone else first.")
-
     moc_id = f"MOC-{shortuuid.uuid()[:8].upper()}" if payload.moc_warranted and payload.resolution == "promoted" else None
     try:
+        # Conditional: a confirm racing a dismiss each wrote its audit row (and a confirm its MoC).
+        claim = await asyncio.to_thread(
+            lambda: db.table("quarantine_items").update({
+                "review_status": payload.resolution,
+                "reviewer_id": reviewer_id,
+                "reviewed_at": now_iso,
+            }).eq("item_id", item_id).eq("review_status", "pending").execute()
+        )
+        if not claim.data:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This flag was resolved by someone else first.")
+
         # Release the asset's briefs, unless another person's flag on it is still open: that flag holds them.
         release = asset_id and not await asyncio.to_thread(raised_deviation_open, db, asset_id)
         held = []
@@ -729,6 +733,19 @@ async def resolve_deviation_flag(
                 },
             }).execute()
         )
+        # Before the MoC too: a retry after a failed release would draft a second one.
+        if release:
+            await asyncio.to_thread(
+                lambda: db.table("briefs").update({"delivery_frozen": False})
+                .eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
+            )
+            # A flag raised since the check above had its hold undone by this release: put it back.
+            if await asyncio.to_thread(raised_deviation_open, db, asset_id):
+                await asyncio.to_thread(
+                    lambda: db.table("briefs").update({"delivery_frozen": True})
+                    .eq("asset_id", asset_id).is_("acknowledged_at", "null").execute()
+                )
+                held = []
         if moc_id:
             await asyncio.to_thread(
                 lambda: db.table("moc_items").insert({
@@ -740,26 +757,27 @@ async def resolve_deviation_flag(
                     "status": "draft",
                 }).execute()
             )
-    except Exception:
-        # Back to the queue, briefs still held, so the person can try again.
-        await asyncio.to_thread(
-            lambda: db.table("quarantine_items").update({"review_status": "pending", "reviewer_id": None, "reviewed_at": None})
-            .eq("item_id", item_id).eq("review_status", payload.resolution).execute()
-        )
+    except HTTPException:
         raise
-
-    if release:
-        await asyncio.to_thread(
-            lambda: db.table("briefs").update({"delivery_frozen": False})
-            .eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
-        )
-        # A flag raised since the check above had its hold undone by this release: put it back.
-        if await asyncio.to_thread(raised_deviation_open, db, asset_id):
-            await asyncio.to_thread(
-                lambda: db.table("briefs").update({"delivery_frozen": True})
-                .eq("asset_id", asset_id).is_("acknowledged_at", "null").execute()
-            )
-            held = []
+    except Exception:
+        # The flag back in the queue, then its briefs held, so the person can try again. In this order, because another
+        # resolver that looks between the two must see the flag open. `reviewed_at` is this request's own mark.
+        for wait in _UNDO_WAITS_S:
+            await asyncio.sleep(wait)
+            try:
+                await asyncio.to_thread(
+                    lambda: db.table("quarantine_items").update({"review_status": "pending", "reviewer_id": None, "reviewed_at": None})
+                    .eq("item_id", item_id).eq("reviewed_at", now_iso).execute()
+                )
+                if asset_id and await asyncio.to_thread(raised_deviation_open, db, asset_id):
+                    await asyncio.to_thread(
+                        lambda: db.table("briefs").update({"delivery_frozen": True})
+                        .eq("asset_id", asset_id).is_("acknowledged_at", "null").execute()
+                    )
+                break
+            except Exception as exc:
+                log.error("events.deviation_undo_failed", item_id=item_id, asset_id=asset_id, error=str(exc))
+        raise
 
     log.info("events.deviation_flag_resolved", item_id=item_id, resolution=payload.resolution, moc_id=moc_id)
     return {

@@ -179,7 +179,7 @@ describe("provisional streamed text", () => {
   });
 });
 
-// Red team 2026-11-30: a rate-limited or no-evidence answer rendered as a blank card with feedback
+// A rate-limited or no-evidence answer rendered as a blank card with feedback
 // buttons, dropping the server's explanation.
 describe("no answer written", () => {
   afterEach(cleanup);

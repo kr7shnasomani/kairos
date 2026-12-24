@@ -154,8 +154,8 @@ function AuditPack() {
         title="Audit Pack Assembly"
         info="Evidence organised by regulatory clause, to prepare for an audit rather than to clear one. A clause is ready for sign-off only when every asset it applies to has verified evidence."
         actions={
-          !failed && pack ? (
-            <Button variant="ghost" onClick={() => window.print()} className="print:hidden">
+          !failed ? (
+            <Button variant="ghost" disabled={!pack} onClick={() => window.print()} className="print:hidden">
               Print / export PDF
             </Button>
           ) : undefined
@@ -205,7 +205,7 @@ function AuditPack() {
             keyFn={(r) => r.clause_id}
             pageSize={25}
             minWidth={800}
-            loading={loading}
+            loading={loading} loadingRow={120}
             emptyState={<EmptyState message={`No ${frameworkName} clauses are configured.`} />}
           />
         )}

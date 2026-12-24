@@ -6,10 +6,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TooltipContentProps } from "recharts";
 import { CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, Tooltip, XAxis, YAxis } from "recharts";
-import { AXIS, ChartContainer, GRID, downsample } from "@/components/charts";
+import { AXIS, ChartContainer, GRID, LEGEND, TONE_VAR, downsample } from "@/components/charts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
 import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
 import { Card, PanelTitle } from "@/components/ui-card";
+import { Skeleton } from "@/components/skeleton";
 import { getModelGateHistory, runModelGate } from "@/lib/api";
 import { fmtNum, fmtPct, fmtRelTime } from "@/lib/format";
 import { useReducedMotion } from "@/lib/motion";
@@ -183,14 +184,14 @@ export default function ModelGatePage() {
         </section>
       ) : (
         <>
-          {gate && (
-            <Card className="mt-5 flex flex-wrap items-center gap-2 px-4 py-3 text-caption text-muted">
+          <Card className="mt-5 flex flex-wrap items-center gap-2 px-4 py-3 text-caption text-muted">
+            {gate ? (<>
               <StatusBadge tone={gate.enforced ? "caution" : "neutral"}>{gate.enforced ? "Enforced" : "Report only"}</StatusBadge>
               <span>{gate.enforced ? "A failed run halts the asset classes it regressed on." : "A failed run is reported, not enforced."}</span>
-            </Card>
-          )}
+            </>) : <Skeleton className="h-5 w-72 max-w-full" />}
+          </Card>
           {/* KPI strip — latest run quality + pass rate across history */}
-          <div data-testid="model-gate-summary" className="mt-4 mesh stagger grid-cols-2 xl:grid-cols-4">
+          <div data-testid="model-gate-summary" className="mt-4 mesh stagger grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Precision" value={fmtPct(latest?.precision)} sub={latest ? "Latest run" : undefined} tone={latest ? "accent" : "neutral"} loading={loading} />
             <KpiCard label="Recall" value={fmtPct(latest?.recall)} sub={latest ? "Latest run" : undefined} tone={latest ? "info" : "neutral"} loading={loading} />
             <KpiCard label="F1" value={fmtPct(latest?.f1)} sub={latest ? GATE_RULE : undefined} tone="neutral" loading={loading} />
@@ -204,28 +205,28 @@ export default function ModelGatePage() {
           </div>
 
           {/* Pass mix + quality trend — asymmetric 2fr/3fr split. With no run, the table's empty state says so once. */}
-          {(loading || rows.length > 0) && (
+          {rows.length > 0 && (
           <div data-testid="model-gate-layout" className="mt-5 grid items-start gap-6 lg:grid-cols-[2fr_3fr]">
-            <ChartContainer title="Pass mix" sub={scope} height={240} collapsible loading={loading}>
+            <ChartContainer title="Pass mix" sub={scope} height={240} collapsible>
               <PieChart accessibilityLayer title="Model gate runs by result">
                 <Pie data={[{ name: "Passed", value: passedCount }, { name: "Failed", value: measured.length - passedCount }, { name: "Suspect", value: suspectCount }].filter((d) => d.value > 0)} dataKey="value" nameKey="name" cy="45%" innerRadius={60} outerRadius={90} paddingAngle={2} stroke="none" isAnimationActive={!reduced} rootTabIndex={-1}>
-                  {[{ name: "Passed", fill: "var(--verified)", n: passedCount }, { name: "Failed", fill: "var(--danger)", n: measured.length - passedCount }, { name: "Suspect", fill: "var(--caution)", n: suspectCount }]
+                  {[{ name: "Passed", fill: TONE_VAR.verified, n: passedCount }, { name: "Failed", fill: TONE_VAR.danger, n: measured.length - passedCount }, { name: "Suspect", fill: TONE_VAR.caution, n: suspectCount }]
                     .filter((d) => d.n > 0)
                     .map((d) => <Cell key={d.name} fill={d.fill} />)}
                 </Pie>
                 <text x="50%" y="45%" dy={-4} textAnchor="middle" dominantBaseline="middle" className="tabular" style={{ fill: "var(--ink)", fontSize: 22, fontWeight: 600 }}>{rows.length}</text>
                 <text x="50%" y="45%" dy={16} textAnchor="middle" dominantBaseline="middle" style={{ fill: "var(--muted)", fontSize: 11 }}>runs</text>
-                <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11, color: "var(--muted)" }} />
+                <Legend {...LEGEND} />
                 <Tooltip content={<ChartTooltip />} />
               </PieChart>
             </ChartContainer>
-            <ChartContainer title="Quality trend" sub="Precision, recall and F1 per run" height={240} collapsible loading={loading}>
+            <ChartContainer title="Quality trend" sub="Precision, recall and F1 per run" height={240} collapsible>
               <LineChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} accessibilityLayer title="Precision, recall and F1 per model gate run">
                 <CartesianGrid {...GRID} />
                 <XAxis dataKey="day" {...AXIS} minTickGap={24} />
                 <YAxis {...AXIS} width={44} domain={[0, 100]} tickFormatter={(v: number) => `${v}%`} />
                 <Tooltip content={<TrendTip />} />
-                <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11, color: "var(--muted)" }} />
+                <Legend {...LEGEND} />
                 {TREND_SERIES.map((s) => (
                   <Line key={s.key} type="monotone" dataKey={s.key} stroke={s.color} strokeWidth={2} dot={trend.length < 3} isAnimationActive={!reduced} />
                 ))}
@@ -236,7 +237,7 @@ export default function ModelGatePage() {
 
           {/* Full run history */}
           <section data-testid="model-gate-history" className="mt-5">
-            <DataTable<GateRow> toolbar={<div className="py-1"><PanelTitle>Run history</PanelTitle></div>} columns={COLUMNS} rows={rows} keyFn={(r) => r.run_id} pageSize={25} loading={loading} emptyState={
+            <DataTable<GateRow> toolbar={<div className="py-1"><PanelTitle>Run history</PanelTitle></div>} columns={COLUMNS} rows={rows} keyFn={(r) => r.run_id} pageSize={25} loading={loading} loadingRows={5} emptyState={
               canRun
                 ? <EmptyState message="No gate run is recorded yet. Run the gate to score the extraction model on the validation corpus." action={{ label: "Run gate now", onClick: handleRun }} />
                 : <EmptyState message="No gate run is recorded yet. An admin runs the gate before a new extraction model is promoted." />

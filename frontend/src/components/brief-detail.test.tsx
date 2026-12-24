@@ -98,7 +98,7 @@ describe("BriefDetail", () => {
     expect(screen.queryByTestId("brief-countersign")).toBeNull();
   });
 
-  // Red team 2026-11-30: the page re-derived who may sign and told users of site-wide showcase
+  // The page re-derived who may sign and told users of site-wide showcase
   // briefs they could not; and the read-only auditor was offered feedback the API refuses.
   it("follows the API's can_ack, and gives the compliance auditor a read-only panel", () => {
     who.role = "compliance";
@@ -136,7 +136,7 @@ describe("BriefDetail", () => {
     expect(document.querySelector("ol")?.querySelectorAll("li").length).toBe(brief.action_items.length);
   });
 
-  // Red team 2026-12-01: a closed permit read "acknowledged by demo@…, countersigned by demo@…" to
+  // A closed permit read "acknowledged by demo@…, countersigned by demo@…" to
   // whoever opened it, because a missing name fell back to the viewer's own email.
   it("names the signers on record, never the person viewing the page", () => {
     render(<BriefDetail brief={{

@@ -55,7 +55,7 @@ describe("ModelGatePage", () => {
 
     await waitFor(() => expect(screen.getByText("Quality trend")).toBeInTheDocument());
     expect(screen.getByTestId("model-gate-workspace")).toHaveClass("max-w-[1400px]");
-    expect(screen.getByTestId("model-gate-summary")).toHaveClass("grid-cols-2", "xl:grid-cols-4");
+    expect(screen.getByTestId("model-gate-summary")).toHaveClass("grid-cols-2", "lg:grid-cols-4");
     expect(screen.getByTestId("model-gate-layout")).toHaveClass("lg:grid-cols-[2fr_3fr]");
     expect(screen.getByText("Pass mix")).toBeInTheDocument();
     // KPI strip: latest-run percentages via fmtPct — never NaN

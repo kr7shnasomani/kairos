@@ -199,7 +199,7 @@ Celery, with one queue per kind of work: `ingestion`, `extraction`, `attribution
 |---|---|
 | `brief_assembly.assemble_brief` | An event arrives. It waits `LATE_ARRIVAL_WINDOW_MINUTES` (5) so late events join the same brief. Failed inspections and repeated failures do not wait. Permit briefs are made at once, in the API |
 | `attribution.evaluate_outcome` | An asset has a second work order within 30 days. Checks if the earlier advice failed, and only flags it for review |
-| `voice_transcription.transcribe_voice_note` | A voice note is uploaded. Four more tries over about an hour |
+| `voice_transcription.transcribe_voice_note` | A voice note is uploaded. Four more tries over about an hour. If the database then refuses the review item, only that is tried again, every 45 minutes for three days. If the queue cannot take the next try, or the worker is killed, the note stays in the queue |
 | `extraction.run_form_extraction` | Someone sends a form's fields for review |
 | `model_validation.run_model_gate` | An admin starts a model check. About 12 minutes |
 | `offboarding.generate_due_questions` | Every 15 minutes |

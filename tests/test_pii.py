@@ -66,7 +66,7 @@ def test_detection_is_linear_on_a_crafted_document():
 
 
 # ---------------------------------------------------------------------------
-# Round 4 re-attack: spellings that still reached the export
+# Spellings that still reached the export
 # ---------------------------------------------------------------------------
 
 KNOWN = ["Ravi Kumar", "Kumar Deshmukh", "Anil Deshmukh"]

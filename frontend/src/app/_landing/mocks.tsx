@@ -167,7 +167,7 @@ export function GovernanceMock() {
   );
 }
 
-/** Field capture: a device with a mic and an offline write queue. */
+/** Field capture: a device with a mic and what waits on it without a signal. */
 export function FieldMock() {
   const queue = [
     ["Seal weep on P-1101A", "Sent"],

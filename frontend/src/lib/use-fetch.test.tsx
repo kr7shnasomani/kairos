@@ -35,4 +35,18 @@ describe("useFetch state transitions", () => {
     await waitFor(() => expect(result.current.status).toBe("live"));
     expect(calls).toBe(2);
   });
+
+  it("keeps what was on screen as 'last' while new deps load, so a filter row does not blink", async () => {
+    let release = () => {};
+    const fn = (n: number) => () => n === 1
+      ? Promise.resolve<Fetched<number>>({ data: 1, source: "live" })
+      : new Promise<Fetched<number>>((r) => { release = () => r({ data: n, source: "live" }); });
+    const { result, rerender } = renderHook(({ n }) => useFetch(fn(n), [n]), { initialProps: { n: 1 } });
+    await waitFor(() => expect(result.current.status).toBe("live"));
+
+    rerender({ n: 2 });
+    expect(result.current).toEqual({ status: "loading", last: 1 });
+    act(() => release());
+    await waitFor(() => expect(result.current).toEqual({ status: "live", data: 2 }));
+  });
 });

@@ -87,7 +87,7 @@ export function buildColumns(
       key: "conflict_id", label: "Conflict", sortable: true, className: "w-27",
       // The full id is a UUID; eight characters tell rows apart and the title carries the rest.
       render: (r) => (
-        <Link href={`/governance/conflicts/${encodeURIComponent(r.conflict_id)}`} title={r.conflict_id} className="tabular whitespace-nowrap font-semibold text-accent">
+        <Link href={`/governance/conflicts/${encodeURIComponent(r.conflict_id)}`} title={r.conflict_id} className="tabular whitespace-nowrap font-semibold text-link">
           {r.conflict_id.slice(0, 8)}
         </Link>
       ),
@@ -137,7 +137,7 @@ export function buildColumns(
         if (r.track === "engineering") {
           const moc = mocFor(r.conflict_id);
           return (
-            <Link href={moc ? `/governance/moc/${encodeURIComponent(moc)}` : "/governance/moc"} className="whitespace-nowrap text-caption font-semibold text-accent">
+            <Link href={moc ? `/governance/moc/${encodeURIComponent(moc)}` : "/governance/moc"} className="whitespace-nowrap text-caption font-semibold text-link">
               MoC required<LinkArrow />
             </Link>
           );

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// Red team 2026-12-12: Recharts 3 makes every chart an svg with role="application" and tabIndex 0
+// Recharts 3 makes every chart an svg with role="application" and tabIndex 0
 // unless told otherwise. The SLA, Events and Model Gate charts were nameless tab stops, and a Pie
 // adds a second, inert one of its own. A chart either names itself (`accessibilityLayer title=`,
 // as the overview does) or leaves the tab order (`accessibilityLayer={false}` inside a named
@@ -37,6 +37,15 @@ describe("chart keyboard and screen-reader exposure", () => {
         if (!/rootTabIndex=\{-1\}/.test(m[1])) offenders.push(f);
       }
     }
+    expect(offenders).toEqual([]);
+  });
+
+  // The text tones are dark, heavy blocks as fills; the chart fills are too light to read as a legend's words.
+  it("fills shapes with the chart colours and writes legends in grey", () => {
+    const offenders = sources.flatMap(([f, src]) => [
+      ...[...src.matchAll(/<(?:Bar|Cell|Area)\b[^>]*fill="var\(--(?!chart-)[^>]*>/g)].map((m) => `${f}: ${m[0]}`),
+      ...[...src.matchAll(/<Legend\b(?!\s+\{\.\.\.LEGEND\})[^>]*>/g)].map((m) => `${f}: ${m[0]}`),
+    ]);
     expect(offenders).toEqual([]);
   });
 });

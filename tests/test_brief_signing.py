@@ -247,7 +247,7 @@ async def test_handover_conflicts_are_scoped_to_the_plant():
     assert calls[1] == ("or", "asset_id.is.null,asset_id.not.like.DEMO-*")
 
 
-# Red team 2026-12-01: the sign-off panel named the viewer as signer when a name was missing, and a
+# The sign-off panel named the viewer as signer when a name was missing, and a
 # showcase row storing a person's name read as "the recipient".
 def test_readable_signer_keeps_names_and_never_prints_a_bare_uuid():
     from api.services.identity import readable_signer

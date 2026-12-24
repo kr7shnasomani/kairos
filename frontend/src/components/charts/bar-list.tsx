@@ -50,7 +50,7 @@ export function BarList({
           tickFormatter={(v: string) => (v.length > 16 ? `${v.slice(0, 15)}…` : v)}
         />
         <Tooltip content={<ChartTooltip valueFormat={valueFormat} />} cursor={{ fill: "var(--surface-2)" }} />
-        <Bar dataKey="value" name="Value" radius={[0, 4, 4, 0]} isAnimationActive={!reduced}>
+        <Bar dataKey="value" name="Value" maxBarSize={28} isAnimationActive={!reduced}>
           {chartRows.map((d, i) => (
             <Cell key={i} fill={d.tone ? TONE_VAR[d.tone] : SERIES[0]} />
           ))}

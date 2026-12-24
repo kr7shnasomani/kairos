@@ -69,7 +69,7 @@ describe("GraphPage", () => {
 
     expect(await screen.findByTestId("graph-workspace")).toHaveClass("max-w-[1400px]");
     await waitFor(() => expect(screen.getByTestId("graph-summary")).toHaveTextContent("3 nodes"));
-    expect(screen.getByTestId("graph-summary")).toHaveTextContent("2 relationships");
+    expect(screen.getByTestId("graph-summary")).toHaveTextContent("Relationships2");
     expect(screen.getByTestId("knowledge-graph")).toHaveAttribute("data-asset", "DEMO-P-1101A");
     expect(mocks.getKnowledgeGraph).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("table")).toHaveTextContent("Seal procedure");

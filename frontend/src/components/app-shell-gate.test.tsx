@@ -2,12 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "./app-shell";
 
-const mocks = vi.hoisted(() => ({ getMe: vi.fn(), token: "t" as string | null, replace: vi.fn(), leaveTo: vi.fn(), logout: vi.fn(), flushQueue: vi.fn(), pending: 0, refused: [] as string[] }));
+const mocks = vi.hoisted(() => ({ getMe: vi.fn(), token: "t" as string | null, replace: vi.fn(), leaveTo: vi.fn(), logout: vi.fn(), flushQueue: vi.fn(), pendingWrites: vi.fn(), savedNotes: vi.fn(), sendNotes: vi.fn(async () => {}), refused: [] as string[] }));
 const jwt = (sub: string) => `h.${btoa(JSON.stringify({ sub }))}.s`;
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/overview", useRouter: () => ({ push: vi.fn(), replace: mocks.replace }) }));
 vi.mock("@/lib/auth", () => ({ getMe: mocks.getMe, logout: mocks.logout }));
-vi.mock("@/lib/idb", () => ({ flushQueue: mocks.flushQueue, pendingWrites: async () => mocks.pending, takeRejectedWrites: () => mocks.refused.splice(0) }));
+vi.mock("@/lib/idb", () => ({ flushQueue: mocks.flushQueue, pendingWrites: mocks.pendingWrites, takeRejectedWrites: () => mocks.refused.splice(0) }));
+vi.mock("@/lib/voice-notes", () => ({ VOICE_NOTES_CHANGED: "changed", sendNotes: mocks.sendNotes, savedNotes: mocks.savedNotes }));
 vi.mock("@/lib/api", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/api")>()),
   getToken: () => mocks.token,
@@ -48,9 +49,11 @@ describe("app shell auth gate", () => {
 describe("app shell session", () => {
   beforeEach(() => {
     mocks.token = jwt("a");
-    mocks.pending = 0;
+    mocks.pendingWrites.mockResolvedValue(0);
+    mocks.savedNotes.mockResolvedValue([]);
     mocks.getMe.mockResolvedValue({ user_id: "a", email: "a@x.test", role: "engineer" });
     mocks.flushQueue.mockResolvedValue(undefined);
+    mocks.sendNotes.mockResolvedValue(undefined);
     mocks.logout.mockResolvedValue(undefined);
   });
   afterEach(() => {
@@ -76,6 +79,14 @@ describe("app shell session", () => {
     expect(await screen.findByText(/did not accept what you saved offline for work order WO-1/)).toBeInTheDocument();
   });
 
+  // The refusals live only in memory, and one voice note can take two minutes to upload.
+  it("names what the server refused while voice notes are still uploading", async () => {
+    mocks.sendNotes.mockReturnValue(new Promise(() => {}));
+    mocks.refused = ["work order WO-2"];
+    await open();
+    expect(await screen.findByText(/did not accept what you saved offline for work order WO-2/)).toBeInTheDocument();
+  });
+
   it("signs out with a full page load, so no page stays in memory for the next user", async () => {
     await open();
     await clickSignOut();
@@ -98,15 +109,46 @@ describe("app shell session", () => {
     expect(trigger).toHaveFocus();
   });
 
-  it("asks before a sign-out deletes answers that were never sent", async () => {
-    mocks.pending = 1;
+  it("sends voice notes on load and when the network returns", async () => {
+    await open();
+    expect(mocks.sendNotes).toHaveBeenCalled();
+    mocks.sendNotes.mockClear();
+    window.dispatchEvent(new Event("online"));
+    expect(mocks.sendNotes).toHaveBeenCalled();
+  });
+
+  it("asks before a sign-out deletes answers and voice notes that were never sent", async () => {
+    mocks.pendingWrites.mockResolvedValue(1);
+    mocks.savedNotes.mockResolvedValue([{}, {}]);
     await open();
     await clickSignOut();
-    expect(await screen.findByRole("dialog", { name: "Unsent Answers" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Not Sent Yet" })).toHaveTextContent("You have 1 set of answers and 2 voice notes on this device");
     expect(mocks.logout).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Delete and sign out" }));
     await waitFor(() => expect(mocks.leaveTo).toHaveBeenCalledWith("/login"));
+  });
+
+  const fails = () => Promise.reject(new Error("storage"));
+  const hangs = () => new Promise(() => {});
+  const found = (value: unknown) => () => Promise.resolve(value);
+  it.each([
+    ["answers fail", fails, found([]), "Kairos could not check this device for unsent answers."],
+    ["notes fail", found(0), fails, "Kairos could not check this device for unsent voice notes."],
+    ["both hang", hangs, hangs, "Kairos could not check this device for unsent answers or voice notes."],
+    ["answers fail, a note is there", fails, found([{}]), "You have 1 voice note on this device that Kairos does not have yet. Kairos could not check this device for unsent answers."],
+  ])("asks before a sign-out when saved work cannot be read: %s", async (_name, answers, notes, text) => {
+    mocks.pendingWrites.mockImplementation(answers);
+    mocks.savedNotes.mockImplementation(notes);
+    await open();
+    await clickSignOut();
+    const dialog = await screen.findByRole("dialog", { name: "Not Sent Yet" }, { timeout: 4000 });
+    expect(dialog).toHaveTextContent(`${text} Signing out deletes anything that was not sent.`);
+    expect(mocks.logout).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete and sign out" }));
+    await waitFor(() => expect(mocks.leaveTo).toHaveBeenCalledWith("/login"));
+    expect(mocks.logout).toHaveBeenCalledTimes(1);
   });
 
   it("leaves the page when the user signs out in another tab, and stays for a token refresh", async () => {
@@ -136,13 +178,20 @@ describe("app shell session", () => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "https://new.test");
     const register = vi.fn().mockResolvedValue({});
     const listen = vi.fn();
+    const postMessage = vi.fn();
     Object.defineProperty(navigator, "serviceWorker", {
-      value: { controller: scriptURL ? { scriptURL } : null, register, addEventListener: listen, removeEventListener: vi.fn() }, configurable: true });
+      value: { controller: scriptURL ? { scriptURL, postMessage } : null, register, addEventListener: listen, removeEventListener: vi.fn(), ready: Promise.resolve({ active: { postMessage } }) }, configurable: true });
     try {
       await open();
+      expect(postMessage).toHaveBeenCalledWith({ type: "SAVE_PAGE", path: "/field/voice" }); // opens without a signal
       expect(register).toHaveBeenCalledWith("/sw.js?api=https%3A%2F%2Fnew.test");
-      expect(listen.mock.calls.some(([event]) => event === "controllerchange")).toBe(replaced);
+      // Taking over: a replaced worker reloads the page; otherwise the profile is read once more, so it is saved.
+      const reads = vi.fn().mockResolvedValue(new Response("{}"));
+      vi.stubGlobal("fetch", reads);
+      listen.mock.calls.find(([event]) => event === "controllerchange")![1]();
+      expect(reads.mock.calls.map(([url]) => String(url)).filter((url) => url.endsWith("/auth/me"))).toHaveLength(replaced ? 0 : 1);
     } finally {
+      vi.unstubAllGlobals();
       vi.unstubAllEnvs();
       Reflect.deleteProperty(navigator, "serviceWorker");
     }

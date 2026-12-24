@@ -31,6 +31,7 @@ export default function ConflictsPage() {
     return { data: { open, pendingMoc, resolved: resolvedTotal, overdue }, source: "live" as const };
   }, [reloadCounts]);
   const counts = totals.status === "live" ? totals.data : null;
+  const none = totals.status === "loading" ? null : undefined;
 
   // Engineering conflicts link straight to their own MoC when one exists.
   const mocs = useFetch(() => getMocList(), []);
@@ -104,7 +105,6 @@ export default function ConflictsPage() {
             pills={[
               { key: "open", label: "Open", value: counts?.open ?? 0 },
               { key: "pending_moc", label: "Pending MoC", value: counts?.pendingMoc ?? 0 },
-              { key: "resolved", label: "Resolved", value: counts?.resolved ?? 0 },
               { key: "overdue", label: "SLA overdue", value: counts?.overdue ?? 0, tone: "danger" },
             ]}
           />
@@ -115,9 +115,9 @@ export default function ConflictsPage() {
         <FilterTabs
           label="Status"
           tabs={[
-            { key: "all", label: "All", count: counts ? counts.open + counts.pendingMoc + counts.resolved : undefined },
-            { key: "open", label: "Undecided", count: counts ? counts.open + counts.pendingMoc : undefined },
-            { key: "resolved", label: "Resolved", count: counts?.resolved },
+            { key: "all", label: "All", count: counts ? counts.open + counts.pendingMoc + counts.resolved : none },
+            { key: "open", label: "Undecided", count: counts ? counts.open + counts.pendingMoc : none },
+            { key: "resolved", label: "Resolved", count: counts ? counts.resolved : none },
           ]}
           active={statusFilter}
           onChange={setStatusFilter}
@@ -156,7 +156,7 @@ export default function ConflictsPage() {
             minWidth={340}
             pageSize={25}
             onRowClick={(r) => router.push(`/governance/conflicts/${encodeURIComponent(r.conflict_id)}`)}
-            loading={loading}
+            loading={loading} loadingRow={53}
             emptyState={<EmptyState message={hasFilters && items.length > 0 ? "No conflicts match the current filters." : "No conflicts. Knowledge is consistent."} />}
           />
         )}

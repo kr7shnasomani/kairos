@@ -53,7 +53,7 @@ function GovernorBanner({ response }: { response: BriefsResponse }) {
           </p>
           <p className="text-micro uppercase tracking-[0.1em] text-muted">pushes this hour</p>
           <div className="mt-1.5 h-1 overflow-hidden bg-line">
-            <div className={cn("h-full", atCeiling ? "bg-danger" : "bg-accent")} style={{ width: `${pct}%` }} />
+            <div className={cn("h-full", atCeiling ? "bg-danger" : "bg-(--chart-info)")} style={{ width: `${pct}%` }} />
           </div>
         </div>
       </div>
@@ -121,7 +121,7 @@ const COLUMNS: TableColumn<BriefRow>[] = [
   {
     key: "type",
     label: "Type",
-    className: "hidden w-36 @3xl:table-cell",
+    className: "hidden w-32 @3xl:table-cell",
     render: (b) => <span className="text-caption text-muted">{typeLabel(b)}</span>,
   },
   {
@@ -152,14 +152,14 @@ const COLUMNS: TableColumn<BriefRow>[] = [
   {
     key: "asset_id",
     label: "Asset",
-    className: "hidden w-36 @5xl:table-cell",
+    className: "hidden w-33 @5xl:table-cell",
     render: (b) => <span className="tabular text-caption text-muted">{b.asset_id ?? "Site-wide"}</span>,
   },
-  { key: "status", label: "Status", className: "hidden w-56 @xl:table-cell", render: (b) => <Status b={b} /> },
+  { key: "status", label: "Status", className: "hidden w-50 @xl:table-cell", render: (b) => <Status b={b} /> },
   {
     key: "evidence",
     label: "Evidence",
-    className: "hidden w-44 @5xl:table-cell",
+    className: "hidden w-30 @5xl:table-cell",
     render: (b) =>
       b.sources.length > 0 ? (
         <span className="flex flex-col items-start gap-1">

@@ -66,7 +66,7 @@ def test_non_safety_queries_are_not_classified(query):
     ],
 )
 def test_parameter_questions_that_fit_no_list_fail_closed(query):
-    """Security review M5: each of these used to return None and skip the gate entirely."""
+    """Each of these used to return None and skip the gate entirely."""
     assert classify(query) in SAFETY_CRITICAL_CATEGORIES
 
 
@@ -135,7 +135,7 @@ async def _answer(payload):
 
 
 # A contract-conformant model answer. The post-synthesis gate refuses a safety-critical answer that
-# omits its CONFIDENCE line (security review M4), so a stub that clears the gate must carry one.
+# omits its CONFIDENCE line, so a stub that clears the gate must carry one.
 CONTRACT_X = "ANSWER: x\nCONFIDENCE: 0.9\nSOURCES_USED: 1"
 CONTRACT_24 = "ANSWER: MAWP is 24 bar\nCONFIDENCE: 0.9\nSOURCES_USED: 1"
 

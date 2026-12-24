@@ -13,7 +13,15 @@ tests/test_brief_signing.py
 tests/test_briefs_countersign.py
 tests/test_config_guardrail.py
 tests/test_corpus_filter.py
-tests/test_cr_fixes.py
+tests/test_api_errors.py
+tests/test_background_jobs.py
+tests/test_circuit_breaker.py
+tests/test_deviation_flags.py
+tests/test_graph_writes.py
+tests/test_interviews.py
+tests/test_recurrence.py
+tests/test_review_decisions.py
+tests/test_voice_notes.py
 tests/test_cross_functional.py
 tests/test_cross_site.py
 tests/test_document_extraction_view.py

@@ -993,7 +993,7 @@ def test_the_shipped_default_shows_the_showcase_to_everyone_and_the_api_applies_
     assert "tenant.VISIBLE_TO_ALL = settings.SHOWCASE_VISIBLE_TO_ALL" in inspect.getsource(main.lifespan)
 
 
-# --- Red-team batch 2: ids the demo role could name in a body -------------------------------------
+# --- Ids the demo role could name in a body -------------------------------------
 
 class _WorkOrders:
     """`operational_events` and `elicitation_sessions` rows per work-order id."""

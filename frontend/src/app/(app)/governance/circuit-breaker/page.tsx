@@ -81,14 +81,13 @@ export default function CircuitBreakerPage() {
       </Card>
 
       {/* The table repeats the chart's empty state, so it shows only once a class is under watch. */}
-      <div data-testid="circuit-layout" className={`mt-4 grid items-start gap-4 ${states.length > 0 || loading ? "lg:grid-cols-[minmax(0,1fr)_300px]" : ""}`}>
-        {(states.length > 0 || loading) && (
+      <div data-testid="circuit-layout" className={`mt-4 grid items-start gap-4 ${states.length > 0 ? "lg:grid-cols-[minmax(0,1fr)_300px]" : ""}`}>
+        {states.length > 0 && (
           <div data-testid="circuit-monitor" className="min-w-0">
             <DataTable
               columns={COLUMNS}
               rows={states as BreakerRow[]}
               keyFn={(r) => String(r.asset_class)}
-              loading={loading}
             />
           </div>
         )}

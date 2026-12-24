@@ -41,4 +41,31 @@ describe("hover effects in the workspace", () => {
     const css = readFileSync(join(root, "app/globals.css"), "utf8");
     expect(css).toMatch(/:is\(\.row-hover, \.lp-cell\) :is\(a, button\):hover \{\s*text-decoration: none;/);
   });
+
+  // Blue means "opens something". Ten pages had orange links beside blue ones to the same records.
+  it("never colours a link orange", () => {
+    const offenders = sources.flatMap(([f, src]) =>
+      [...src.matchAll(/<(?:Link|a)\b[^<]*?(?<![\w:-])text-accent(?![\w-])|(?<![\w:-])text-accent(?![\w-])[^\n]*<LinkArrow/g)].map((m) => `${f}: ${m[0].slice(-60)}`),
+    );
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe("tables in the workspace", () => {
+  // A paged table's footer says "Showing 1-25 of 712"; three tables said the total again above the header.
+  it("count their rows only in the footer", () => {
+    const offenders = sources.filter(([, src]) => /pageSize=|<Pager/.test(src))
+      .flatMap(([f, src]) => src.split("\n").filter((line) => /(?:\.length|matched)\} of \$?\{[\w.]+(?:length|total)\} (?:events|findings|assets|documents|items|entries)/.test(line) && !line.includes("sr-only")).map((line) => `${f}: ${line.trim()}`));
+    expect(offenders).toEqual([]);
+  });
+
+  // Four queues had a row of tiles that said the same numbers as the filter tabs right below them.
+  it("never say a filter tab's count again on a tile", () => {
+    const names = (src: string, field: string) => [...src.matchAll(new RegExp(`label: "([^"]+)", ${field}:`, "g"))].map((m) => m[1]);
+    const offenders = sources.flatMap(([f, src]) => {
+      const tabs = new Set(names(src, "count"));
+      return names(src, "value").filter((n) => tabs.has(n)).map((n) => `${f}: ${n}`);
+    });
+    expect(offenders).toEqual([]);
+  });
 });

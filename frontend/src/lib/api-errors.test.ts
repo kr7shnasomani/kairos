@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// Red team 2026-11-30: errors read "/search/synthesize/stream → HTTP 429", an API path shown to
+// Errors read "/search/synthesize/stream → HTTP 429", an API path shown to
 // plant users. They now carry the server's own detail, keeping an "(HTTP NNN)" suffix that
 // callers branch on.
 describe("API errors", () => {

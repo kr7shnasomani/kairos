@@ -83,7 +83,7 @@ export default function TimestampDriftPage() {
               columns={COLUMNS}
               rows={(report?.items ?? []) as Row[]}
               keyFn={(r) => r.compound_event_id}
-              loading={loading}
+              loading={loading} loadingRow={57} loadingRows={6}
               pageSize={25}
               minWidth={860}
               rowOpens={(r) => Boolean(r.asset_id)}

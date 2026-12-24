@@ -9,7 +9,7 @@ vi.mock("@/lib/api", () => ({
   resolveConflict: mocks.resolveConflict,
   getMocList: vi.fn(async () => ({ data: { items: [{ moc_id: "MOC-1", conflict_id: "c-2", status: "draft" }], total: 1 }, source: "live" })),
 }));
-vi.mock("next/navigation", () => ({ useParams: () => ({ id: "c-1" }) }));
+vi.mock("next/navigation", () => ({ useParams: () => ({ id: "c-1" }), usePathname: () => "/governance/conflicts/c-1" }));
 vi.mock("@/components/lazy", () => ({ BlastRadiusPanel: ({ documentId }: { documentId: string }) => <div>Blast radius {documentId}</div> }));
 vi.mock("@/components/use-role", () => ({ useIsDemo: () => false, visibleTo: (roles: string[], role: string) => role === "demo" || roles.includes(role), useRole: () => mocks.role, RESOLVE_ROLES: ["engineer", "reliability", "admin"] }));
 

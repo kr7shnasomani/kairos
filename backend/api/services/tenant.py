@@ -424,7 +424,7 @@ def hides_demo(user: Mapping | None) -> bool:
 # Showcase documents and assets are indexed into a sibling collection or index named `<base>_demo`,
 # in the same Qdrant cluster and Elasticsearch. Real callers never query it; the demo role queries it
 # as well as the real one. Creating the Qdrant collection is a cloud write, so it is done by the
-# loader (`scripts/init_demo_stores.py`) and never at startup: nothing here adds it to
+# loader (`scripts/load_showcase.py`) and never at startup: nothing here adds it to
 # `ensure_collections`.
 
 DEMO_STORE_SUFFIX = "_demo"

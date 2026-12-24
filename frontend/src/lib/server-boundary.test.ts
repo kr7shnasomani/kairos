@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// Red team 2026-11-30: the document page (a server component) called statusTone() from
+// The document page (a server component) called statusTone() from
 // components/ui.tsx, a "use client" module. Unit tests and `next build` both passed; the page
 // crashed only when rendered. Calling a function, not rendering a component, across that
 // boundary throws, so a server file may import only components (capitalised) from ui.tsx.

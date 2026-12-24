@@ -237,7 +237,7 @@ def test_dev_bypass_allowed(env, debug, expected):
 
 
 # =============================================================================
-# The `demo` role (security review C1): sees everything and works the showcase plant. Policy is the
+# The `demo` role: sees everything and works the showcase plant. Policy is the
 # coarse layer; the API fence and the per-handler guards are the fine one (`test_tenant_isolation.py`).
 # =============================================================================
 

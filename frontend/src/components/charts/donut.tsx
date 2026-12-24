@@ -1,7 +1,7 @@
 "use client";
 
 import { Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
-import { SERIES, TONE_VAR, type ChartTone } from "../charts";
+import { LEGEND, SERIES, TONE_VAR, type ChartTone } from "../charts";
 import { ChartTooltip } from "./chart-tooltip";
 import { fmtCompact } from "@/lib/format";
 import { useReducedMotion } from "@/lib/motion";
@@ -83,7 +83,7 @@ export function Donut({
             {centerLabel}
           </text>
         )}
-        <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11, color: "var(--muted)" }} />
+        <Legend {...LEGEND} />
         <Tooltip content={<ChartTooltip />} />
       </PieChart>
     </ResponsiveContainer>

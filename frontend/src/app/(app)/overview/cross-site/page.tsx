@@ -6,7 +6,7 @@ import { label, plural } from "@/lib/labels";
 import type { CrossSitePattern } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
 import { relativeTime } from "@/lib/utils";
-import { CardSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 
 // A pattern is the same failure family on the same equipment class at more than one site, or
 // recurring at one site while a sister site runs that class. The server sends counts and codes
@@ -22,7 +22,7 @@ function PatternCard({ pattern, siteNames }: { pattern: CrossSitePattern; siteNa
         </h2>
         {/* A category label, so no dot; caution, not danger: a pattern is a warning, not an alarm. */}
         <StatusBadge tone={shared ? "caution" : "neutral"}>
-          {shared ? "Seen at more than one site" : "Advisory"}
+          {shared ? "Several sites" : "Advisory"}
         </StatusBadge>
       </div>
       <table className="mt-3 w-full table-fixed text-body">
@@ -50,7 +50,7 @@ function PatternCard({ pattern, siteNames }: { pattern: CrossSitePattern; siteNa
                 {s.assets_affected} of {s.assets_in_class}
               </td>
               <td className="py-1.5 text-right text-muted">
-                {s.last_seen ? <span className="whitespace-nowrap">{relativeTime(s.last_seen)}</span> : "Not seen here"}
+                {s.last_seen ? <span className="whitespace-nowrap">{relativeTime(s.last_seen)}</span> : "Not seen"}
               </td>
             </tr>
           ))}
@@ -74,7 +74,7 @@ export default function CrossSiteAlertsPage() {
       />
 
       {state.status === "loading" && (
-        <CardSkeleton className="mt-6" lines={5} label="Loading cross-site patterns" />
+        <RouteSkeleton body />
       )}
 
       {state.status === "error" && (

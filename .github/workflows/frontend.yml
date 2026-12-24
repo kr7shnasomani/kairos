@@ -17,6 +17,13 @@ on:
       - ".github/workflows/frontend.yml"
       - "benchmark/RESULTS.md"
       - "docs/**"
+      # Read by the landing page's system map test, which checks its numbers against the code.
+      - "backend/api/config.py"
+      - "backend/api/routers/search.py"
+      - "backend/api/services/graph.py"
+      - "backend/api/services/rca_agent.py"
+      - "backend/workers/celery_app.py"
+      - "db/neo4j/init_schema.cypher"
 
 defaults:
   run:
@@ -52,7 +59,7 @@ jobs:
       - name: Lint
         run: npm run lint
       # The vitest suite never ran in CI: 380+ cases existed and nothing executed them on a push.
-      # Two suites read ../benchmark/RESULTS.md and ../docs, which the checkout provides.
+      # Some suites read ../benchmark/RESULTS.md, ../docs, ../backend and ../db, which the checkout provides.
       - name: Unit tests
         run: npm test
       - name: Build

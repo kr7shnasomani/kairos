@@ -108,7 +108,7 @@ async def test_eam_work_order_forwarding(ot_client, shared_asset_id):
 
 
 async def test_ot_connector_requires_the_shared_secret():
-    """Every route but /health needs X-Connector-Secret (security review M14)."""
+    """Every route but /health needs X-Connector-Secret."""
     async with httpx.AsyncClient(base_url=OT_BASE_URL, timeout=15.0) as bare:
         assert (await bare.get("/health")).status_code == 200
         assert (await bare.get("/ot/query", params={"asset_id": "A", "tag": "T"})).status_code == 401

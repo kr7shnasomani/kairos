@@ -246,6 +246,10 @@ class _Table:
         self.rows.append(row)
         return self
 
+    def update(self, _values):
+        self.rows = []  # no deviation flag in these tests, so no brief's hold changes
+        return self
+
     def execute(self):
         return SimpleNamespace(data=[r for r in self.rows if all(f(r) for f in self.filters)])
 
@@ -312,7 +316,7 @@ def test_two_different_tag_outs_on_one_asset_are_both_kept():
     assert "mark_seen(payload.asset_id, payload.event_type, business_id=payload.event_id)" in src
 
 
-# --- Round 4: identity, times and retries ---------------------------------------------------------
+# --- Identity, times and retries ---------------------------------------------------------
 
 import pytest  # noqa: E402
 from pydantic import ValidationError  # noqa: E402

@@ -19,7 +19,8 @@ interface Nc extends Record<string, unknown> {
   id: string;
   source: NcSource;
   asset_id: string | null;
-  title: string;
+  /** Only where it says more than the kind badge above it. */
+  title?: string;
   detail: string;
   tone: "danger" | "caution";
   when: string;
@@ -47,8 +48,8 @@ function columns(role: Role | null): TableColumn<Nc>[] {
       render: (r) => (
         <span className="block min-w-0">
           <StatusBadge tone={r.tone}>{SOURCE_LABEL[r.source]}</StatusBadge>
-          <span className="mt-1 block font-semibold text-ink [overflow-wrap:anywhere]">{r.title}</span>
-          <span className="mt-0.5 line-clamp-2 text-caption text-muted [overflow-wrap:anywhere]" title={r.detail}>{r.detail}</span>
+          {r.title && <span className="mt-1 block font-semibold text-ink [overflow-wrap:anywhere]">{r.title}</span>}
+          <span className="mt-1 line-clamp-2 text-caption text-muted [overflow-wrap:anywhere]" title={r.detail}>{r.detail}</span>
         </span>
       ),
     },
@@ -140,7 +141,7 @@ export default function NonConformancePage() {
       if (qi.review_status !== "disputed") continue;
       ncs.push({
         id: qi.item_id, source: "dispute", asset_id: qi.asset_id,
-        title: "Disputed field input", detail: qi.content,
+        detail: qi.content,
         tone: "caution", when: qi.submitted_at,
         origin: { href: "/governance/quarantine", label: "Quarantine" },
       });
@@ -150,7 +151,7 @@ export default function NonConformancePage() {
       if (ev.event_type !== "inspection_complete" || String(payload.result ?? "") !== "failed") continue;
       ncs.push({
         id: ev.event_id, source: "inspection", asset_id: ev.asset_id ?? null,
-        title: "Inspection failed", detail: String(payload.findings ?? "No findings recorded"),
+        detail: String(payload.findings ?? "No findings recorded"),
         tone: "danger", when: ev.occurred_at,
         origin: { href: `/events/${ev.event_id}`, label: "Event" },
       });
@@ -185,7 +186,6 @@ export default function NonConformancePage() {
             <StatPills
               loading={loading}
               pills={[
-                { key: "open", label: "Open", value: items.length },
                 { key: "urgent", label: "Urgent", value: counts.urgent, tone: "danger" },
                 { key: "attention", label: "Attention", value: items.length - counts.urgent },
               ]}
@@ -201,10 +201,10 @@ export default function NonConformancePage() {
           <section data-testid="nonconformance-filters" className="mt-4 flex flex-wrap items-center gap-3">
             <FilterTabs
               tabs={[
-                { key: "all", label: "All", count: items.length },
-                { key: "conflict", label: "Conflicts", count: counts.conflict },
-                { key: "inspection", label: "Inspections", count: counts.inspection },
-                { key: "dispute", label: "Disputes", count: counts.dispute },
+                { key: "all", label: "All", count: loading ? null : items.length },
+                { key: "conflict", label: "Conflicts", count: loading ? null : counts.conflict },
+                { key: "inspection", label: "Inspections", count: loading ? null : counts.inspection },
+                { key: "dispute", label: "Disputes", count: loading ? null : counts.dispute },
               ]}
               active={filter}
               onChange={(k) => setFilter(k as "all" | NcSource)}
@@ -229,7 +229,7 @@ export default function NonConformancePage() {
             minWidth={860}
             rowOpens={(r) => rowHref(r, role) !== null}
             onRowClick={(r) => router.push(rowHref(r, role)!)}
-            loading={loading}
+            loading={loading} loadingRow={99}
             emptyState={<EmptyState message="No open non-conformances" />}
           />
         )}

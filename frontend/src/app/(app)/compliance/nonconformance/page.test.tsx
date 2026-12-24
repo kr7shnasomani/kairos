@@ -65,7 +65,7 @@ describe("NonConformancePage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Inspections/ }));
     await waitFor(() => expect(screen.queryByText("Conflict on seal pressure")).not.toBeInTheDocument());
-    expect(screen.getByText("Inspection failed")).toBeInTheDocument();
+    expect(screen.getByText("Failed inspection")).toBeInTheDocument();
   });
 
   it("shows the tailored empty state when all sources are clear", async () => {

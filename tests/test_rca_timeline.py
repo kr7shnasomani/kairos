@@ -186,7 +186,7 @@ async def test_sister_equipment_comes_from_the_same_plant_as_the_asset():
 
 
 # =============================================================================
-# Red team 2026-11-30 (RCA page): window, evidence and the safety gate
+# The RCA page: window, evidence and the safety gate
 # =============================================================================
 
 from api.models.document import RCAPackRequest  # noqa: E402

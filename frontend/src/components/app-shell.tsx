@@ -7,8 +7,10 @@ import { BrandLink } from "./brand-link";
 import { MobileAppHeader } from "./mobile-app-header";
 import { CommandPalette, ShortcutsHelp, type PaletteItem } from "./command-palette";
 import { getMe, logout } from "@/lib/auth";
-import { GOVERNOR_UPDATED, expireSession, getToken, getGovernorState, getPlantState, isStrictAuth, leaveTo, loginUrl, tokenUserId } from "@/lib/api";
+import { GOVERNOR_UPDATED, expireSession, fetchWithSession, getToken, getGovernorState, getPlantState, isStrictAuth, leaveTo, loginUrl, tokenUserId } from "@/lib/api";
 import { flushQueue, pendingWrites, takeRejectedWrites } from "@/lib/idb";
+import { savedNotes, sendNotes } from "@/lib/voice-notes";
+import { RefusedNotesBanner } from "@/components/unsent-voice-notes";
 import { getUserInitials } from "@/lib/user-initials";
 import { ADMIN_VIEW_ROLES, routeAllowed, roleHome } from "./use-role";
 import type { Role, User, GovernorEventState, GovernorState, PlantState } from "@/lib/types";
@@ -16,6 +18,7 @@ import { capitalize, cn } from "@/lib/utils";
 import { ThemeToggle, toggleTheme } from "./theme-toggle";
 import { Button, Modal, PageIconContext } from "./ui";
 import { RouteSkeleton } from "./route-skeleton";
+import { Skeleton } from "./skeleton";
 import { Icon as SharedIcon, isIconName, type IconName as SharedIconName } from "./icon";
 import { getSearchShortcut } from "@/lib/search-shortcut";
 
@@ -264,6 +267,22 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
   );
 }
 
+/** The rail while the sign-in check runs: the search row, the links and the account, as bars. */
+function RailSkeleton() {
+  return (
+    <div className="flex h-[calc(100%-3.5rem)] flex-col px-3 pt-4">
+      <Skeleton className="h-9 shrink-0" />
+      <div className="flex flex-1 flex-col justify-between overflow-hidden px-2.5 pb-14 pt-7">
+        {[14, 10, 12, 11, 12, 10, 14, 7, 10, 14, 16, 17, 16, 16, 22, 21].map((w, i) => <Skeleton key={i} className="h-3 shrink-0" style={{ width: `${w * 0.4}rem` }} />)}
+      </div>
+      <div className="mb-3 flex shrink-0 items-center gap-3 border-t border-line px-2 pb-1 pt-4">
+        <Skeleton className="size-8 shrink-0" style={{ borderRadius: "50%" }} />
+        <Skeleton className="h-3 w-28" />
+      </div>
+    </div>
+  );
+}
+
 /** The account menu: who is signed in, and sign-out. */
 function AccountMenu({ open, panelRef, onClose, name, role, onSignOut }: { open: boolean; panelRef: React.RefObject<HTMLDivElement | null>; onClose: () => void; name: string; role: string; onSignOut: () => void }) {
   if (!open) return null;
@@ -328,6 +347,8 @@ function SavedCopyBanner() {
   );
 }
 
+const SAVE_VOICE_PAGE = { type: "SAVE_PAGE", path: "/field/voice" };
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -343,8 +364,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Offline writes the server refused on replay. They were removed from the queue, so the person who
   // made them has to hear about it: the screen had told them the write was saved.
   const [rejectedWrites, setRejectedWrites] = useState<string[]>([]);
-  // Unsent offline writes of a user who asked to sign out, which would delete them.
-  const [unsent, setUnsent] = useState(0);
+  // Unsent answers and voice notes of a user who asked to sign out, which would delete them.
+  const [unsent, setUnsent] = useState("");
   const drawerRef = useRef<HTMLDivElement>(null);
   const accountRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
@@ -405,6 +426,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       // On every load, not only on `online`: answers queued before the app was closed were never sent,
       // because the next visit started with a connection and the event never fired.
       void sendQueued();
+      // Voice notes are recorded where there is no signal, so their page must open there.
+      if (process.env.NODE_ENV === "production" && "serviceWorker" in navigator) {
+        void navigator.serviceWorker.ready.then((r) => r.active?.postMessage(SAVE_VOICE_PAGE));
+      }
     }
     void authorize();
     // The tab must not outlive its user: after a sign-out or another sign-in in a second tab, this one
@@ -432,16 +457,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         // every profile read and no reload helped. Once a new one takes over, load the page again through it.
         const worker = `/sw.js?api=${encodeURIComponent(process.env.NEXT_PUBLIC_API_URL ?? "")}`;
         const old = navigator.serviceWorker.controller?.scriptURL;
-        if (old && !old.endsWith(worker)) {
-          navigator.serviceWorker.addEventListener("controllerchange", () => window.location.reload(), { once: true });
-        }
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          if (old && !old.endsWith(worker)) return window.location.reload();
+          // A worker that took over just now saw none of this page's reads: without a saved profile the app
+          // cannot open offline.
+          navigator.serviceWorker.controller?.postMessage(SAVE_VOICE_PAGE);
+          if (getToken()) fetchWithSession("/auth/me", { method: "GET" }).catch(() => {}); // getMe() would answer from memory
+        }, { once: true });
         navigator.serviceWorker.register(worker).catch(() => {});
       } else {
         navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister()));
       }
     }
     async function sendQueued() {
-      await flushQueue().catch(() => {}); // IndexedDB blocked: nothing is stored there either
+      void sendNotes().catch(() => {}); // not awaited: slow uploads would hold back the refusals below, which live only in memory
+      await flushQueue().catch(() => {}); // IndexedDB blocked: nothing can be sent now
       if (!alive) return;
       const refused = takeRejectedWrites();
       if (refused.length) setRejectedWrites((shown) => [...shown, ...refused]);
@@ -534,9 +564,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   async function signOut() {
     setAccountOpen(false);
-    const unsentNow = () => pendingWrites().catch(() => 0);
+    const unsentNow = async () => {
+      // null: the read failed or never answered, so something may be there
+      const [answers, notes] = await Promise.all([pendingWrites(), savedNotes().then((n) => n.length)]
+        .map((read) => Promise.race([read, wait(1000).then(() => null)]).catch(() => null)));
+      const found = [
+        answers && (answers === 1 ? "1 set of answers" : `${answers} sets of answers`),
+        notes && (notes === 1 ? "1 voice note" : `${notes} voice notes`),
+      ].filter(Boolean).join(" and ");
+      const unread = [answers == null && "answers", notes == null && "voice notes"].filter(Boolean).join(" or ");
+      return [
+        found && `You have ${found} on this device that Kairos does not have yet.`,
+        unread && `Kairos could not check this device for unsent ${unread}.`,
+      ].filter(Boolean).join(" ");
+    };
     if (await unsentNow()) {
-      await Promise.race([flushQueue().catch(() => {}), wait(3000)]);
+      await Promise.race([Promise.all([flushQueue().catch(() => {}), sendNotes().catch(() => {})]), wait(3000)]);
       const left = await unsentNow();
       if (left) return setUnsent(left);
     }
@@ -563,10 +606,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="rail-brand-row flex h-14 shrink-0 items-center gap-2 border-b border-line px-5">
               <BrandLink href="/overview" />
             </div>
+            <RailSkeleton />
           </div>
         </aside>
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="sticky top-0 z-30 h-16 shrink-0 border-b border-line bg-surface shadow-sm lg:hidden" aria-hidden="true" />
+          <div className="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-1.5 border-b border-line bg-surface px-2 shadow-sm sm:gap-3 sm:px-4 lg:hidden" aria-hidden="true">
+            <Skeleton className="mx-2.5 size-5 shrink-0" />
+            <Skeleton className="h-10 flex-1 sm:h-11" />
+            <Skeleton className="size-9 shrink-0" style={{ borderRadius: "50%" }} />
+          </div>
           {unreachable ? (
             <main id="main" className="grid min-w-0 flex-1 place-items-center px-5">
               <div role="alert" className="max-w-md border border-line bg-surface px-6 py-10 text-center">
@@ -587,9 +635,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </main>
           ) : (
             <main id="main" className="flex min-w-0 flex-1 flex-col overflow-x-clip" aria-busy="true">
-              <div className="mx-auto w-full max-w-[1464px] flex-1 px-5 py-8 sm:px-8 sm:py-10 xl:border-x">
-                <RouteSkeleton pathname={pathname} />
-              </div>
+              <PageIconContext.Provider value={pageIcon(pathname)}>
+                {/* The same frame as the signed-in shell below, which the Copilot opts out of. */}
+                <div className={pathname === "/copilot" ? "flex-1" : "mx-auto w-full max-w-[1464px] flex-1 px-5 py-8 sm:px-8 sm:py-10 xl:border-x"}>
+                  <RouteSkeleton pathname={pathname} />
+                </div>
+              </PageIconContext.Provider>
             </main>
           )}
         </div>
@@ -657,6 +708,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
         <SavedCopyBanner />
+        <RefusedNotesBanner />
         {rejectedWrites.length > 0 && (
           <div role="alert" className="flex items-center gap-3 bg-[color-mix(in_srgb,var(--danger)_10%,var(--surface))] px-5 py-2.5 text-body text-danger">
             <span className="min-w-0 flex-1">
@@ -682,18 +734,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </PageIconContext.Provider>
       </div>
 
-      {/* No mobile bottom tab bar. `BottomTabs` was deleted on 2026-08-15 — it had been
-          commented out since the mobile UX was deferred, so it was neither shipped nor
-          removed. Mobile navigates via the hamburger sidebar; recover from git if revived. */}
       <AccountMenu open={accountOpen} panelRef={accountRef} onClose={() => setAccountOpen(false)} name={user?.email ?? "Kairos user"} role={role} onSignOut={signOut} />
-      {unsent > 0 && (
-        <Modal title="Unsent Answers" onClose={() => setUnsent(0)}>
+      {unsent && (
+        <Modal title="Not Sent Yet" onClose={() => setUnsent("")}>
           <p className="text-body text-muted">
-            {unsent === 1 ? "1 submission" : `${unsent} submissions`} you made offline could not be sent yet. Signing out
-            deletes {unsent === 1 ? "it" : "them"} from this device.
+            {unsent} Signing out deletes anything that was not sent.
           </p>
           <div className="mt-5 flex flex-wrap justify-end gap-2">
-            <Button variant="ghost" onClick={() => setUnsent(0)}>Stay signed in</Button>
+            <Button variant="ghost" onClick={() => setUnsent("")}>Stay signed in</Button>
             <Button variant="danger" onClick={endSignedInSession}>Delete and sign out</Button>
           </div>
         </Modal>

@@ -95,7 +95,7 @@ export function AttentionList({
         <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Needs attention</h2>
         {!loading && slaTotal > rows.filter((r) => r.deadline).length && (
           // The count is the SLA report's, which is what the link opens; gaps live on /compliance.
-          <Link href="/governance/sla" className="inline-flex min-h-6 items-center text-label font-medium text-accent hover:underline">
+          <Link href="/governance/sla" className="inline-flex min-h-6 items-center text-label font-medium text-link hover:underline">
             View all {slaTotal}
           </Link>
         )}
@@ -108,7 +108,7 @@ export function AttentionList({
       )}
       {(loading || rows.length > 0) ? (
         <div className="[&>div]:border-0">
-          <DataTable columns={COLUMNS} rows={rows} keyFn={(r) => r.id} loading={loading} pageSize={CAP} minWidth={300} onRowClick={(r) => router.push(r.href)} />
+          <DataTable columns={COLUMNS} rows={rows} keyFn={(r) => r.id} loading={loading} loadingRow={53} loadingRows={5} pageSize={CAP} minWidth={300} onRowClick={(r) => router.push(r.href)} />
         </div>
       ) : (
         failed.length === 0 && <p className="px-3 py-4 text-body text-verified">Nothing needs attention.</p>

@@ -1095,10 +1095,10 @@ async def draft_moc(
                 {"draft": draft, "draft_generated_at": now_iso, "draft_generated_by": user_id}
             ).eq("moc_id", moc_id).execute()
         )
-    except Exception as exc:  # noqa: BLE001 — most likely migration 018 is not applied yet
+    except Exception as exc:  # noqa: BLE001
         log.error("moc.draft_store_failed", moc_id=moc_id, error=str(exc)[:200])
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail="The draft could not be stored (db/migrations/018_moc_draft.sql may not be applied).") from exc
+                            detail="The draft could not be saved. Try again.") from exc
     await asyncio.to_thread(
         lambda: db.table("audit_log").insert({
             "action": "moc_draft_generated", "entity_type": "moc_item", "entity_id": moc_id, "performed_by": user_id,

@@ -14,7 +14,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | `app/(app)/` | Every page behind sign-in, one folder per address |
 | `components/app-shell.tsx` | The frame around those pages: menu, sign-in check, role check |
 | `components/ui.tsx`, `ui-card.tsx` | Shared parts: buttons, tables, badges, page headers |
-| `components/route-skeleton.tsx` | The outline each page shows while it loads |
+| `components/route-skeleton.tsx` | The outline each page shows while it loads: its real title, icon and back link, and boxes the size of its sections |
 | `components/icon.tsx` | The icons. Add a Phosphor one here, never draw an `<svg>` in a page |
 | `lib/api.ts` | Every call to the API |
 | `lib/types.ts` | The shape of everything the API returns |
@@ -95,7 +95,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | `/system-health` | Live checks of the API, the stores, the plant connectors and, when switched on, the models. A model check is billed |
 | `/settings` | Dark mode and high contrast |
 
-A new page also needs a row in `ROUTES` (`components/route-skeleton.tsx`) for its loading outline, and an entry in the menu (`NAV` in `app-shell.tsx`).
+A new page also needs a row in `ROUTES` (`components/route-skeleton.tsx`) for its loading outline, and an entry in the menu (`NAV` in `app-shell.tsx`). When you change a page's layout, change its row in `ROUTES` too: a test checks the title and the back link, not the boxes. While its data loads, a page shows `<RouteSkeleton body />` under its own header, or `loading` on its table, which keeps the real column headings (`loadingRow` and `loadingRows` set the size of the placeholder rows).
 The address of a page reaches the server through `src/proxy.ts`, which is how each one gets its browser tab title.
 
 ## Reading data
@@ -182,7 +182,8 @@ few the demo cannot use.
 - **Colours come from the tokens** in `globals.css`, for example `var(--ink)` or the class `text-ink`. Never write a colour code in a page. Every token has a light and a dark value, and high contrast works on both.
 - **The demo video on the landing page** is set by `DEMO_YOUTUBE_URL` in `app/page.tsx`. While it is empty, the button opens `DEMO_FALLBACK_URL`.
 - **The landing page has its own tokens**, `--lp-*`. They work only inside `.landing`, and it is light only.
-- **Hover** has one effect per kind of control, set in `globals.css`. `components/hover-source.test.ts` fails when a page adds its own:
+- **Charts** fill their shapes with `--chart-*`, through `TONE_VAR` and `SERIES` in `components/charts.tsx`. The status colours beside them are for text. A plain count is blue; the orange is never a bar, because it means "act here" or "chosen". A legend takes `LEGEND`, so its words stay grey.
+- **Hover** has one effect per kind of control, set in `globals.css`. `components/hover-source.test.ts` fails when a page adds its own, colours a link orange, or says a tab's count again on a tile:
   - A clickable row or list line: grey (`row-hover`; `DataTable` adds it when it has `onRowClick`, except where `rowOpens` says a row has nothing to open). A table whose rows have a page of their own opens it from anywhere in the row; a link or button inside keeps its own job.
   - A clickable tile, card, option or tag box: light orange (`lp-cell`). A `SourceChip` inside a link gets it by itself.
   - Text inside either never underlines as well. A text link that stands alone does (`hover:underline`).
@@ -193,8 +194,9 @@ few the demo cannot use.
 - **Page titles** are short names in Title Case. Its sidebar section's icon sits left of it. An "i" at the top right opens two sentences that say what the page is for; a record's own facts and any warning stay on the page.
 - **Everything scales together.** Text, padding, controls and column widths are multiples of one CSS length, `--u`: 1 px on a phone (13 px body text, the smallest that stays readable) up to 1.125 px on a window of 1600 px or more. Page titles and KPI numbers run from 28 to 44 px. The sidebar keeps its size. A table with too little room hides its least important columns or scrolls inside its box; it never cuts a cell.
 - **Nothing but a top-level page title sits on the page grey**, together with its buttons, filters, the back link and the Health and Settings tabs. All other text is on a white surface:
-  a section with a heading is a `Panel` (`components/ui-card.tsx`), a lone note is a `Card`, a table's title or count goes in its `toolbar`, and a record's own page
+  a section with a heading is a `Panel` (`components/ui-card.tsx`), a lone note is a `Card`, a table's title goes in its `toolbar`, its count only in the footer of a paged table, and a record's own page
   (brief, asset, event, document, conflict, MoC) puts its title, facts and badges in one white card. [`e2e-sweep.md`](./e2e-sweep.md#on-every-page) has the browser check.
+- **Say a number once.** A count on a filter tab is not also a tile above it, and a card does not repeat the KPI row. Example text in a field takes its grey from `globals.css`; never set it on the field.
 - **Write with commas**, not with `·`.
 - **`StatusBadge` has a dot only for something live**, like a service or an overdue item. A label such as priority has none.
 - **Corners are square.** All radius tokens are 0.
@@ -222,12 +224,18 @@ On the landing page, `--lp-accent` is only for large text and fills: it is too l
 The service worker (`public/sw.js`) runs only in a production build. In development it would keep serving old files.
 
 - Pages and data come from the network first. The saved copy is used only when there is no network, and is kept per user.
-- Only interview answers are queued offline (`lib/idb.ts`). They are sent when the page loads, the network returns or the tab is opened again, and only for the person who wrote them.
+- Interview answers (`lib/idb.ts`) and voice notes (`lib/voice-notes.ts`) wait on the device. They are sent when the page loads, the network returns or the tab is opened again, and only for the person who made them. Kairos must be open to send.
+- A recording is saved on the device every 5 seconds while it is made and when it stops, before it has a tag or is submitted. It leaves the device when the server confirms it or the person deletes it. What is waiting is listed under "Not Sent Yet" on the Voice Note page.
+- Recordings play in `components/audio-player.tsx`, not the browser's own controls. A recording made in a browser does not carry its length, so the player works it out.
+- A voice note the API refuses (a wrong tag, for example) stays, with the reason, until its tag is corrected. A note carries the time it was recorded, by the phone's own clock, which the reviewer sees beside the time it arrived. The same recording is filed once per tag.
+- After sign-in the service worker saves `/field/voice` by itself, so it opens without a signal. A work order's own voice page opens it with the tag filled in.
+- Limits: if the phone closes the app during a recording, its last few seconds are lost. A recording that reaches 10 MB is stopped and kept. The browser may clear saved data when storage is very low, and Safari does after seven days of use without a visit to Kairos, unless it is on the home screen. A waiting recording is not encrypted by Kairos. Deviation flags and photos are not queued.
 - Scripts, styles and pictures are kept apart from the pages (`STATIC`), and only the last 250 used. A build has about 100, so old releases drop out by themselves.
-- After a change to `sw.js`, raise the number in `SHELL`, or people keep the old one.
+- Any change to `sw.js` installs the new worker. Raise the number in `SHELL` only when saved pages must be thrown away, because that empties them on every device.
+- Only a page loaded in full is saved. One opened from inside the app (a brief from the list, for example) is not, so it cannot be reopened offline.
 - It is registered with the API's address in its name. A browser holds a worker to the security headers it was installed with, so a new API address needs a new
   worker. The page reloads once when the new one takes over.
-- If sending a queued answer fails because of the network or the server, it stays queued. If the API refuses it, it is removed and the person is told.
+- If sending a queued answer fails because of the network or the server, it stays queued. If the API refuses it, it is removed and the person is told. Signing out names what was not sent before it is deleted, and says so when the device could not be read.
 - Signing in or out empties every saved copy.
 
 ## Security headers
@@ -237,12 +245,23 @@ Next.js writes small scripts into each page. So never add `dangerouslySetInnerHT
 
 The only outside frame allowed is YouTube's cookie-less player, and only this site may use the microphone, for voice notes. `lib/security-headers.test.ts` holds the full list.
 
-## Pictures on the landing page
+## The system map on the landing page
+
+`app/_landing/system-map-data.ts` holds every word, position and path, and `system-map.tsx` draws and plays it.
+
+- **Every sentence in it is a claim about the code.** When the code changes, change the line. `system-map.test.tsx` checks the numbers against the backend, and that the eight features match Capabilities.
+- A line draws at a steady speed, and a part lights only when the line reaches it. To change a path, edit `path` in the data file. The timing follows.
+- **Keep it light.** The browser's own animations move the lines and the bar, and a timer wakes React only when the path reaches something. Do not bring back a per-frame loop or a slider whose value changes every frame: that kept a slow phone busy for 69% of the time, against about 15% now.
+- Below 72rem the map's labels would be too small, so the same path is a list, with the open part under it (beside it on a tablet). The parts that are never a step, such as Access check, are buttons under that list, so all of them can be opened.
+- The texts of all parts share one grid cell, so the panel is as tall as the longest one and the bar under it never moves. On a phone the steps of the open part only are built, inside a height counted from the longest list.
+- It plays only while it is on screen. With reduced motion it starts paused, with the path finished.
+
+## Pictures on the public pages
 
 | Files | Made by |
 |---|---|
-| `public/diagrams/*.svg` | `tools/render_diagrams.sh`, from [DIAGRAMS.md](./DIAGRAMS.md). Edit the text there, never the picture |
-| `public/shots/*` | `tools/capture_landing_shots.sh`, from the running app, signed in as the demo account. Name the pictures to take only those: `reliability` (RCA) runs a paid model call and writes to the audit log. The hosted page gets them with the next push to `main` |
+| `public/diagrams/*.svg` (the docs) | `tools/render_diagrams.sh`, from [DIAGRAMS.md](./DIAGRAMS.md). Edit the text there, never the picture |
+| `public/shots/*` (the landing page) | `tools/capture_landing_shots.sh`, from the running app, signed in as the demo account. Name the pictures to take only those: `reliability` (RCA) runs a paid model call and writes to the audit log. The hosted page gets them with the next push to `main` |
 
 ## Checking your work
 

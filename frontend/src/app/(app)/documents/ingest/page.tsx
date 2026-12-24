@@ -275,9 +275,9 @@ export default function IngestPage() {
               </p>
             )}
             <div className="mt-3 flex flex-wrap gap-2">
-              <Link href={`/documents/${result.document_id}`} className="text-caption text-accent hover:underline">Open document<LinkArrow /></Link>
+              <Link href={`/documents/${result.document_id}`} className="text-caption text-link hover:underline">Open document<LinkArrow /></Link>
               {docType === "pid_drawing" && (
-                <Link href={`/documents/${result.document_id}/topology`} className="text-caption text-accent hover:underline">View topology<LinkArrow /></Link>
+                <Link href={`/documents/${result.document_id}/topology`} className="text-caption text-link hover:underline">View topology<LinkArrow /></Link>
               )}
             </div>
           </div>

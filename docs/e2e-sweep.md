@@ -50,7 +50,7 @@ The full page list is in [`FRONTEND.md`](./FRONTEND.md). These are the ones wher
 | `/governance/moc/[id]` | An engineer can approve. A field worker cannot, nor can whoever asked for the change |
 | `/governance/circuit-breaker`, `/overview/cross-site` | With no data, they say so instead of showing examples |
 | `/overview/plant-state` | A new state is still there after a reload |
-| `/field/voice/[workOrderId]` | The recording becomes text, and lands in quarantine |
+| `/field/voice/[workOrderId]` | The recording becomes text, and lands in quarantine. With the network off: the page opens, the note is saved, and it is sent when the network is back |
 | `/field/deviation` | Unread briefs for that equipment are held, and come back when it is resolved |
 | `/field/elicitation/[workOrderId]`, `/offboarding/[sessionId]` | The answer lands in quarantine, never in the graph |
 

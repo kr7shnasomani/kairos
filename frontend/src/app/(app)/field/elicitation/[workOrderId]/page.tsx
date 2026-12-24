@@ -11,7 +11,7 @@ import { cn, decodeSegment, plainError } from "@/lib/utils";
 import { Button, ButtonLink, EmptyState, PageHeader } from "@/components/ui";
 
 import { Icon } from "@/components/icon";
-import { CardSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 
 const INPUT_TEXT = "text-[16px] sm:text-body"; // 16px below sm, or iOS Safari zooms in on focus
 
@@ -125,7 +125,7 @@ export default function ElicitationPage() {
   }
 
   if (state.status === "loading") {
-    return frame(<CardSkeleton lines={6} label="Loading questions" />);
+    return <RouteSkeleton />;
   }
   if (state.status === "error" && isNotFound(state.error)) {
     return frame(<EmptyState message={<>There are no questions for work order <WoId id={workOrderId} />.</>} action={{ label: "Back to briefs", href: "/briefs" }} />);

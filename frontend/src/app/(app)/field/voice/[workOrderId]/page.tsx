@@ -5,10 +5,10 @@ import { useParams } from "next/navigation";
 import { Button, ButtonLink, NotFoundState, PageHeader } from "@/components/ui";
 import { VoiceNoteCapture } from "@/components/voice-note-capture";
 import { useIsDemo } from "@/components/use-role";
-import { getVoiceTarget, isNotFound } from "@/lib/api";
+import { errorStatus, getVoiceTarget, isNotFound } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { decodeSegment, plainError } from "@/lib/utils";
-import { CardSkeleton } from "@/components/skeleton";
+import { Skeleton } from "@/components/skeleton";
 
 export default function VoicePage() {
   const workOrderId = decodeSegment(useParams<{ workOrderId: string }>().workOrderId);
@@ -19,7 +19,23 @@ export default function VoicePage() {
 
   let body;
   if (state.status === "loading") {
-    body = <CardSkeleton lines={4} label="Loading the work order" />;
+    // The recorder's two buttons.
+    body = (
+      <div role="status" aria-label="Loading the work order" className="flex flex-col gap-3 sm:flex-row">
+        <Skeleton className="h-11 shrink-0 sm:flex-1" />
+        <Skeleton className="h-11 shrink-0 sm:flex-1" />
+      </div>
+    );
+  } else if (state.status === "error" && (errorStatus(state.error) ?? 500) >= 500) {
+    // No signal, or the server is down: the note is kept on the device and checked when it is sent.
+    body = (
+      <>
+        <p role="status" className="rounded-lg bg-surface-2 p-3 text-caption text-muted">
+          This work order could not be checked because the server did not answer. You can still record: the note is saved on this device and sent later.
+        </p>
+        <VoiceNoteCapture target={workOrderId} />
+      </>
+    );
   } else if (state.status === "error") {
     body = (
       <div className="flex flex-col items-center gap-3 py-8 text-center">

@@ -17,3 +17,11 @@ describe("FilterTabs as a select", () => {
     expect(screen.getByRole("combobox", { name: "Entity type" })).not.toHaveClass("bg-accent-soft");
   });
 });
+
+describe("FilterTabs counts", () => {
+  it("holds the place of a count that is loading and never says 0", () => {
+    render(<FilterTabs tabs={[{ key: "all", label: "All", count: null }, { key: "open", label: "Open", count: 3 }]} active="all" onChange={() => {}} />);
+    expect(screen.getByRole("button", { name: "All" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Open\s*3/ })).toBeInTheDocument();
+  });
+});

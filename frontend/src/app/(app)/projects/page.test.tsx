@@ -54,9 +54,9 @@ describe("ProjectsPage", () => {
 
     const pulse = await screen.findByTestId("projects-portfolio-pulse");
     expect(pulse).toHaveTextContent(/2\s*equipment classes/); // the process unit is not equipment
-    expect(pulse).toHaveTextContent(/3\s*equipment assets/);
-    expect(pulse).toHaveTextContent(/3\s*documents/);
-    expect(pulse).toHaveTextContent(/3\s*maintenance signals/);
+    expect(pulse).toHaveTextContent(/equipment assets\s*3/);
+    expect(pulse).toHaveTextContent(/documents\s*3/);
+    expect(pulse).toHaveTextContent(/signals\s*3/);
     expect(getAllEvents).toHaveBeenCalledWith("work_order_created");
     expect(getAllEvents).not.toHaveBeenCalledWith("alarm_acknowledged");
     // The asset-less work order belongs to no class and no longer makes an empty "Unclassified".

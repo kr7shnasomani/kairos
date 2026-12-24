@@ -62,7 +62,7 @@ async def test_refresh_token(anon_client):
 
 
 # ---------------------------------------------------------------------------
-# The `demo` role (security review C1): reads everything an admin reads, writes only the Copilot's
+# The `demo` role: reads everything an admin reads, writes only the Copilot's
 # (synthesize, rca-pack, answer feedback), deny-by-default for every other write.
 # ---------------------------------------------------------------------------
 

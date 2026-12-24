@@ -11,11 +11,11 @@ from api.models.asset import ASSET_TAG_PATTERN
 
 
 class SynthesizeRequest(BaseModel):
-    # Bounded: one request can fan out to several paid provider calls (security review M11).
+    # Bounded: one request can fan out to several paid provider calls.
     query: str = Field(..., max_length=2000)
     # Accepted and IGNORED. The server retrieves its own evidence and derives the safety category
     # itself, because a gate that reads authority, confidence and category from the request body can
-    # be cleared by whoever writes the request (security review H4). Kept in the schema so existing
+    # be cleared by whoever writes the request. Kept in the schema so existing
     # clients, which still send both, keep working.
     context: list[dict[str, Any]] = Field(
         default_factory=list, max_length=50, description="Ignored. Evidence is retrieved server-side."
@@ -102,7 +102,7 @@ class VaultDocument(BaseModel):
     version_chain: str | None = Field(None, description="document_id this supersedes (new version → old version pointer)")
     superseded_by: str | None = Field(None, description="document_id of the version that replaced this one, on a superseded document")
     asset_links: list[str] = Field(default_factory=list, description="Linked canonical asset IDs")
-    # Layer 2 IAM-derived permission tags, stamped at ingestion (migration 017). Declared as a
+    # Layer 2 IAM-derived permission tags, stamped at ingestion. Declared as a
     # `list[str]` before it was ever populated, which could not carry the structured tags the
     # spec describes: {site_id, required_action, classification, ingested_by, derived_from}.
     access_tags: dict[str, Any] = Field(default_factory=dict)

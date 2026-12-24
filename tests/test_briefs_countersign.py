@@ -178,7 +178,7 @@ async def test_countersigner_is_not_the_recipient_and_must_still_succeed():
 
 
 async def test_a_permit_on_another_site_cannot_be_countersigned():
-    """Red team 2026-11-30: the countersign route was role-scoped only, so a reliability engineer on
+    """The countersign route was role-scoped only, so a reliability engineer on
     one site could sign another site's permit."""
     import pytest
     from fastapi import HTTPException

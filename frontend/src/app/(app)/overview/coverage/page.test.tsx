@@ -4,7 +4,7 @@ import CoveragePage from "./page";
 
 const mocks = vi.hoisted(() => ({ role: "engineer" as string, excluded: 0 }));
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => "/overview/coverage" }));
 
 vi.mock("@/lib/api", () => {
   const rows = [

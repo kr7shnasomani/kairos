@@ -125,7 +125,7 @@ function Portfolio() {
         </div>
         <PortfolioMetric value={assets.length} label="equipment assets" className="sm:border-r lg:border-l" />
         <PortfolioMetric value={documentTotal} label="documents" />
-        <PortfolioMetric value={events.length} label="maintenance signals" tone={events.length > 0 ? "caution" : undefined} className="sm:col-span-2 lg:col-span-1 lg:border-l" />
+        <PortfolioMetric value={events.length} label="signals" tone={events.length > 0 ? "caution" : undefined} className="sm:col-span-2 lg:col-span-1 lg:border-l" />
       </div>
 
       {groups.length === 0 ? (
@@ -172,9 +172,9 @@ function Portfolio() {
 
 function PortfolioMetric({ value, label, tone, className = "" }: { value: number; label: string; tone?: "caution"; className?: string }) {
   return (
-    <div className={`border-t border-line px-5 py-4 lg:border-t-0 ${className}`}>
-      <p className={`tabular text-title font-semibold ${tone === "caution" ? "text-caution" : "text-ink"}`}>{value}</p>
-      <p className="mt-1 text-label font-medium uppercase tracking-[0.08em] text-muted">{label}</p>
+    <div className={`border-t border-line px-5 py-5 lg:border-t-0 ${className}`}>
+      <p className="text-label font-semibold uppercase tracking-[0.1em] text-muted">{label}</p>
+      <p className={`tabular mt-1 text-title font-semibold ${tone === "caution" ? "text-caution" : "text-ink"}`}>{value}</p>
     </div>
   );
 }

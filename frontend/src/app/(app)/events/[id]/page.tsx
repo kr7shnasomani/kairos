@@ -72,11 +72,11 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
   const correlated = event?.correlated_events
     ?? (event?.correlated_event_ids ?? []).map((cid) => ({ event_id: cid, event_type: "", occurred_at: "" }));
 
+  if (loading) return <RouteSkeleton />;
+
   return (
     <div data-testid="event-detail-workspace" className="mx-auto max-w-[1400px]">
       <BackLink href="/events">Events</BackLink>
-
-      {loading && <div className="mt-4"><RouteSkeleton back={false} /></div>}
 
       {!loading && loadError && (
         <section role="alert" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">

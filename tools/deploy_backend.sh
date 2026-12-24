@@ -14,6 +14,7 @@
 # Rollback, server: re-tag the `rollback-*` images and restore the backup directory it prints with
 #   rsync -a --delete --exclude .env --exclude '.env.bak*' ~/kairos.bak-<TS>/ ~/kairos/
 # which keeps the server's current .env. Never move the backup over ~/kairos: it holds no .env.
+# Roll Lambda back first: a newer API can queue work that an older worker refuses.
 # Rollback, Lambda: check out the earlier commit, then tools/lambda_package.sh and tools/lambda_deploy.sh.
 #
 # Needs: the `kairos-ssm` Session Manager alias (docs/DEPLOY.md) and the key at $SSH_KEY, or, without

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Render the landing page's system-design diagrams from docs/DIAGRAMS.md.
+# Render the public docs' system diagrams from docs/DIAGRAMS.md.
 #
 # docs/DIAGRAMS.md is the source of truth: each `## `<id>`` heading owns one
 # mermaid block, and this renders each to frontend/public/diagrams/<id>.svg.
-# Output is committed, so the landing page ships no runtime mermaid dependency.
+# Output is committed, so the website ships no runtime mermaid dependency.
 #
 #   ./tools/render_diagrams.sh              # all of them
 #   ./tools/render_diagrams.sh orch svc      # just these, leaving the rest alone
@@ -13,7 +13,7 @@
 # dropped into frontend/public/diagrams/. Those come out with width="100%" and no
 # height, which leaves the file with no intrinsic size — the <img> then cannot
 # reserve its box and the diagram fills its container instead of holding its own
-# size. Stamping fixes that without touching a single drawn pixel.
+# size. Stamping fixes that, and lets a long label show whole, without redrawing.
 #
 # Runs in the official mermaid-cli image, pinned by version.
 #
@@ -89,6 +89,9 @@ for (const id of fs.readFileSync("ids.txt", "utf8").trim().split("\n")) {
   // "export-svg" from the live editor), and is a no-op once already stamped.
   s = s.replace(/^<svg id="([^"]*)" width="100%"( height="[^"]*")?/, `<svg id="$1" width="${w}" height="${h}"`)
        .replace(/style="max-width: *[\d.]+px; *background(-color)?: *[^;"]*;?"/, `style="background-color:#ffffff"`);
+  // FreeSans is a hair narrower than the Arial a reader has, and a label wider than its box is cut off.
+  const fit = "<style>foreignObject{overflow:visible}</style>";
+  if (!s.includes(fit)) s = s.replace(/^<svg [^>]*>/, (tag) => tag + fit);
   fs.writeFileSync(path, s);
   console.log(`${id}  ${w}x${h}`);
 }

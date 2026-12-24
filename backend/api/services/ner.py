@@ -20,7 +20,7 @@ from api.services.model_providers import nim_no_thinking
 log = structlog.get_logger(__name__)
 
 # Entities the model returns without a usable score. Below the 0.7 quarantine threshold on purpose:
-# a missing or garbled score must send the entity to review, not into the graph (security review M4).
+# a missing or garbled score must send the entity to review, not into the graph.
 _DEFAULT_ENTITY_CONFIDENCE = 0.5
 
 # NIM queues concurrent calls per key. A 21-document reload fired ~18 extractions at once; the

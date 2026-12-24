@@ -8,7 +8,6 @@ import { getMocList } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { capitalize, relativeTime } from "@/lib/utils";
 import { Button, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
-import { StatPills } from "@/components/stat-pills";
 import { MOC_STATUS } from "../_components/moc-status";
 
 /** MocItem re-mapped so it satisfies DataTable's Record constraint. */
@@ -22,7 +21,7 @@ const COLUMNS: TableColumn<MocRow>[] = [
   {
     key: "moc_id", label: "Change", sortable: true, className: "w-[15%]",
     render: (r) => (
-      <Link href={`/governance/moc/${encodeURIComponent(r.moc_id)}`} className="tabular whitespace-nowrap font-semibold text-accent">
+      <Link href={`/governance/moc/${encodeURIComponent(r.moc_id)}`} className="tabular whitespace-nowrap font-semibold text-link">
         {r.moc_id}
       </Link>
     ),
@@ -69,6 +68,7 @@ export default function MocListPage() {
   const state = useFetch(() => getMocList(), []);
   const loading = state.status === "loading";
   const hasData = state.status === "live";
+  const none = state.status === "loading" ? null : undefined; // held open, then the number
   const fetched = hasData ? state.data.items ?? [] : [];
   // An empty live list is a valid state ("No changes under review"). This used to swap in
   // buildFixture() — fabricated MOC-2024-001 rows with invented document IDs — whenever the
@@ -101,24 +101,13 @@ export default function MocListPage() {
         info="Changes to engineering values wait here for an engineer's sign-off before the plant's knowledge moves to the new value. Each one shows what it touches downstream, so nothing that relied on the old value is missed."
       />
 
-      <section data-testid="moc-summary" className="mt-5">
-        {(loading || hasData) && <StatPills
-          loading={loading}
-          pills={[
-            { key: "pending", label: "Pending", value: counts.pending },
-            { key: "approved", label: "Approved", value: counts.approved },
-            { key: "rejected", label: "Rejected", value: counts.rejected, tone: "danger" },
-          ]}
-        />}
-      </section>
-
-      <section data-testid="moc-filters" className="mt-4 flex flex-wrap items-center gap-3">
+      <section data-testid="moc-filters" className="mt-5 flex flex-wrap items-center gap-3">
         <FilterTabs
           tabs={[
-            { key: "all", label: "All", count: hasData ? items.length : undefined },
-            { key: "pending", label: "Pending", count: hasData ? counts.pending : undefined },
-            { key: "approved", label: "Approved", count: hasData ? counts.approved : undefined },
-            { key: "rejected", label: "Rejected", count: hasData ? counts.rejected : undefined },
+            { key: "all", label: "All", count: hasData ? items.length : none },
+            { key: "pending", label: "Pending", count: hasData ? counts.pending : none },
+            { key: "approved", label: "Approved", count: hasData ? counts.approved : none },
+            { key: "rejected", label: "Rejected", count: hasData ? counts.rejected : none },
           ]}
           label="Status"
           active={statusFilter}
@@ -139,7 +128,7 @@ export default function MocListPage() {
             rows={rows}
             keyFn={(r) => r.moc_id}
             pageSize={25}
-            loading={loading}
+            loading={loading} loadingRow={53} loadingRows={6}
             onRowClick={(r) => router.push(`/governance/moc/${encodeURIComponent(r.moc_id)}`)}
             minWidth={860}
             emptyState={<EmptyState message="No changes under review." />}

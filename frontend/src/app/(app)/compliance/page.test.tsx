@@ -6,11 +6,7 @@ import CompliancePage from "./page";
 
 vi.mock("next/navigation", async () => (await import("@/test/url-state")).urlState.navigation("/compliance"));
 
-// Test data inlined from the deleted `lib/compliance.ts`. That module was an *application*
-// fallback — api.ts served it whenever a fetch failed — which is why it was removed. Test data
-// is a different thing: it never ships, and mocking the fetch is the point of the test.
-//
-// Declared INSIDE the vi.mock factory on purpose: `vi.mock` is hoisted above module-level
+// Test data declared INSIDE the vi.mock factory on purpose: `vi.mock` is hoisted above module-level
 // consts, so referencing an outer variable here throws "Cannot access before initialization".
 vi.mock("@/lib/api", () => {
   const gaps = [
@@ -74,13 +70,13 @@ describe("CompliancePage", () => {
     expect(screen.getByText("Documented information controlled and versioned")).toBeInTheDocument();
   });
 
-  // The tabs and "N of M" count the rows the table shows; the KPIs count true gaps and name the
+  // The tabs count the rows the table shows; the KPIs count true gaps and name the
   // unverified ones. They used to disagree ("Major 576" opened an empty table).
   it("counts tabs from the rows they filter, and keeps unverified findings visible in the KPIs", async () => {
     render(<CompliancePage />);
     await screen.findByText("Relief-device set pressure documented and current");
 
-    expect(screen.getByText("3 of 3 findings")).toBeInTheDocument();
+    expect(screen.queryByText(/of 3 findings/)).not.toBeInTheDocument(); // the footer counts them
     expect(screen.getByRole("button", { name: /^Major\s*1$/ })).toBeInTheDocument();
     expect(screen.getByText(/plus 1 unverified/)).toBeInTheDocument();
   });
@@ -92,7 +88,6 @@ describe("CompliancePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "ISO 45001" }));
     await waitFor(() => expect(urlState.get()).toBe("framework=ISO_45001"));
     expect(screen.queryByText("Relief-device set pressure documented and current")).not.toBeInTheDocument();
-    expect(screen.getByText("1 of 3 findings")).toBeInTheDocument();
   });
 
   it("reads filters from a deep link", async () => {

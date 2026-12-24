@@ -16,11 +16,11 @@ interface QueuedWrite {
   label?: string;
 }
 
-function open(): Promise<IDBDatabase> {
+export function open(name = DB, store = STORE): Promise<IDBDatabase> {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB, 1);
+    const r = indexedDB.open(name, 1);
     r.onupgradeneeded = () =>
-      r.result.createObjectStore(STORE, { keyPath: "id", autoIncrement: true });
+      r.result.createObjectStore(store, { keyPath: "id", autoIncrement: true });
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });

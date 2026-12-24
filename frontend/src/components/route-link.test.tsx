@@ -5,7 +5,7 @@ import { RouteLink } from "./route-link";
 const mocks = vi.hoisted(() => ({ role: "compliance" }));
 vi.mock("@/lib/auth", () => ({ getMe: vi.fn(async () => ({ user_id: "u", role: mocks.role, site_id: "S" })) }));
 
-// Red team 2026-11-30: a compliance auditor following a link to a staff page landed back on
+// A compliance auditor following a link to a staff page landed back on
 // /compliance with no explanation. (/graph itself has been open to every role since 2026-12-06.)
 describe("RouteLink", () => {
   afterEach(cleanup);

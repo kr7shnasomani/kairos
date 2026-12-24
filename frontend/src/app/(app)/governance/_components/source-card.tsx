@@ -20,7 +20,7 @@ export function SourceCard({ label, source, authority }: { label: string; source
       {provenance && <p className="text-caption text-muted">{provenance}</p>}
       <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 text-caption">
         {source.document_id
-          ? <Link href={`/documents/${encodeURIComponent(source.document_id)}`} className="break-all font-semibold text-accent hover:underline">{fileName ?? source.document_id}</Link>
+          ? <Link href={`/documents/${encodeURIComponent(source.document_id)}`} className="break-all font-semibold text-link hover:underline">{fileName ?? source.document_id}</Link>
           : <span className="text-muted">No source document recorded</span>}
         {confidence !== null && <span className="tabular text-muted">Confidence {Math.round(confidence * 100)}%</span>}
       </div>

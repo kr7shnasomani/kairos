@@ -705,7 +705,7 @@ async def test_a_failed_showcase_lookup_is_raised_not_guessed_real(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Round 3: names masked whole, other identifier shapes, supersede that can be finished
+# Names masked whole, other identifier shapes, supersede that can be finished
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("text, leaked", [
@@ -1072,7 +1072,7 @@ def test_an_upload_with_no_file_at_all_is_refused():
 
 
 # ---------------------------------------------------------------------------
-# External review, batch 2: ingestion steps that lost work quietly
+# Ingestion steps that lost work quietly
 # ---------------------------------------------------------------------------
 
 async def test_a_failed_graph_link_fails_the_step_after_the_rest_is_written(monkeypatch):

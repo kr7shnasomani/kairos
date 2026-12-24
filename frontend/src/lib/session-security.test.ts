@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeIndexedDB } from "@/test/fake-indexeddb";
 
 // A JWT whose payload is {sub}. Signature is irrelevant: the client only reads the claim.
 const jwt = (sub: string) => `h.${btoa(JSON.stringify({ sub, exp: 9999999999 }))}.s`;
@@ -122,39 +123,12 @@ describe("offline write queue", () => {
   type Row = { id: number; url: string; method: string; body: string; user?: string; label?: string };
   let rows: Row[];
 
-  // Smallest IndexedDB that idb.ts uses: one store with add/getAll/count/delete.
-  const fakeIndexedDB = () => ({
-    open: () => {
-      const req: Record<string, unknown> = {};
-      const db = {
-        close() {},
-        createObjectStore() {},
-        transaction: () => {
-          const tx: Record<string, unknown> = {};
-          const op = <T,>(fn: () => T) => {
-            const r: { result?: T; onsuccess?: () => void } = {};
-            queueMicrotask(() => { r.result = fn(); r.onsuccess?.(); (tx.oncomplete as (() => void) | undefined)?.(); });
-            return r;
-          };
-          tx.objectStore = () => ({
-            add: (v: Omit<Row, "id">) => op(() => rows.push({ ...v, id: rows.length + 1 })),
-            getAll: () => op(() => [...rows]),
-            count: () => op(() => rows.length),
-            delete: (id: number) => op(() => { rows = rows.filter((r) => r.id !== id); }),
-          });
-          return tx;
-        },
-      };
-      queueMicrotask(() => { req.result = db; (req.onupgradeneeded as (() => void) | undefined)?.(); (req.onsuccess as () => void)(); });
-      return req;
-    },
-  });
-
   beforeEach(() => {
     vi.resetModules();
-    rows = [];
     localStorage.clear();
-    vi.stubGlobal("indexedDB", fakeIndexedDB());
+    const fake = fakeIndexedDB<Row>();
+    rows = fake.rows;
+    vi.stubGlobal("indexedDB", fake.indexedDB);
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -171,11 +145,11 @@ describe("offline write queue", () => {
   });
 
   it("keeps another user's writes for them instead of replaying them as the current user", async () => {
-    rows = [
+    rows.push(
       { id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-a" },
       { id: 2, url: "http://x/b", method: "POST", body: "{}", user: "user-b" },
       { id: 3, url: "http://x/legacy", method: "POST", body: "{}" },
-    ];
+    );
     localStorage.setItem("kairos-token", jwt("user-b"));
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -189,7 +163,7 @@ describe("offline write queue", () => {
   });
 
   it("keeps the queue untouched when nobody is signed in", async () => {
-    rows = [{ id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-a" }];
+    rows.push({ id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-a" });
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const { flushQueue } = await import("./idb");
@@ -199,7 +173,7 @@ describe("offline write queue", () => {
   });
 
   it("counts a write the server rejects on replay, and never replays it twice at once", async () => {
-    rows = [{ id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-b" }];
+    rows.push({ id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-b" });
     localStorage.setItem("kairos-token", jwt("user-b"));
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 422 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -214,7 +188,7 @@ describe("offline write queue", () => {
   });
 
   it("keeps a rejection for the shell to report, by name", async () => {
-    rows = [{ id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-b", label: "work order WO-1" }];
+    rows.push({ id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-b", label: "work order WO-1" });
     localStorage.setItem("kairos-token", jwt("user-b"));
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 422 })));
     const { flushQueue, takeRejectedWrites } = await import("./idb");
@@ -226,10 +200,10 @@ describe("offline write queue", () => {
   });
 
   it("reports a conflict as not saved, and keeps a rate-limited write for later", async () => {
-    rows = [
+    rows.push(
       { id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-b" },
       { id: 2, url: "http://x/b", method: "POST", body: "{}", user: "user-b" },
-    ];
+    );
     localStorage.setItem("kairos-token", jwt("user-b"));
     vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response("{}", { status: url.endsWith("/a") ? 409 : 429 })));
     const { flushQueue } = await import("./idb");
@@ -238,7 +212,7 @@ describe("offline write queue", () => {
   });
 
   it("stops replaying when someone else signs in half way", async () => {
-    rows = [1, 2].map((id) => ({ id, url: `http://x/${id}`, method: "POST", body: "{}", user: "user-a" }));
+    rows.push(...[1, 2].map((id) => ({ id, url: `http://x/${id}`, method: "POST", body: "{}", user: "user-a" })));
     localStorage.setItem("kairos-token", jwt("user-a"));
     const fetchMock = vi.fn(async () => {
       localStorage.setItem("kairos-token", jwt("user-b"));
@@ -252,10 +226,10 @@ describe("offline write queue", () => {
   });
 
   it("sign-out deletes only the leaving user's unsent writes", async () => {
-    rows = [
+    rows.push(
       { id: 1, url: "http://x/a", method: "POST", body: "{}", user: "user-a" },
       { id: 2, url: "http://x/b", method: "POST", body: "{}", user: "user-b" },
-    ];
+    );
     localStorage.setItem("kairos-token", jwt("user-b"));
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 200 })));
     const { pendingWrites } = await import("./idb");
@@ -266,7 +240,7 @@ describe("offline write queue", () => {
   });
 });
 
-// Red team 2026-12-12: the answer to a refresh was stored whoever was signed in by the time it came.
+// The answer to a refresh was stored whoever was signed in by the time it came.
 describe("a refresh that outlives its session", () => {
   let answer: (r: Response) => void;
   let calls: string[];

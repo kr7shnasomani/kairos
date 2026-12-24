@@ -102,7 +102,7 @@ function GraphWorkspace() {
         </div>
         <div className="p-4">
           <p className="text-micro font-bold uppercase tracking-[0.1em] text-muted">Relationships</p>
-          <div className="mt-1 flex h-[1lh] items-center text-title font-semibold text-ink">{summary(plural(graphData?.edges.length ?? 0, "relationship"))}</div>
+          <div className="mt-1 flex h-[1lh] items-center text-title font-semibold text-ink">{summary(String(graphData?.edges.length ?? 0))}</div>
           <p className="mt-1 text-label text-muted">Each with its authority and validity</p>
         </div>
       </section>

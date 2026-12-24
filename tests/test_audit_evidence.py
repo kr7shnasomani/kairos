@@ -25,7 +25,7 @@ def test_entries_without_a_document_id_are_dropped():
 
 
 # =============================================================================
-# Red team 2026-12-01 (compliance): honest readiness, complete gap register, validated input
+# Compliance: honest readiness, complete gap register, validated input
 # =============================================================================
 
 import pytest  # noqa: E402

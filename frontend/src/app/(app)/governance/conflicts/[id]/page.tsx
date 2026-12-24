@@ -15,7 +15,7 @@ import { capitalize, nowMs, relativeTime, slaCountdown, triggerLabel } from "@/l
 import { SourceCard } from "../../_components/source-card";
 import { SEV_TONE, winningLabel } from "../_components/columns";
 
-import { CardSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 
 export default function ConflictDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -33,7 +33,7 @@ export default function ConflictDetailPage() {
   );
 
   if (state.status === "loading") {
-    return <div className="mx-auto max-w-[1400px]">{back}<CardSkeleton className="mt-6" lines={6} label="Loading the conflict" /></div>;
+    return <RouteSkeleton />;
   }
   if (state.status === "error") {
     const missing = /\b404\b|not found/i.test(state.error.message);

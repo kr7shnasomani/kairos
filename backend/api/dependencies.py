@@ -595,7 +595,7 @@ async def demo_llm_budget(
         )
 
 
-# Caps on what the demo role stores or spends outside the model budget (review C21). The demo password
+# Caps on what the demo role stores or spends outside the model budget. The demo password
 # ships in the public bundle, so a script could fill the showcase vault or promote every showcase item.
 # The sign-in cap is what one visitor meets; the address cap leaves room for a room of judges on one
 # network, and stops a script that signs in again for each batch. Uploads fail closed when Redis is

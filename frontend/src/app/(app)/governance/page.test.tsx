@@ -34,6 +34,11 @@ vi.mock("@/lib/api", () => ({
   getSlaReport: vi.fn(async () => ({ data: { overdue_conflicts_total: 1, overdue_quarantine_total: 1 }, source: "live" })),
 }));
 
+// Reduced motion, so the tiles show their number at once instead of counting up to it.
+window.matchMedia = ((query: string) => ({
+  matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {},
+})) as unknown as typeof window.matchMedia;
+
 describe("GovernancePage", () => {
   afterEach(cleanup);
 
@@ -42,11 +47,11 @@ describe("GovernancePage", () => {
 
     expect(screen.getByTestId("governance-workspace")).toHaveClass("max-w-[1400px]");
     expect(screen.getByTestId("governance-summary")).toHaveClass("mesh", "lg:grid-cols-4");
-    expect(screen.getByTestId("governance-surfaces")).toHaveClass("md:grid-cols-2", "xl:grid-cols-3");
+    expect(screen.getByTestId("governance-surfaces")).toHaveClass("md:grid-cols-2", "xl:grid-cols-4");
 
-    await waitFor(() => expect(screen.getByTestId("governance-surface-conflicts")).toHaveTextContent("2 open"));
-    expect(screen.getByTestId("governance-surface-quarantine")).toHaveTextContent("2 pending");
-    expect(screen.getByTestId("governance-surface-sla")).toHaveTextContent("2 overdue");
+    await waitFor(() => expect(screen.getByTestId("governance-summary")).toHaveTextContent(/Open conflicts2.*Pending quarantine2.*Pending MoC2.*Overdue2/));
+    // Each count is said once, on the tiles; the cards under them only name the page.
+    expect(screen.getByTestId("governance-surfaces")).not.toHaveTextContent(/2 (open|pending|overdue)/);
 
     expect(screen.getByTestId("governance-surface-moc")).toHaveAttribute("href", "/governance/moc");
     expect(screen.getByTestId("governance-surface-model-gate")).toHaveAttribute("href", "/governance/model-gate");
@@ -54,8 +59,7 @@ describe("GovernancePage", () => {
 
   it("names each card's destination without nesting another interactive control", async () => {
     render(<GovernancePage />);
-
-    await waitFor(() => expect(screen.getByTestId("governance-surface-conflicts")).toHaveTextContent("2 open"));
+    await waitFor(() => expect(screen.getByTestId("governance-summary")).toHaveTextContent("Open conflicts2"));
 
     const surfaces = [
       "conflicts",
@@ -68,10 +72,10 @@ describe("GovernancePage", () => {
     const ctas = surfaces.map((surface) => surface.lastElementChild?.textContent?.trim());
 
     expect(ctas).toEqual([
-      "Review 2 open conflicts",
-      "Review 2 pending inputs",
-      "Review 2 pending changes",
-      "Inspect 2 overdue decisions",
+      "Review conflicts",
+      "Review inputs",
+      "Review changes",
+      "Inspect decisions",
       "Inspect the breaker",
       "Review model validation",
     ]);
@@ -86,7 +90,7 @@ describe("GovernancePage", () => {
   it("shows the query total, not the page length, when the queue is longer than one page", async () => {
     mocks.totals["status=open"] = 250;
     render(<GovernancePage />);
-    await waitFor(() => expect(screen.getByTestId("governance-surface-conflicts")).toHaveTextContent("250 open"));
+    await waitFor(() => expect(screen.getByTestId("governance-summary")).toHaveTextContent("Open conflicts250"));
     mocks.totals["status=open"] = 2;
   });
 

@@ -1,4 +1,4 @@
--- 020: one copy of a file per plant, not one across both (red team round 4, batch 4).
+-- 020: one copy of a file per plant, not one across both.
 -- NOT APPLIED to the live tables. Owner's call: docs/status.md, Open work.
 -- Plain PostgreSQL: DSQL takes one schema change at a time and no BEGIN/COMMIT around them, so adapt it first.
 --

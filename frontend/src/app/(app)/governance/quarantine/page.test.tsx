@@ -72,7 +72,7 @@ describe("QuarantinePage", () => {
 
     await waitFor(() => expect(screen.getByText("Quarantine is clear.")).toBeInTheDocument());
     expect(screen.getByTestId("quarantine-workspace")).toHaveClass("max-w-[1400px]");
-    expect(screen.getByTestId("quarantine-summary")).toHaveTextContent("Pending0");
+    expect(screen.getByTestId("quarantine-summary")).toHaveTextContent("Overdue0");
   });
 
   it("offers the demo account no actions on a real item, and its own on a showcase one", async () => {

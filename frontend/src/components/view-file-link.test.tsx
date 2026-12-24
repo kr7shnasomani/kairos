@@ -15,7 +15,7 @@ describe("ViewFileLink", () => {
     vi.unstubAllGlobals();
   });
 
-  // Red team 2026-11-30: brief evidence linked the authenticated vault URL (always a 400), and a
+  // Brief evidence linked the authenticated vault URL (always a 400), and a
   // window.open after an await is blocked as a popup on Safari and iOS.
   it("opens the tab inside the click, then points it at a signed URL", async () => {
     const tab = { opener: {}, location: { href: "" }, close: vi.fn() };

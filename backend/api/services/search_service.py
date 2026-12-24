@@ -175,7 +175,7 @@ class SearchService:
                 for hits in (qdrant_raw, quarantine_raw)
             )
             artifact_ids = partition_test_artifacts(rows)
-            # Review C8: the text searches ignore `as_of`, so a question "as of 2024" could cite a 2025
+            # The text searches ignore `as_of`, so a question "as of 2024" could cite a 2025
             # bulletin. Time-travel drops documents whose own date (`documents.occurred_at`) is after
             # it. An undated document is kept: unknown is not "later".
             later_ids: set[str] = set()

@@ -26,10 +26,13 @@ function contextDetails(item: QuarantineItem): Array<[label: string, value: Reac
   const ctx = item.session_context ?? {};
   const entity = (ctx.entity && typeof ctx.entity === "object" ? ctx.entity : {}) as Record<string, unknown>;
   const doc = text(ctx.document_id) ?? text(ctx.source_document_id);
+  const recorded = item.input_type === "voice_note" ? text(ctx.recorded_at) : null;
   const rows: Array<[string, React.ReactNode | null]> = [
+    // A note recorded without a signal arrives later, and the reviewer needs to know when it was seen.
+    ["Recorded (phone clock)", recorded && <span className="tabular-nums">{relativeTime(recorded)}</span>],
     ["Reason", text(ctx.reason) && capitalize(String(ctx.reason))],
     ["Source document", doc && (
-      <Link href={`/documents/${encodeURIComponent(doc)}`} className="font-mono text-accent hover:underline">{doc}</Link>
+      <Link href={`/documents/${encodeURIComponent(doc)}`} className="font-mono text-link hover:underline">{doc}</Link>
     )],
     ["Extracted tag", text(entity.text) && <span className="font-mono">{text(entity.text)}</span>],
     ["Extraction confidence", ratio(entity.confidence)],
@@ -78,7 +81,7 @@ function ContentBody({ item }: { item: QuarantineItem }) {
     <div>
       <p className={cn("whitespace-pre-wrap break-words text-body leading-relaxed text-ink", long && !expanded && "line-clamp-6")}>{body}</p>
       {long && (
-        <button type="button" onClick={() => setExpanded((v) => !v)} className="mt-1 min-h-11 text-caption font-medium text-accent hover:underline sm:min-h-0">
+        <button type="button" onClick={() => setExpanded((v) => !v)} className="mt-1 min-h-11 text-caption font-medium text-link hover:underline sm:min-h-0">
           {expanded ? "Show less" : "Show all"}
         </button>
       )}

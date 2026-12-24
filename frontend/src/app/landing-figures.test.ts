@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -34,18 +34,18 @@ describe("landing eval figures match the benchmark of record", () => {
   });
 });
 
-/** A hand-exported mermaid SVG carries width="100%" and no height, so the landing's
- *  <img> collapses to 0x0 and the System panel renders blank. */
-describe("system-design diagrams carry an intrinsic size", () => {
-  const page = readFileSync(join(process.cwd(), "src", "app", "page.tsx"), "utf8");
-  const srcs = [...page.matchAll(/src: "(\/diagrams\/[a-z]+\.svg)"/g)].map((m) => m[1]);
+/** A hand-exported mermaid SVG carries width="100%" and no height, so its <img> on
+ *  the public docs page collapses to 0x0 and the diagram renders blank. */
+describe("system diagrams carry an intrinsic size", () => {
+  const dir = join(process.cwd(), "public", "diagrams");
+  const srcs = readdirSync(dir).filter((f) => f.endsWith(".svg"));
 
   it("finds the seven diagrams", () => {
     expect(srcs).toHaveLength(7);
   });
 
   it.each(srcs)("%s has a pixel width and height (tools/render_diagrams.sh --stamp-only)", (src) => {
-    const svg = readFileSync(join(process.cwd(), "public", src), "utf8");
+    const svg = readFileSync(join(dir, src), "utf8");
     expect(svg).toMatch(/^<svg[^>]* width="\d+" height="\d+"/);
   });
 });

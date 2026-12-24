@@ -9,7 +9,7 @@ import { Modal, StatusBadge, Button, PageHeader, BackLink } from "@/components/u
 import { fmtRelTime } from "@/lib/format";
 import { STATE_META, STATES, toneToken } from "./_components/state-meta";
 
-import { Skeleton, Spinner } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 
 export default function PlantStatePage() {
   const [current, setCurrent] = useState<PlantState | null>(null);
@@ -67,6 +67,7 @@ export default function PlantStatePage() {
 
       <PageHeader className="mt-4" title="Plant Operating State" info="Sets the operating state for this site, which decides which briefs reach its operators. Every change is logged, and only another change reverses it." />
 
+      {!current && !failed ? <RouteSkeleton body /> : (
       <div data-testid="plant-state-layout" className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
         <div data-testid="plant-state-control" className="min-w-0 space-y-5">
       {/* Current state — tone-coded banner */}
@@ -88,14 +89,10 @@ export default function PlantStatePage() {
                 : "Site default"}
             </span>
           </div>
-        ) : failed ? (
+        ) : (
           <div className="mt-3 flex items-center gap-3">
             <span className="text-body text-muted">Couldn&apos;t load the current state.</span>
             <Button onClick={() => setReload((r) => r + 1)}>Retry</Button>
-          </div>
-        ) : (
-          <div className="mt-3 flex items-center gap-2">
-            <Spinner label="Loading the current state" />
           </div>
         )}
       </section>
@@ -169,7 +166,7 @@ export default function PlantStatePage() {
 
         <aside data-testid="plant-state-context" className="rounded-xl border border-line bg-surface p-4 shadow-sm lg:sticky lg:top-6">
           <p className="text-label font-bold uppercase tracking-[0.1em] text-muted">Site scope</p>
-          {siteName || failed ? <p className="mt-1 text-title font-semibold">{siteName ?? "Unavailable"}</p> : <Skeleton className="mt-2 h-5 w-40" />}
+          <p className="mt-1 text-title font-semibold">{siteName ?? "Unavailable"}</p>
           {current?.site_name && <p className="text-label tabular-nums text-muted">{siteId}</p>}
           <div className="mt-4 border-t border-line pt-4">
             <p className="text-label font-semibold text-ink">Operational impact</p>
@@ -181,6 +178,7 @@ export default function PlantStatePage() {
           </div>
         </aside>
       </div>
+      )}
 
       {/* Confirm modal */}
       {confirming && selected && (

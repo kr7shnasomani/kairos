@@ -6,6 +6,7 @@ import { Analytics } from "./_landing/analytics";
 import { DemoPlayer } from "./_landing/demo-player";
 import { Reveal, TabButton, TabGroup, TabPanel } from "./_landing/tabs";
 import { HeroVisual } from "./_landing/hero-visual";
+import { SystemMap } from "./_landing/system-map";
 import { AssetsMock, BriefsMock, ComplianceMock, CopilotMock, FieldMock, GovernanceMock, IngestionMock, RcaMock } from "./_landing/mocks";
 import { GithubIcon, TechTile, YoutubeIcon, techStack } from "./_landing/tech";
 import { GITHUB_URL } from "@/lib/utils";
@@ -206,92 +207,6 @@ const capabilities: {
     eyebrow: "Field capture",
     title: "Capture that survives a dead zone",
     body: "Voice notes are transcribed, tagged to an asset or work order, and held on the device until there is signal. A technician never loses a finding to a dead zone.",
-  },
-];
-
-/** System-design diagram. Rendered from `docs/DIAGRAMS.md` to static SVG in
- *  `public/diagrams/` by `tools/render_diagrams.sh`. Deliberately not a runtime
- *  mermaid dependency: seven fixed pictures that only change when that file changes
- *  do not justify shipping a renderer to every visitor. */
-function SystemDiagramImage({ src, alt }: { src: string; alt: string }) {
-  // A link to the SVG itself: scaled into the panel the larger diagrams render their labels at
-  // about 5 px, and there was no way to read them at natural size.
-  return (
-    <a href={src} target="_blank" rel="noopener noreferrer" aria-label={`Open the diagram full size: ${alt}`} className="block lg:h-full">
-    {/* eslint-disable-next-line @next/next/no-img-element -- a static vector, which
-       next/image can neither resize nor re-encode; it would add a wrapper and nothing else. */}
-    <img
-      src={src}
-      alt={alt}
-      /* Width is the only cap, and it never upscales. A max-height would bind first on
-         the tall diagrams and shrink them further while leaving the panel empty either
-         side; scaling a narrow one up to fill would render its labels at twice the size
-         of the next tab's. Each file carries an explicit width and height, so the box is
-         reserved before the SVG arrives.
-
-         Below lg the card is only a few hundred px wide, narrow enough that fitting a
-         plant architecture into it does not make it readable, only small. So the diagram
-         keeps its natural width there and the panel scrolls instead.
-         Not lazy: only the active tab's diagram is ever in the DOM. */
-      decoding="async"
-      className="mx-auto h-auto w-auto max-w-none object-contain lg:max-h-full lg:max-w-full"
-    />
-    </a>
-  );
-}
-
-/**
- * The system-design tabs. The card shows the diagram alone, so `alt` is its only
- * accessible representation, so it states what the picture shows rather than naming
- * the file, and is the one place a screen reader gets this content at all.
- */
-const systemDesign: {
-  id: string;
-  name: string;
-  src: string;
-  alt: string;
-}[] = [
-  {
-    id: "overview",
-    name: "Overview",
-    src: "/diagrams/overview.svg",
-    alt: "End-to-end architecture: point of action, application core, async orchestration, intelligence services, knowledge stores and the model plane, with the human-authority gate.",
-  },
-  {
-    id: "client",
-    name: "Point of action",
-    src: "/diagrams/client.svg",
-    alt: "Point of action: a role-gated app shell over every page, field surfaces with an offline write queue, and the desktop workspace.",
-  },
-  {
-    id: "core",
-    name: "Application core",
-    src: "/diagrams/core.svg",
-    alt: "Application core: telemetry, rate limit and fail-closed OPA authorization, then token and site-scope checks, then the routers.",
-  },
-  {
-    id: "orch",
-    name: "Async orchestration",
-    src: "/diagrams/orch.svg",
-    alt: "Async orchestration: the durable Temporal ingestion pipeline, six Celery queues, the Go OT connector, and plant events passing through the EEMUA push governor.",
-  },
-  {
-    id: "svc",
-    name: "Intelligence services",
-    src: "/diagrams/svc.svg",
-    alt: "Intelligence services: perception feeding hybrid retrieval, a two-pass safety gate that either answers with citations or refuses with sources, and a governance layer gated on human authority.",
-  },
-  {
-    id: "data",
-    name: "Knowledge & data",
-    src: "/diagrams/data.svg",
-    alt: "Knowledge and data stores: the Neo4j temporal graph, Qdrant vectors, Elasticsearch exact match, and the tables, files and logins on AWS.",
-  },
-  {
-    id: "ext",
-    name: "Model plane",
-    src: "/diagrams/ext.svg",
-    alt: "Model plane: the Nebius Token Factory to NVIDIA NIM to OpenRouter to Gemini to Ollama synthesis cascade, plus the OCR, NER, speech and embedding task models.",
   },
 ];
 
@@ -954,79 +869,23 @@ export default function Home() {
               </TabGroup>
       </section>
 
-      {/* ── System design: the capabilities layout, mirrored ─────────────── */}
-      {/* Same split as Capabilities, a tab list beside a composite card whose
-          media panel sits above its copy, but flipped so that the card is on the
-          left and the heading, intro and tabs are right-aligned on the right.
-          A dark section, so lp-frame--dark: without it the side rails render in
-          the light hairline colour against black. */}
+      {/* ── System design: one map of the whole system ─────────────────── */}
+      {/* A dark section, so lp-frame--dark: without it the side rails render in the light hairline
+          colour against black. */}
       <section id="system" className="bg-(--lp-dark) text-white">
-        <TabGroup>
-        <div className="lp-frame lp-frame--dark relative grid grid-cols-[minmax(0,1fr)] gap-10 px-4 py-16 sm:gap-14 sm:px-6 sm:py-24 lg:grid-cols-[1.35fr_1fr]">
-          {/* The card is the diagram, nothing else. White edge to edge, padding
-              included: these diagrams are drawn in a palette built for a white
-              ground, and a white plate floating inside a dark panel framed them
-              twice. The border is kept only so lp-card's hover can turn it accent. */}
-          {/* From lg the white panel is taken out of flow (absolute inset-0), which
-              is what keeps the card the same height as the tab list beside it. In
-              flow, a tall diagram would drive the grid row and the card would run
-              past the last tab; out of flow it contributes no height, so the row is
-              sized by the tabs alone, and the card, being a grid item and so stretched
-              by default, fills exactly that. The diagram then fits inside via
-              max-h-full rather than setting the height itself.
-
-              Below lg the columns stack, there is no sibling to match, and the panel
-              goes back in flow on its own min-height. */}
-          <div id="system-panel" data-reveal className="lp-card relative flex flex-col border border-(--lp-dark-line)">
-            <Ticks solid bottom />
-            {systemDesign.map((item, index) => (
-              <TabPanel
-                key={item.id}
-                index={index}
-                className="lp-swap flex min-h-[420px] flex-1 items-center justify-center overflow-x-auto bg-white p-4 sm:min-h-[520px] sm:p-6 lg:absolute lg:inset-0 lg:min-h-0"
-              >
-                <SystemDiagramImage src={item.src} alt={item.alt} />
-              </TabPanel>
-            ))}
-          </div>
-
-          {/* order-first below lg so the heading still introduces the card on a
-              phone, rather than arriving underneath it. */}
-          <div data-reveal className="order-first flex flex-col items-start text-left lg:order-last lg:items-end lg:text-right">
+        <div data-reveal className="lp-frame lp-frame--dark px-4 py-16 sm:px-6 sm:py-24">
+          <SystemMap>
             <Eyebrow>System design</Eyebrow>
             <h2 className="mt-6 text-[30px] text-white sm:text-[44px]">
-              Thirteen layers,{" "}<br />one <Box fill>path through.</Box>
+              See how Kairos works,{" "}<br />
+              <Box fill>end to end.</Box>
             </h2>
-            <p className="mt-6 max-w-md text-[16px] leading-6 text-(--lp-dark-muted)">
-              A document goes in at one end and comes out as an answer someone can act on. The
-              thirteen layers are grouped into the seven diagrams below; open one full size to read it.
+            <p className="mt-6 max-w-2xl text-[16px] leading-6 text-(--lp-dark-muted)">
+              Pick a feature and follow its path. As the path reaches each part, that part opens
+              to show the steps inside it. Select any part to open it yourself.
             </p>
-
-            <div className="mt-10 w-full">
-              {systemDesign.map((item, index) => (
-                  <TabButton
-                    key={item.id}
-                    index={index}
-                    panelId="system-panel"
-                    className="relative block w-full border-b border-(--lp-dark-line) py-4 pr-3 text-left lg:text-right"
-                  >
-                    {/* Mirror of the Capabilities tab, on dark tokens: at 20px
-                        this is not "large text", but --lp-accent clears 4.5:1
-                        against --lp-dark, so it qualifies here where it would
-                        not on the light band. */}
-                    <span className="lp-display text-[20px] text-(--lp-dark-muted) transition-colors duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[on=false]:hover:font-medium group-data-[on=false]:hover:text-white group-data-[on=true]:font-medium group-data-[on=true]:text-(--lp-accent)">
-                      {item.name}
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      className="absolute -bottom-px left-0 h-0.5 w-0 bg-(--lp-accent) lg:left-auto lg:right-0 transition-all duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] group-data-[on=true]:w-4/5"
-                    />
-                  </TabButton>
-              ))}
-            </div>
-          </div>
+          </SystemMap>
         </div>
-              </TabGroup>
       </section>
 
       {/* ── Use cases: full-bleed tab bar over a media panel ───────────── */}

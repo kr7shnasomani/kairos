@@ -84,7 +84,7 @@ function PaletteDialog({ onClose, items }: { onClose: () => void; items: Palette
             aria-expanded="true"
             aria-controls={listId}
             aria-activedescendant={results[active] ? `${listId}-${active}` : undefined}
-            className="h-11 w-full bg-transparent text-body outline-none placeholder:text-muted"
+            className="h-11 w-full bg-transparent text-body outline-none"
           />
           <kbd className="shrink-0 rounded border border-line bg-surface-2 px-1.5 py-0.5 text-micro text-muted">esc</kbd>
         </div>

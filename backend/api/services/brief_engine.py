@@ -573,6 +573,7 @@ class BriefEngine:
             )
             if stored.data:
                 log.info("brief_engine.already_stored", brief_id=brief.brief_id)
+                await self._match_hold(brief)
                 return await self._publish(brief, redis)
 
         if brief.asset_id and brief.priority != "critical":
@@ -626,7 +627,19 @@ class BriefEngine:
         await asyncio.to_thread(
             lambda: self.db.table("briefs").insert(row).execute()
         )
+        await self._match_hold(brief)
         return await self._publish(brief, redis)
+
+    async def _match_hold(self, brief: Brief) -> None:
+        """Hold or release a stored brief to match its asset's deviation flags. One raised or resolved while the
+        brief was being written could not reach it. Ends on a look that changes nothing: any later change reaches it."""
+        def changed() -> bool:
+            held = raised_deviation_open(self.db, brief.asset_id)
+            return bool(self.db.table("briefs").update({"delivery_frozen": held})
+                        .eq("brief_id", brief.brief_id).eq("delivery_frozen", not held).execute().data)
+
+        while brief.asset_id and await asyncio.to_thread(changed):
+            pass
 
     async def _publish(self, brief: Brief, redis) -> str:
         # Phase gate (Layer 12). Proactive *push* is the Phase 3 capability — before that the

@@ -371,7 +371,7 @@ async def _server_evidence(
 
     All three are produced here, never read from the request body. The gate used to take the
     caller's `context` (with its `authority_level` and `confidence`) and `query_category` at face
-    value, so any signed-in role could clear it with a made-up document (security review H4). The
+    value, so any signed-in role could clear it with a made-up document. The
     request's `context` and `query_category` are accepted for compatibility and ignored.
     """
     as_of = parse_as_of(payload.as_of)
@@ -463,8 +463,8 @@ async def _record_synthesis(
     """The step every answer owes, however it was delivered: MoC disclosure and an audit row.
 
     Shared by `POST /synthesize` and its stream. The stream once had neither, so every Copilot
-    answer, safety-critical ones included, went unaudited and carried no pending-MoC warning
-    (security review M3). Returns the pending-MoC warnings for the response.
+    answer, safety-critical ones included, went unaudited and carried no pending-MoC warning.
+    Returns the pending-MoC warnings for the response.
     """
     sources = body.get("sources", []) or []
     pending_moc = await pending_moc_warnings(db, disclosed_sources(query, body, aliases))
@@ -685,7 +685,7 @@ async def generate_rca_pack(
         neo4j_future, db_future, asset_future
     )
 
-    # Site boundary (security review M8). Everything above is keyed by asset id alone, so without
+    # Site boundary. Everything above is keyed by asset id alone, so without
     # this check a caller at one site reads another site's timeline, events and documents by naming
     # the asset. An asset with no registry row has no site to compare, which fails closed for
     # non-admins; `site_scope` already 403s an account that has no site and lets admin through.

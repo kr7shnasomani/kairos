@@ -12,7 +12,7 @@ import type { AssetCoverage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
-import { TableSkeleton } from "@/components/skeleton";
+import { RouteSkeleton } from "@/components/route-skeleton";
 
 // DataTable constrains its row to Record<string, unknown>; a plain interface has no
 // index signature. Same shape, same fields -- see audit/page.tsx for the precedent.
@@ -79,6 +79,7 @@ export default function CoveragePage() {
       {
         key: "asset_id",
         label: "Asset",
+        className: "w-[28%]",
         sortValue: (r) => r.asset_id,
         render: (r) => (
           <>
@@ -134,7 +135,7 @@ export default function CoveragePage() {
       />
 
       {state.status === "loading" && (
-        <div className="mt-6" role="status" aria-label="Loading coverage"><TableSkeleton rows={8} cols={6} /></div>
+        <RouteSkeleton body />
       )}
 
       {state.status === "error" && (
@@ -206,7 +207,7 @@ export default function CoveragePage() {
                     placeholder="Find an asset by ID or name"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-muted"
+                    className="min-w-0 flex-1 bg-transparent text-body outline-none"
                   />
                   {query && (
                     <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="-mr-1 grid size-7 shrink-0 place-items-center rounded text-muted hover:bg-surface-2 hover:text-ink">

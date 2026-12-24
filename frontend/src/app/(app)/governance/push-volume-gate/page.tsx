@@ -110,7 +110,7 @@ function PushVolumeGateView() {
               sub={gate ? `Last ${gate.window_days} days${gate.exempt_briefs ? `, ${gate.exempt_briefs} exempt` : ""}` : undefined}
               loading={loading}
             />
-            <KpiCard label="Peak per operator" value={gate ? `${gate.peak_per_operator_per_hour}/h` : null} sub={gate ? `Ceiling ${gate.ceiling_per_operator_per_hour}/h` : undefined} tone={gate && gate.peak_per_operator_per_hour > gate.ceiling_per_operator_per_hour ? "danger" : "neutral"} loading={loading} />
+            <KpiCard label="Peak per operator" value={gate ? `${gate.peak_per_operator_per_hour}/h` : null} tone={gate && gate.peak_per_operator_per_hour > gate.ceiling_per_operator_per_hour ? "danger" : "neutral"} loading={loading} />
             <KpiCard label="Breaching hours" value={gate?.breach_count} tone={gate?.breach_count ? "danger" : "neutral"} loading={loading} />
             <KpiCard label="Ceiling" value={gate ? `${gate.ceiling_per_operator_per_hour}/h` : null} sub="Permit and critical briefs exempt" loading={loading} />
           </div>
@@ -145,7 +145,7 @@ function PushVolumeGateView() {
                   )}
                 </div>
               }
-              loading={loading}
+              loading={loading} loadingRow={53} loadingRows={4}
               emptyState={<EmptyState message={`No briefs in the last ${days} days.`} action={{ label: "Open briefs", href: "/briefs" }} />}
             />
           </div>

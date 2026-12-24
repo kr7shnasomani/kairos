@@ -55,10 +55,10 @@ CREATE TABLE IF NOT EXISTS documents (
     vault_url       TEXT,
     status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'archived', 'disputed')),
     version_chain   TEXT REFERENCES documents(document_id),
-    occurred_at     TIMESTAMPTZ,                          -- migration 009
+    occurred_at     TIMESTAMPTZ,
     ingested_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     ingested_by     TEXT NOT NULL,
-    -- migration 017 — Layer 2: the IAM-derived permission tags each artifact is specified to
+    -- Layer 2: the IAM-derived permission tags each artifact is specified to
     -- receive on ingestion. {site_id, required_action, classification, ingested_by, derived_from}
     access_tags     JSONB NOT NULL DEFAULT '{}'::jsonb
 );
@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS extraction_jobs (
     graph_edges     INTEGER,
     review_pending  INTEGER NOT NULL DEFAULT 0,
     error           TEXT,
-    timestamp_drift_detected BOOLEAN NOT NULL DEFAULT FALSE,   -- migration 009
+    timestamp_drift_detected BOOLEAN NOT NULL DEFAULT FALSE,
     started_at      TIMESTAMPTZ,
     completed_at    TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -103,8 +103,8 @@ CREATE TABLE IF NOT EXISTS operational_events (
     occurred_at       TIMESTAMPTZ NOT NULL,
     received_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     redis_stream_id   TEXT,
-    compound_event_id UUID,                                -- migration 010
-    event_subtype     TEXT                                 -- migration 012
+    compound_event_id UUID,
+    event_subtype     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_type     ON operational_events(event_type);
 CREATE INDEX IF NOT EXISTS idx_events_asset    ON operational_events(asset_id);
@@ -121,14 +121,14 @@ CREATE TABLE IF NOT EXISTS briefs (
     priority           TEXT NOT NULL DEFAULT 'normal',
     headline           TEXT NOT NULL,
     body               TEXT NOT NULL,
-    action_items       JSONB NOT NULL DEFAULT '[]',        -- migration 003
-    warnings           JSONB NOT NULL DEFAULT '[]',        -- migration 003
-    quarantine_flags   JSONB NOT NULL DEFAULT '[]',        -- migration 003
+    action_items       JSONB NOT NULL DEFAULT '[]',
+    warnings           JSONB NOT NULL DEFAULT '[]',
+    quarantine_flags   JSONB NOT NULL DEFAULT '[]',
     sources            JSONB NOT NULL DEFAULT '[]',
     confidence         NUMERIC(4,3),
-    work_order_id      TEXT,                               -- migration 003
-    ptw_id             TEXT,                               -- migration 003
-    delivery_frozen    BOOLEAN NOT NULL DEFAULT FALSE,     -- migration 008
+    work_order_id      TEXT,
+    ptw_id             TEXT,
+    delivery_frozen    BOOLEAN NOT NULL DEFAULT FALSE,
     requires_countersignature BOOLEAN NOT NULL DEFAULT FALSE,
     delivered_at       TIMESTAMPTZ,
     acknowledged_at    TIMESTAMPTZ,
@@ -164,8 +164,8 @@ CREATE TABLE IF NOT EXISTS knowledge_conflicts (
     severity     TEXT NOT NULL,
     status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'pending_moc', 'resolved')),
     sla_deadline TIMESTAMPTZ,
-    escalated_at TIMESTAMPTZ,                              -- migration 015
-    escalated_to TEXT,                                     -- migration 015
+    escalated_at TIMESTAMPTZ,
+    escalated_to TEXT,
     resolved_by  TEXT,
     resolved_at  TIMESTAMPTZ,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -187,8 +187,8 @@ CREATE TABLE IF NOT EXISTS quarantine_items (
     reviewed_at     TIMESTAMPTZ,
     work_order_id   TEXT,
     session_context JSONB DEFAULT '{}',
-    sla_due_at      TIMESTAMPTZ DEFAULT (NOW() + INTERVAL '5 days'),   -- migration 015
-    escalated_at    TIMESTAMPTZ                                        -- migration 015
+    sla_due_at      TIMESTAMPTZ DEFAULT (NOW() + INTERVAL '5 days'),
+    escalated_at    TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_quarantine_status ON quarantine_items(review_status);
 CREATE INDEX IF NOT EXISTS idx_quarantine_asset  ON quarantine_items(asset_id);
@@ -224,7 +224,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_audit_entity    ON audit_log(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp DESC);
 
--- ── Elicitation sessions (Layer 9, migration 005) ───────────────────────────
+-- ── Elicitation sessions (Layer 9) ──────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS elicitation_sessions (
     session_id    UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     work_order_id TEXT NOT NULL,
@@ -237,7 +237,7 @@ CREATE TABLE IF NOT EXISTS elicitation_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_elicitation_wo ON elicitation_sessions(work_order_id);
 
--- ── NER active-learning annotations (Layer 3, migration 006) ────────────────
+-- ── NER active-learning annotations (Layer 3) ───────────────────────────────
 CREATE TABLE IF NOT EXISTS ner_annotations (
     id             UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     document_id    TEXT NOT NULL REFERENCES documents(document_id),
@@ -254,7 +254,7 @@ CREATE INDEX IF NOT EXISTS idx_ner_document ON ner_annotations(document_id);
 CREATE INDEX IF NOT EXISTS idx_ner_created  ON ner_annotations(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ner_wrong    ON ner_annotations(corrected_type) WHERE is_correct = FALSE;
 
--- ── SPC circuit breaker (Layer 7, migration 007) ────────────────────────────
+-- ── SPC circuit breaker (Layer 7) ───────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS extraction_overrides (
     id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     asset_class   TEXT NOT NULL,
@@ -264,7 +264,7 @@ CREATE TABLE IF NOT EXISTS extraction_overrides (
 );
 CREATE INDEX IF NOT EXISTS idx_overrides_class ON extraction_overrides(asset_class, created_at DESC);
 
--- ── Plant operating state (Layer 8, migration 011) ──────────────────────────
+-- ── Plant operating state (Layer 8) ─────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS plant_operating_states (
     id         UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     site_id    TEXT NOT NULL,
@@ -275,7 +275,7 @@ CREATE TABLE IF NOT EXISTS plant_operating_states (
 );
 CREATE INDEX IF NOT EXISTS idx_plant_state_site ON plant_operating_states(site_id, set_at DESC);
 
--- ── Layer 0 validation corpus (migration 014) ───────────────────────────────
+-- ── Layer 0 validation corpus ───────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS validation_corpus (
     id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     document_id TEXT NOT NULL,
@@ -290,7 +290,7 @@ CREATE TABLE IF NOT EXISTS validation_corpus (
 CREATE INDEX IF NOT EXISTS idx_corpus_entity   ON validation_corpus(entity_type);
 CREATE INDEX IF NOT EXISTS idx_corpus_document ON validation_corpus(document_id);
 
--- ── Off-boarding interview series (Layer 9 / Flow D, migration 013) ──────────
+-- ── Off-boarding interview series (Layer 9 / Flow D) ─────────────────────────
 CREATE TABLE IF NOT EXISTS offboarding_sessions (
     id                    UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     personnel_id          TEXT NOT NULL,

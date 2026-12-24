@@ -144,7 +144,7 @@ function Interview({
           aria-valuemax={questions.length}
           aria-valuenow={answeredCount}
         >
-          <div className="h-full bg-accent transition-[width] duration-300 ease-out" style={{ width: `${answeredPct}%` }} />
+          <div className="h-full bg-(--chart-info) transition-[width] duration-300 ease-out" style={{ width: `${answeredPct}%` }} />
         </div>
         <p className="mt-3 text-label text-muted">The answers go to the review queue, where an engineer verifies them before promotion.</p>
       </div>
@@ -333,7 +333,7 @@ export default function OffboardingSessionPage() {
               aria-valuemax={items.length}
               aria-valuenow={completedSessions}
             >
-              <div className="h-full bg-accent transition-[width] duration-300 ease-out" style={{ width: `${programmePct}%` }} />
+              <div className="h-full bg-(--chart-info) transition-[width] duration-300 ease-out" style={{ width: `${programmePct}%` }} />
             </div>
             <p className="mt-1 text-right text-label text-muted"><span className="tabular">{programmePct}%</span> captured</p>
           </div>

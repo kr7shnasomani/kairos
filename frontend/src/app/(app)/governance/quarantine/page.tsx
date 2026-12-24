@@ -60,7 +60,7 @@ function QuarantineWorkspace() {
 
   const hasData = state.status === "live";
   // Counts only from a live list; a failed or loading list shows the tab names alone.
-  const live = (n: number) => (hasData ? n : undefined);
+  const live = (n: number) => (hasData ? n : loading ? null : undefined);
 
   const [nowMs, setNowMs] = useState(0);
   useEffect(() => {
@@ -132,7 +132,6 @@ function QuarantineWorkspace() {
         {(loading || hasData) && <QueuePills
           loading={loading}
           pills={[
-            { key: "pending", label: "Pending", value: counts.pending },
             { key: "overdue", label: "Overdue", value: counts.overdue, tone: "danger" },
             { key: "disputed", label: "Disputed", value: counts.disputed },
             { key: "promoted", label: "Promoted", value: counts.promoted },
@@ -191,7 +190,7 @@ function QuarantineWorkspace() {
             // The default floor counts the columns a phone hides, so the table still scrolled sideways.
             minWidth={340}
             pageSize={25}
-            loading={loading}
+            loading={loading} loadingRows={14}
             onRowClick={(r) => setPanelId(r.item_id)}
             emptyState={<EmptyState message="No items match the current filters." />}
           />

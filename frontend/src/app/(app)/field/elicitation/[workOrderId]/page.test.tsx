@@ -5,7 +5,7 @@ import { enqueueWrite } from "@/lib/idb";
 import ElicitationPage from "./page";
 
 const params = vi.hoisted(() => ({ workOrderId: "WO-118" }));
-vi.mock("next/navigation", () => ({ useParams: () => params }));
+vi.mock("next/navigation", () => ({ useParams: () => params, usePathname: () => "/field/elicitation/WO-1" }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   getToken: () => null,

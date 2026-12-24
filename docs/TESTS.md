@@ -49,7 +49,7 @@ The first line of each test file says what it covers. Where to look first:
 
 ## Add a test
 
-**Backend.** Put the file in `tests/` and its path in [`tests/unit.txt`](../tests/unit.txt), the only list of unit tests. A test that needs the stack goes in the short list in
+**Backend.** Put the file in `tests/` and its path in [`tests/unit.txt`](../tests/unit.txt), the only list of unit tests. Name it after what it checks. A stand-in that two files need goes in `tests/fakes.py`. A test that needs the stack goes in the short list in
 `tests/test_sec_infra.py` instead. A file in neither fails the build.
 
 - Say what it covers in the first line.

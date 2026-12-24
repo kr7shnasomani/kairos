@@ -123,7 +123,7 @@ export function Composer({
           }}
           placeholder="Ask about an asset…"
           maxLength={2000}
-          className="max-h-32 min-h-11 min-w-0 flex-1 resize-none self-stretch bg-transparent py-2.5 text-sm leading-6 outline-none placeholder:text-muted"
+          className="max-h-32 min-h-11 min-w-0 flex-1 resize-none self-stretch bg-transparent py-2.5 text-sm leading-6 outline-none"
           aria-label="Ask the copilot"
         />
 

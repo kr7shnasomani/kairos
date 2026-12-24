@@ -96,7 +96,7 @@ def test_engineering_drawings_are_not_handwriting_suspect():
 
 def test_a_pdf_is_not_claimed_native_and_is_unflagged():
     """A PDF takes the native path only with a text layer and OCR when scanned; the path is not
-    stored, so the view says "pdf" instead of labelling every PDF "Native text" (red team 2026-11-30)."""
+    stored, so the view says "pdf" instead of labelling every PDF "Native text"."""
     d = _vault_doc("manual.pdf", "application/pdf", "oem_manual")
     assert d.extraction_path == "pdf"
     assert d.handwriting_suspect is False

@@ -10,7 +10,8 @@ import { useFetch } from "@/lib/use-fetch";
 import { getMe } from "@/lib/auth";
 import { useRole, RESOLVE_ROLES, visibleTo } from "@/components/use-role";
 import { Button, DataTable, EmptyState, FilterTabs, PageHeader, Pager, StatusBadge, Timestamp, statusTone, type TableColumn } from "@/components/ui";
-import { AXIS, ChartContainer, GRID, TOOLTIP } from "@/components/charts";
+import { Skeleton } from "@/components/skeleton";
+import { AXIS, ChartContainer, GRID, LEGEND, TONE_VAR, TOOLTIP } from "@/components/charts";
 import { useReducedMotion } from "@/lib/motion";
 import { plainError, relativeTime } from "@/lib/utils";
 import { label } from "@/lib/labels";
@@ -30,12 +31,12 @@ const rankOf = (p: string) => PRIORITY_RANK[p] ?? 99;
 /** Chart colour comes from the VALUE, never its index in the series. Normal is info blue, the same
  *  tone as its badge in the table; only critical takes danger red. */
 const PRIORITY_FILL: Record<string, string> = {
-  critical: "var(--danger)",
-  high: "var(--caution)",
-  normal: "var(--info)",
-  low: "var(--muted)",
+  critical: TONE_VAR.danger,
+  high: TONE_VAR.caution,
+  normal: TONE_VAR.info,
+  low: TONE_VAR.neutral,
 };
-const priorityFill = (priority: string) => PRIORITY_FILL[priority] ?? "var(--muted)";
+const priorityFill = (priority: string) => PRIORITY_FILL[priority] ?? TONE_VAR.neutral;
 
 // ponytail: first known payload string wins; extend the key list if new event
 // types grow their own summary field.
@@ -158,7 +159,8 @@ function EventsView() {
   const failed = list.status === "error" ? list : summary.status === "error" ? summary : null;
   const events = list.status === "live" ? list.data.items : [];
   const matched = list.status === "live" ? list.data.total : 0;
-  const facets = summary.status === "live" ? summary.data : null;
+  // The tabs keep their last counts while a filter reloads, or the row would collapse on every click.
+  const facets = summary.status === "live" ? summary.data : summary.status === "loading" ? summary.last ?? null : null;
 
   const [siteId, setSiteId] = useState("SITE_001");
   const [userId, setUserId] = useState("dev-user");
@@ -166,9 +168,9 @@ function EventsView() {
   useEffect(() => { getMe().then((u) => { if (u) { setSiteId(u.site_id); setUserId(u.user_id); } }); }, []);
 
   // A selected tab stays even when the other filters leave it at zero, so it can be cleared.
-  const withSelected = (counts: Record<string, number | undefined>, selected: string) =>
+  const withSelected = (counts: Record<string, number | null | undefined>, selected: string) =>
     selected && !(selected in counts) ? { ...counts, [selected]: 0 } : counts;
-  const priorityCounts = withSelected(facets?.by_priority ?? {}, priorityFilter);
+  const priorityCounts: Record<string, number | null | undefined> = withSelected(facets?.by_priority ?? (summary.status === "loading" ? { critical: null, high: null, normal: null, low: null } : {}), priorityFilter);
   const typeCounts = withSelected(facets?.by_type ?? {}, typeFilter);
   const priorities = Object.keys(priorityCounts).sort((a, b) => rankOf(a) - rankOf(b));
   const types = Object.keys(typeCounts).sort((a, b) => label(a).localeCompare(label(b)));
@@ -210,15 +212,15 @@ function EventsView() {
               active={priorityFilter}
               onChange={(p) => setParams({ priority: p })}
             />
-            <FilterTabs
+            {!facets && summary.status === "loading" ? <Skeleton className="h-9 w-28" /> : <FilterTabs
               label="Event type"
               tabs={[{ key: "", label: "All types" }, ...types.map((t) => ({ key: t, label: label(t), count: typeCounts[t] }))]}
               active={typeFilter}
               onChange={(t) => setParams({ type: t })}
-            />
+            />}
             <label className="flex h-9 min-w-[290px] flex-1 items-center gap-2 rounded-lg border border-line bg-surface px-3 focus-within:border-accent sm:max-w-[340px]">
               <Icon name="magnifying-glass" size={16} className="shrink-0 text-muted" />
-              <input type="text" aria-label="Search events" placeholder="Search description, asset or ID" value={search} onChange={(e) => setSearch(e.target.value)} className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-muted" />
+              <input type="text" aria-label="Search events" placeholder="Search description, asset or ID" value={search} onChange={(e) => setSearch(e.target.value)} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
               {search && (
                 <button type="button" aria-label="Clear search" onClick={() => { setSearch(""); setParams({ q: "" }); }} className="-mr-1 grid size-7 shrink-0 place-items-center rounded text-muted hover:bg-surface-2 hover:text-ink">
                   <Icon name="x" size={14} />
@@ -241,11 +243,8 @@ function EventsView() {
               <YAxis {...AXIS} width={32} allowDecimals={false} tickCount={5} interval={0} />
               <Tooltip {...TOOLTIP} cursor={{ fill: "var(--surface-2)" }} />
               <Legend
-                iconType="circle"
-                iconSize={8}
+                {...LEGEND}
                 itemSorter={(item) => rankOf(String(item.dataKey))}
-                formatter={(value) => <span className="text-muted">{value}</span>}
-                wrapperStyle={{ fontSize: 11 }}
               />
               {[...series].reverse().map((p) => (
                 <Bar key={p} dataKey={p} name={label(p)} stackId="volume" fill={priorityFill(p)} isAnimationActive={!reduced} />
@@ -258,13 +257,8 @@ function EventsView() {
               columns={COLUMNS}
               rows={events}
               keyFn={(r) => r.event_id}
-              loading={list.status === "loading"}
+              loading={list.status === "loading"} loadingRow={56}
               minWidth={340}
-              toolbar={
-                <p className="tabular min-h-5 text-caption font-medium text-muted">
-                  {list.status === "live" && facets && (hasFilters ? `${matched} of ${facets.total} events` : `${facets.total} events`)}
-                </p>
-              }
               onRowClick={(r) => router.push(eventHref(r.event_id))}
               emptyState={<EmptyState message={hasFilters ? "No events match these filters." : canEmit ? "No events yet. Emit one to see the flow end to end." : "No operational events recorded."} />}
             />

@@ -109,6 +109,37 @@ describe("service worker page shell", () => {
     expect(await offline("/briefs")).toMatch(/^<html data-saved-at="\d{4}-[^"]+">briefs/);
     expect(await offline("/events")).toContain("You Are Offline");
   });
+
+  it("opens the voice page offline though nobody opened it before, also from a work order", async () => {
+    const sw = load();
+    sw.fetchMock.mockImplementation(async (r: string | Request) =>
+      new Response(r === "/field/voice" ? `<html><script src="/_next/static/a.js"></script>"\\"/_next/static/b.css\\""</html>` : "file"));
+    let done: Promise<unknown> | undefined;
+    sw.handlers.message({ data: { type: "SAVE_PAGE", path: "/field/voice" }, waitUntil: (p: Promise<unknown>) => { done = p; } });
+    await done;
+    expect([...sw.stores.get("kairos-static-v1")!.keys()]).toEqual(["https://app.test/_next/static/a.js", "https://app.test/_next/static/b.css"]);
+
+    sw.fetchMock.mockRejectedValue(new TypeError("offline"));
+    const open = async (path: string) => {
+      const r = new Request(`https://app.test${path}`);
+      Object.defineProperty(r, "mode", { value: "navigate" });
+      let out: Promise<Response> | undefined;
+      sw.handlers.fetch({ request: r, respondWith: (p: Promise<Response>) => { out = p; } });
+      return (await out)!;
+    };
+    expect((await open("/field/voice/WO-1")).headers.get("location")).toBe("https://app.test/field/voice?tag=WO-1");
+    expect((await open("/field/voice/WO&A+1")).headers.get("location")).toBe("https://app.test/field/voice?tag=WO%26A%2B1");
+    expect(await (await open("/field/voice?tag=WO-1")).text()).toContain("/_next/static/a.js");
+
+    // The signal goes halfway through saving a new release: the whole older copy stays.
+    sw.fetchMock.mockImplementation(async (r: string | Request) => {
+      if (r === "/field/voice") return new Response(`<html>new "/_next/static/new.js"</html>`);
+      throw new TypeError("offline");
+    });
+    sw.handlers.message({ data: { type: "SAVE_PAGE", path: "/field/voice" }, waitUntil: (p: Promise<unknown>) => { done = p; } });
+    await done;
+    expect(await sw.stores.get("kairos-shell-v5")!.get("https://app.test/field/voice")!.clone().text()).not.toContain("new.js");
+  });
 });
 
 describe("service worker page data", () => {

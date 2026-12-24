@@ -41,7 +41,7 @@ FOR (o:Organisation) REQUIRE o.org_id IS UNIQUE;
 // Whether the temporal filter can be pushed before expansion is a query-planner
 // question that needs PROFILE against a populated graph, not a DDL change. The
 // single-property edge indexes below are correct and useful regardless of how
-// that lands. See TODO.md §3 (graph query policy).
+// that lands.
 // =============================================================================
 
 // Asset lookup

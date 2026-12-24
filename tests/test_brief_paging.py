@@ -283,7 +283,7 @@ def test_nothing_held_when_the_governor_is_clear():
 
 
 # ---------------------------------------------------------------------------
-# Red-team findings 2026-11-30: acknowledged briefs, permits, the push window
+# Acknowledged briefs, permits, the push window
 # ---------------------------------------------------------------------------
 
 def test_acknowledged_briefs_spend_no_budget_and_are_not_pending():

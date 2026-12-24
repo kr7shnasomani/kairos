@@ -38,24 +38,33 @@ export const TOOLTIP = {
     boxShadow: "0 8px 24px rgb(0 0 0 / 0.35)",
   },
   labelStyle: { color: "var(--muted)", fontWeight: 600 },
+  itemStyle: { color: "var(--ink)" }, // Recharts would write it in the fill colour, too light to read
   // Recharts' default " : " puts a space before the colon.
   separator: ": ",
   cursor: { stroke: "var(--line)" },
 } as const;
 
-/** Series palette — identity colors for multi-series charts, in fixed assignment
- *  order (never cycled; >4 series folds into "Other"). Status tones (danger/
- *  caution/verified) stay reserved for status-encoded charts. */
-export const SERIES = ["var(--accent)", "var(--info)", "var(--verified)", "var(--muted)"] as const;
+/** Shared legend defaults. Spread onto Legend. Recharts writes each name in its fill colour, too light to read. */
+export const LEGEND = {
+  iconType: "circle",
+  iconSize: 8,
+  wrapperStyle: { fontSize: 11 },
+  formatter: (value: string) => <span className="text-muted">{value}</span>,
+} as const;
 
-/** Status/brand tone name → CSS token, for per-item chart coloring. */
+/** Series palette, without the brand orange: on a page it means "act here" or "chosen", never a quantity.
+ *  Identity colors for multi-series charts, in fixed assignment
+ *  order (never cycled; >3 series folds into "Other"). Status tones (danger/
+ *  caution/verified) stay reserved for status-encoded charts. */
+export const SERIES = ["var(--chart-info)", "var(--chart-verified)", "var(--chart-neutral)"] as const;
+
+/** Status tone name → fill token, for per-item chart coloring. Shapes only, never text. */
 export const TONE_VAR = {
-  accent: "var(--accent)",
-  danger: "var(--danger)",
-  caution: "var(--caution)",
-  verified: "var(--verified)",
-  info: "var(--info)",
-  neutral: "var(--muted)",
+  danger: "var(--chart-danger)",
+  caution: "var(--chart-caution)",
+  verified: "var(--chart-verified)",
+  info: "var(--chart-info)",
+  neutral: "var(--chart-neutral)",
 } as const;
 
 export type ChartTone = keyof typeof TONE_VAR;

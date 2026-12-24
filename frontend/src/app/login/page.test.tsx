@@ -86,7 +86,7 @@ describe("LoginPage", () => {
     await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/overview"));
   });
 
-  // Red team 2026-11-30: an expired session dropped the user on a bare form with their page forgotten.
+  // An expired session dropped the user on a bare form with their page forgotten.
   it("says the session ended and returns to the page the user was on", async () => {
     search.value = "next=%2Fgovernance%2Fsla&expired=1";
     render(<LoginPage />);
@@ -111,7 +111,7 @@ describe("LoginPage", () => {
     }
   });
 
-  // Red team 2026-12-01: the demo button's sign-in showed "Signing in…" on the other button.
+  // The demo button's sign-in showed "Signing in…" on the other button.
   it("shows the busy label on the button that was pressed", async () => {
     vi.stubEnv("NEXT_PUBLIC_DEMO_EMAIL", "demo@kairos.local");
     vi.stubEnv("NEXT_PUBLIC_DEMO_PASSWORD", "public-demo-pw");

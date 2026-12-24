@@ -169,7 +169,7 @@ describe("strict-auth reads", () => {
     localStorage.setItem("kairos-refresh", "refresh-token");
 
     const { submitVoiceNote } = await import("./api");
-    await expect(submitVoiceNote("wo-1", new Blob(["audio"]), "u-1")).resolves.toMatchObject({ task_id: "task-1" });
+    await expect(submitVoiceNote("wo-1", new Blob(["audio"]))).resolves.toMatchObject({ task_id: "task-1" });
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[2][1]).toEqual(expect.objectContaining({
@@ -345,7 +345,7 @@ describe("empty lists and the stream error frame", () => {
     await expect(synthesize("why", undefined, undefined, () => {})).resolves.toMatchObject({ answer: "ok" });
   });
 
-  // Red team 2026-11-30: the client ran GET /search first and posted it as `context`, which the
+  // The client ran GET /search first and posted it as `context`, which the
   // server ignores, so every question ran the hybrid search twice.
   it("asks the server once, and keeps its titles, citations and the reason text is withheld", async () => {
     const sse =

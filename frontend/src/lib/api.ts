@@ -151,7 +151,7 @@ export async function wipeCaches(): Promise<void> {
 }
 
 /** Explicit sign-out: the tokens go at once; the promise settles when the caches and this user's
- *  unsent offline writes are gone too. Another user's unsent writes stay for them. Never rejects. */
+ *  unsent offline writes and voice notes are gone too. Another user's stay for them. Never rejects. */
 export async function clearSession(): Promise<void> {
   const userId = tokenUserId(getToken());
   endSession();
@@ -159,6 +159,7 @@ export async function clearSession(): Promise<void> {
   await Promise.all([
     wipeCaches(),
     import("./idb").then(({ removeWrites }) => removeWrites(userId)).catch(() => {}),
+    import("./voice-notes").then(({ removeNotes }) => removeNotes(userId)).catch(() => {}),
   ]);
 }
 
@@ -586,7 +587,6 @@ export function sendBriefFeedback(briefId: string, rating: string, notes?: strin
  * had an unreachable demo branch. Fetchers now throw instead, and the type is a single member
  * so nothing can reintroduce the fallback silently.
  */
-/** Formerly exported by the deleted lib/assets.ts fixture module; api.ts is its only consumer. */
 export interface KnowledgeEdge {
   claim: string;
   authority_level: AuthorityLevel;
@@ -899,8 +899,8 @@ export async function synthesize(
   /** Cancels the paid synthesis call, e.g. when the conversation is abandoned. */
   signal?: AbortSignal,
 ): Promise<CopilotAnswer> {
-  // One request. The server retrieves its own evidence and ignores a client `context` (security
-  // review H4), so a client-side GET /search first ran the same hybrid search twice, two
+  // One request. The server retrieves its own evidence and ignores a client `context`, so a
+  // client-side GET /search first ran the same hybrid search twice, two
   // embeddings and three stores per question, for titles the server now returns itself.
   const body = asOf ? { query, as_of: asOf } : { query };
   try {
@@ -1250,13 +1250,15 @@ export async function getVoiceTarget(workOrderId: string): Promise<Fetched<{ wor
   return { data, source: "live" };
 }
 
-export function submitVoiceNote(workOrderId: string, blob: Blob, submittedBy: string) {
+/** `recordedAt`: when it was recorded, for a note that waited on the device. The server knows the author. */
+export function submitVoiceNote(workOrderId: string, blob: Blob, recordedAt?: string) {
   const form = new FormData();
   // Endpoint expects the field named "file" (UploadFile param in elicitation router).
   // Keep an uploaded file's real name: Whisper infers the audio format from the extension, so a WAV or
   // MP3 sent as "recording.webm" was decoded as the wrong container.
-  form.append("file", blob, blob instanceof File ? blob.name : "recording.webm");
-  form.append("submitted_by", submittedBy);
+  const recorded = `recording.${/mp4/.test(blob.type) ? "m4a" : /ogg/.test(blob.type) ? "ogg" : "webm"}`; // iPhone records MP4
+  form.append("file", blob, blob instanceof File ? blob.name : recorded);
+  if (recordedAt) form.append("recorded_at", recordedAt);
   // `status: "duplicate"` means this exact audio is already in quarantine and no transcription runs.
   return postUpload<{ task_id?: string; status: string; message?: string }>(
     `/elicitation/${encodeURIComponent(workOrderId)}/voice`, "/elicitation/upload-link", form,

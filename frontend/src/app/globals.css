@@ -46,6 +46,14 @@
   --link: #1d4ed8;        /* clickable identifiers - never --accent, never --danger */
   --validation: #6d28d9;  /* under validation / review */
 
+  /* Chart fills. The tones above are dark enough to read as small text on white, which is heavy and muddy as a
+     solid bar or ring. For shapes only: caution is 2.2:1 on white, so never text. Dark and high contrast use the tones. */
+  --chart-danger: #e5484d;
+  --chart-caution: #f0a030;
+  --chart-verified: #2fa98c; /* leans blue: a plain green beside the red looks the same to a colour-blind reader */
+  --chart-info: #5b8def;
+  --chart-neutral: #b3b3ae;
+
   /* Square chrome, as on the landing page. Tailwind v4's rounded-{xs…4xl}
      utilities read these variables, and unlayered :root beats its @layer theme
      defaults, so this one block squares every card, button, input and tab.
@@ -115,9 +123,15 @@
   --verified-ink: var(--verified);
   --verified: #4fa96b;
   --verified-bright: var(--verified);
-  --info: #5b8def;
+  --info: #7aa2f7;
   --link: #7aa2f7;
   --validation: #a78bfa;
+
+  --chart-danger: var(--danger);
+  --chart-caution: var(--caution);
+  --chart-verified: var(--verified);
+  --chart-info: #5b8def;
+  --chart-neutral: var(--muted);
 
   /* The hover fill is always the opposite of the page: near-black on white, near-white on dark. */
   --fill-hover: #f5f5f4;
@@ -249,6 +263,13 @@
 @layer base {
   :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), textarea, select):not(.landing *) {
     background-color: var(--surface);
+  }
+}
+
+/* One grey for every example text: some fields had the full --muted, which read as a typed value. */
+@layer base {
+  :not(.landing *)::placeholder {
+    color: color-mix(in srgb, var(--muted) 80%, var(--surface));
   }
 }
 
@@ -463,6 +484,11 @@ body {
   --info: #1a50c8;
   --link: #0b3fb5;
   --validation: #5b21b6;
+  --chart-danger: var(--danger);
+  --chart-caution: var(--caution);
+  --chart-verified: var(--verified);
+  --chart-info: var(--info);
+  --chart-neutral: var(--muted);
 }
 
 [data-contrast="high"][data-theme="dark"] {
@@ -574,6 +600,13 @@ body {
   --lp-dark-surface: #141414;  /* cards on dark */
   --lp-dark-line: #ffffff1f;   /* hairline on dark */
   --lp-dark-muted: #a3a09b;    /* body copy on dark */
+  /* The system map, on --lp-dark: panels and boxes each a clear step lighter than what is behind them. */
+  --lp-map-card: #232323;
+  --lp-map-box: #3d3d3d;
+  --lp-map-edge: #858585;
+  --lp-map-sub: #d2cfca;       /* small text on --lp-map-box, 7:1 */
+  --lp-map-wire: #6b6b6b;
+  --lp-map-line: #ffffff40;
   --lp-bar-idle: #3a3a3a;      /* non-leading chart bar, solid so gridlines do not show through */
   --lp-tab: #ededed;           /* inactive tab cell */
   --lp-tab-hover: #e4e4e4;     /* inactive tab cell, hovered (darkens, never lightens) */
@@ -781,6 +814,49 @@ button:not(:disabled),
 @media (prefers-reduced-motion: reduce) {
   .lp-anim .lp-orbit-pulse { animation: none !important; }
 }
+
+/* System map (_landing/system-map.tsx). A part is dark, then light once the path reaches it; the parts
+   that stop and decide light in the accent. An outline cannot follow an SVG group, so focus is a stroke. */
+.lp-map-part { cursor: pointer; outline: none; }
+.lp-map-part rect { fill: var(--lp-map-box); stroke: var(--lp-map-edge); transition: fill 0.3s; }
+.lp-map-part text { fill: #ffffff; transition: fill 0.3s; }
+.lp-map-part text[data-sub] { fill: var(--lp-map-sub); }
+.lp-map-part:hover rect { stroke: #ffffff; }
+.lp-map-part[data-on="true"] rect { fill: var(--lp-band); stroke: var(--lp-band); }
+.lp-map-part[data-on="true"] text { fill: var(--lp-ink); }
+.lp-map-part[data-on="true"] text[data-sub] { fill: var(--lp-muted); }
+.lp-map-part[data-on="true"][data-stop="true"] rect { fill: var(--lp-accent-strong); stroke: var(--lp-accent-strong); }
+.lp-map-part[data-on="true"][data-stop="true"] text { fill: #ffffff; }
+.lp-map-part[aria-pressed="true"] rect { stroke: var(--lp-accent); stroke-width: 2.5; }
+.lp-map-part:focus-visible rect,
+.lp-map-part[data-stop="true"][data-on="true"]:is([aria-pressed="true"], :focus-visible) rect { stroke: #ffffff; }
+/* A lit part is already white, so there focus is the accent. Thicker than the open part's edge, to tell them apart. */
+.lp-map-part[data-stop="false"][data-on="true"]:focus-visible rect { stroke: var(--lp-accent); }
+.lp-map-part:focus-visible rect { stroke-width: 4; }
+
+@keyframes lp-map-step {
+  from { opacity: 0.28; }
+}
+.lp-map-steps[data-waiting="false"] > g { animation: lp-map-step 0.3s ease-out backwards; }
+.lp-map-steps[data-waiting="true"] > g { opacity: 0.28; }
+@media (prefers-reduced-motion: reduce) {
+  .lp-map-steps > g { animation: none !important; }
+}
+
+/* The audio player's position bar: square, filled up to --at. */
+.seek { appearance: none; background: none; cursor: pointer; --rest: color-mix(in srgb, var(--ink) 45%, var(--surface)); }
+.seek:disabled { cursor: default; }
+.seek:focus-visible { outline: 2px solid var(--accent); }
+.seek::-webkit-slider-runnable-track { height: var(--spacing); background: linear-gradient(to right, var(--accent) var(--at), var(--rest) var(--at)); }
+.seek::-webkit-slider-thumb { appearance: none; width: calc(3 * var(--spacing)); height: calc(3 * var(--spacing)); margin-top: calc(-1 * var(--spacing)); background: var(--accent); }
+.seek::-moz-range-track { height: var(--spacing); background: var(--rest); }
+.seek::-moz-range-progress { height: var(--spacing); background: var(--accent); }
+.seek::-moz-range-thumb { width: calc(3 * var(--spacing)); height: calc(3 * var(--spacing)); border: 0; border-radius: 0; background: var(--accent); }
+
+/* The map's slider is unseen, over a drawn bar. Its thumb is as wide as the drawn dot, so a drag lines up. */
+.lp-seek { appearance: none; position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.lp-seek::-webkit-slider-thumb { appearance: none; width: 12px; height: 24px; }
+.lp-seek::-moz-range-thumb { width: 12px; height: 24px; border: 0; }
 
 /* Ring nodes. Below lg the chips are ordinary flow items in a wrapped row; from
    lg up they take the point the SVG computed for them, centred on the ring. */

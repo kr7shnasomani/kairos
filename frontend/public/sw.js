@@ -70,11 +70,32 @@ function cacheKey(url, sub) {
   return new Request(`${self.location.origin}/__api-cache/${encodeURIComponent(sub)}/${encodeURIComponent(url)}`);
 }
 
+// Save a page nobody has opened yet, with the scripts, styles and fonts it names. Moving inside the app loads no
+// document, so a page opened only from the menu was never saved and could not be opened without a signal.
+async function savePage(path) {
+  const res = await fetch(path);
+  if (!res.ok || res.redirected) return;
+  const html = await res.clone().text();
+  const files = [...new Set(html.match(/\/_next\/static\/[^"'\\\s)]+|\/theme-init\.js/g))];
+  const cache = await caches.open(STATIC);
+  await Promise.all(files.map(async (file) => {
+    const request = new Request(new URL(file, self.location.origin));
+    // Put again even when it is there: that moves it off the front of the list, where the oldest are dropped.
+    const got = (await cache.match(request)) ?? (await fetch(request));
+    if (!got.ok) throw new Error(`${file} answered ${got.status}`);
+    await cache.put(request, got);
+  }));
+  await dropOldest(cache);
+  // Last: a signal lost halfway must leave the older whole copy, not a new page without its scripts.
+  await (await caches.open(SHELL)).put(new Request(new URL(path, self.location.origin)), savedCopy(res));
+}
+
 // Sign-out: forget every cached page and API response, whatever user they belonged to.
 self.addEventListener("message", (e) => {
   if (e.data && e.data.type === "LOGOUT") {
     e.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))));
   }
+  if (e.data && e.data.type === "SAVE_PAGE") e.waitUntil(savePage(e.data.path).catch(() => {}));
 });
 
 self.addEventListener("fetch", (e) => {
@@ -128,7 +149,11 @@ self.addEventListener("fetch", (e) => {
           return res;
         })
         .catch(async () => {
-          const cached = await (await caches.open(SHELL)).match(request);
+          // Its tag is read in the browser, so one saved copy serves every address.
+          const cached = await (await caches.open(SHELL)).match(url.pathname === "/field/voice" ? new Request(`${url.origin}/field/voice`) : request);
+          // A work order's own voice page is rarely saved. The general one is, and takes its tag from the address.
+          const workOrder = /^\/field\/voice\/([^/]+)$/.exec(url.pathname);
+          if (!cached && workOrder) return Response.redirect(`${url.origin}/field/voice?tag=${workOrder[1].replace(/[&+]/g, encodeURIComponent)}`);
           if (!cached) return new Response(OFFLINE_HTML, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
           // The page is not listening yet, so the time goes into the document itself.
           const html = (await cached.text()).replace("<html", `<html data-saved-at="${cached.headers.get(SAVED_AT)}"`);

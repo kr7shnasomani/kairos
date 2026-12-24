@@ -35,6 +35,7 @@ from api.dependencies import (
     site_scope,
 )
 from api.services import tenant
+from api.services.timeline import as_utc
 from api.services.uploads import ReceivedFileDep, UploadLinkRequest, upload_link
 
 log = structlog.get_logger(__name__)
@@ -373,6 +374,7 @@ async def ingest_voice_note(
     work_order_id: str,
     file: ReceivedFileDep,
     submitted_by: str | None = Form(None),  # ignored: the submitter is the authenticated user
+    recorded_at: datetime | None = Form(None, description="When it was recorded, if it waited on the phone (ISO 8601)"),
     current_user: CurrentUserDep = None,
     db: DbDep = None,
 ) -> dict:
@@ -410,11 +412,12 @@ async def ingest_voice_note(
     audio_bytes = b"".join(chunks)
     sha256 = hashlib.sha256(audio_bytes).hexdigest()
 
-    # SHA-256 dedup: skip re-upload if identical file already stored
+    # SHA-256 dedup, per tag: a note whose tag was corrected after its first send still reaches the right one
     existing = await asyncio.to_thread(
         lambda: db.table("quarantine_items")
         .select("item_id")
         .eq("session_context->>sha256", sha256)
+        .eq("work_order_id", work_order_id)
         .limit(1)
         .execute()
     )
@@ -443,6 +446,10 @@ async def ingest_voice_note(
         log.info("elicitation.voice_note_already_in_storage", storage_path=storage_path)
 
     from workers.voice_transcription import transcribe_voice_note
+    try:
+        recorded = as_utc(recorded_at)
+    except OverflowError:  # year 1 or 9999 with an offset: not a time in UTC
+        recorded = None
     task = transcribe_voice_note.delay(
         work_order_id=work_order_id,
         asset_id=asset_id,
@@ -450,6 +457,8 @@ async def ingest_voice_note(
         sha256=sha256,
         submitted_by=submitted_by,
         filename=safe_name,
+        # The phone's clock, so never later than ours: a note cannot be recorded after it arrives.
+        recorded_at=min(recorded, datetime.now(UTC)).isoformat() if recorded else None,
     )
 
     log.info("elicitation.voice_note_queued",

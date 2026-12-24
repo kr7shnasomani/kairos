@@ -36,7 +36,7 @@ describe("CompareRoute", () => {
     expect(screen.getByRole("link", { name: /Open document B/ })).toHaveAttribute("href", "/documents/DOC-B");
   });
 
-  // Red team 2026-11-30: a missing id threw past a try with no catch, so nothing rendered, not
+  // A missing id threw past a try with no catch, so nothing rendered, not
   // even the document that exists.
   it("shows the document that exists and says which one was not found", async () => {
     render(<CompareRoute />);

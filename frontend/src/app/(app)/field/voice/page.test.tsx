@@ -4,7 +4,9 @@ import VoiceCapturePage from "./page";
 
 vi.mock("@/components/voice-recorder", () => ({ VoiceRecorder: () => <button>Start recording</button> }));
 // getToken: the page resolves the signed-in user (useMe → getMe) to attribute the note.
-vi.mock("@/lib/api", () => ({ submitVoiceNote: vi.fn(), getToken: () => null }));
+vi.mock("@/lib/api", async (importActual) => ({ ...(await importActual<typeof import("@/lib/api")>()), submitVoiceNote: vi.fn(), getToken: () => null }));
+const query = vi.hoisted(() => ({ current: "" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(query.current) }));
 
 describe("VoiceCapturePage", () => {
   afterEach(cleanup);
@@ -18,6 +20,13 @@ describe("VoiceCapturePage", () => {
     expect(screen.getByTestId("field-voice-context")).toHaveTextContent("From field note to governed fact");
     expect(screen.getByLabelText(/Asset or work order tag/)).toHaveClass("min-h-[52px]", "text-[16px]");
     expect(screen.getByLabelText(/Asset or work order tag/)).toHaveAttribute("aria-required", "true");
+  });
+
+  it("starts with the work order the worker came from without a signal", () => {
+    query.current = "tag=WO-1";
+    render(<VoiceCapturePage />);
+    expect(screen.getByLabelText(/Asset or work order tag/)).toHaveValue("WO-1");
+    query.current = "";
   });
 
   it("uses the full workspace title size, not the compact detail-view size", () => {

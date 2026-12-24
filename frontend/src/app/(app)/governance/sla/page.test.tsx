@@ -41,7 +41,8 @@ describe("SlaPage", () => {
 
     expect(container.querySelectorAll(".animate-pulse").length).toBeGreaterThan(0);
     expect(screen.queryByText(/CONF-00/)).toBeNull();
-    expect(container.querySelector("table")).toBeNull();
+    // The real column headings over placeholder rows, which a screen reader skips.
+    expect(screen.getAllByRole("row")).toHaveLength(1);
   });
 
   it("renders KPIs, charts, and the merged table from live data", async () => {
@@ -68,7 +69,7 @@ describe("SlaPage", () => {
     expect(mocks.push).toHaveBeenCalledWith("/governance/conflicts/c1");
 
     // Filter tabs narrow the table.
-    fireEvent.click(screen.getByRole("button", { name: /Quarantine\s?1/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Quarantine" }));
     expect(screen.queryByText("c1")).toBeNull();
     expect(screen.getByText("q1")).toBeInTheDocument();
   });

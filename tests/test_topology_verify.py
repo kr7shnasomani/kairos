@@ -346,7 +346,7 @@ def test_only_isolation_queries_admit_topology():
 
 
 def test_a_fixture_topology_is_never_verified_or_canonical():
-    """Red team 2026-11-30: a demo fixture on a real drawing showed "Canonical, 11 of 11 verified",
+    """A demo fixture on a real drawing showed "Canonical, 11 of 11 verified",
     because the loader confirmed every element. A fixture never counts."""
     from api.services.topology import as_fixture, is_fixture
 
@@ -367,7 +367,7 @@ def test_a_fixture_topology_is_never_verified_or_canonical():
 
 
 def test_fixture_elements_never_reach_copilot_evidence_or_permit_briefs(monkeypatch):
-    """Red team 2026-11-30: the demo loader once marked a fixture's elements verified in the graph,
+    """The demo loader once marked a fixture's elements verified in the graph,
     and two readers took verified topology at face value: the Copilot's topology evidence and the
     isolation section of permit briefs."""
     import asyncio

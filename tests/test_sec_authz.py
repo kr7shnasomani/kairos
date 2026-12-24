@@ -246,7 +246,7 @@ def test_compliance_reads_source_documents_but_never_ingests_or_exports():
 
 @pytest.mark.skipif(not REGO.exists(), reason="infra/ is not mounted in this container")
 def test_the_paid_rca_run_is_staff_only_like_the_rca_page():
-    """Red team 2026-11-30: field_worker and compliance could POST /search/rca-pack through the
+    """`field_worker` and `compliance` could POST /search/rca-pack through the
     catch-all although the UI keeps both off /rca. Each run is a paid multi-call investigation."""
     text = REGO.read_text()
 
@@ -842,6 +842,21 @@ def test_voice_upload_path_is_sanitised_and_submitter_is_the_token_user(monkeypa
     sha8 = hashlib.sha256(b"abc").hexdigest()[:8]
     assert db.uploads == [f"voice_notes/WO-1/{sha8}_x_y.wav"]
     assert queued[0]["submitted_by"] == "fw-1" and queued[0]["filename"] == "x_y.wav"
+    # A repeat is judged per tag, or a note sent again with a corrected tag was dropped and stayed under the wrong one.
+    assert db.filters("quarantine_items", "work_order_id") == ["WO-1"]
+
+
+def test_a_voice_note_carries_when_it_was_recorded_and_never_a_time_ahead_of_ours(monkeypatch):
+    client, _db, queued = _voice_client(monkeypatch)
+
+    def recorded(audio, **data):
+        assert client.post("/elicitation/WO-1/voice", data=data, files={"file": ("a.wav", io.BytesIO(audio), "audio/wav")}).status_code == 202
+        return queued[-1]["recorded_at"]
+
+    assert recorded(b"1", recorded_at="2026-01-02T09:00:00+05:30") == "2026-01-02T03:30:00+00:00"
+    assert recorded(b"2", recorded_at="2999-01-01T00:00:00Z") < "2999"
+    assert recorded(b"3") is None
+    assert recorded(b"4", recorded_at="0001-01-01T00:00:00+14:00") is None  # not a time in UTC: a 500 before
 
 
 def test_a_voice_note_sent_straight_to_storage_is_filed_like_an_attached_one(monkeypatch):
@@ -1207,7 +1222,7 @@ def test_moc_webhook_non_ascii_signature_is_401_not_500():
 
 
 # =============================================================================
-# Red team 2026-11-30: regressions for the assets, documents and governance fixes
+# Regressions for the assets, documents and governance fixes
 # =============================================================================
 
 def _ops(db, table, verb):
@@ -1355,7 +1370,7 @@ def test_open_renders_only_safe_types_inline_and_download_always_downloads(monke
 
 
 # =============================================================================
-# Governance part 2 red team (2026-12-05)
+# Governance: more regressions
 # =============================================================================
 
 
@@ -1474,7 +1489,7 @@ def test_sla_report_counts_what_the_lists_count():
 
 
 # =============================================================================
-# Events feed (red team, Events): priority is derived, the feed pages and filters on the server, the
+# Events feed: priority is derived, the feed pages and filters on the server, the
 # detail page carries the caller's acknowledgement and the brief the event triggered.
 # =============================================================================
 
@@ -1601,7 +1616,7 @@ def test_event_detail_offers_no_ack_the_api_would_refuse():
 
 
 # =============================================================================
-# Red team 2026-12-06 (audit trail, system health): the whole log, a redacted export, honest health
+# Audit trail and system health: the whole log, a redacted export, honest health
 # =============================================================================
 
 from api.routers import audit_log as audit_router  # noqa: E402

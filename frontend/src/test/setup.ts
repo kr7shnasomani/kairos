@@ -33,3 +33,8 @@ window.matchMedia = ((query: string) => ({
   removeEventListener: () => {},
   dispatchEvent: () => false,
 })) as unknown as typeof window.matchMedia;
+
+// jsdom has no Web Animations; the landing page's system map keeps its time in one.
+// The clock stands still, which is all a test that seeks needs.
+Element.prototype.animate = () =>
+  ({ currentTime: 0, play() {}, pause() {}, cancel() {} }) as unknown as Animation;

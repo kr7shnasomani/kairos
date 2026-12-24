@@ -367,7 +367,7 @@ function AuditTrail() {
           columns={COLUMNS}
           rows={rows}
           keyFn={(r) => r.log_id}
-          loading={state.status === "loading"}
+          loading={state.status === "loading"} loadingRow={57}
           minWidth={900}
           emptyState={emptyState}
           toolbar={toolbar}

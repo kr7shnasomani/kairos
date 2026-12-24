@@ -33,7 +33,7 @@ describe("metaAnswer", () => {
       "Which document helped identify the seal failure?",
       // asks what a *pump* does, not what the assistant does
       "what does the standby pump do during a trip?",
-      // red team 2026-11-30: a greeting or a meta phrase inside a real question
+      // A greeting or a meta phrase inside a real question
       "Hey, what is the maximum allowable pressure for V-247?",
       "Hi team, torque spec for P-1101A coupling?",
       "yo-yo pump P-1101A history",

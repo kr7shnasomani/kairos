@@ -57,11 +57,12 @@ echo "authenticated as $EMAIL"
 
 agent-browser set viewport "$VW" "$VH" "$DPR" >/dev/null
 
-# Seed the token the app reads from localStorage. Driving the login form is
+# Seed the token the app reads. Driving the login form is
 # unreliable here: before React hydrates the form submits as a native GET, which
 # fails to log in and puts the password in the URL.
 agent-browser open "$BASE/login" >/dev/null
-agent-browser eval "localStorage.setItem('kairos-token', '$TOKEN')" >/dev/null
+# The cookie too: pages built on the server (/briefs) read it, and without it they show another user's data.
+agent-browser eval "localStorage.setItem('kairos-token', '$TOKEN'); document.cookie = 'kairos-access=$TOKEN; Path=/'" >/dev/null
 
 failures=0
 for entry in "${SHOTS[@]}"; do

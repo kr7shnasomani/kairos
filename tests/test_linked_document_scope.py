@@ -169,7 +169,7 @@ async def test_graph_outage_degrades_to_primary_asset_scope():
     assert calls["es"]["document_ids"] == []
 
 
-# --- Time-travel (review C8): documents dated after `as_of` leave the text-search arms ------------
+# --- Time-travel: documents dated after `as_of` leave the text-search arms ------------
 
 class _DocsTable:
     """`documents` rows by id for `corpus.document_rows`; `asset_alias_map` answers empty."""

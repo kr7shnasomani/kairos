@@ -5,7 +5,7 @@
 // must not wrap themselves (bar-list.tsx/donut.tsx are the standalone,
 // self-wrapping variants and cannot sit in the ChartContainer plot slot).
 import { Bar, BarChart, Cell, LabelList, Legend, Pie, PieChart, Tooltip, XAxis, YAxis } from "recharts";
-import { AXIS, SERIES, TONE_VAR, type ChartTone } from "@/components/charts";
+import { AXIS, LEGEND, SERIES, TONE_VAR, type ChartTone } from "@/components/charts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
 import { fmtCompact, fmtNum } from "@/lib/format";
 
@@ -29,7 +29,7 @@ export function rankedBars(data: CountRow[], animate: boolean, title: string) {
         tickFormatter={(v: string) => (v.length > 24 ? `${v.slice(0, 23)}…` : v)}
       />
       <Tooltip content={<ChartTooltip valueFormat={(v) => fmtNum(v)} />} cursor={{ fill: "var(--surface-2)" }} />
-      <Bar dataKey="value" name="Items" radius={[0, 4, 4, 0]} isAnimationActive={animate}>
+      <Bar dataKey="value" name="Items" isAnimationActive={animate}>
         {data.map((d) => (
           <Cell key={d.label} fill={d.tone ? TONE_VAR[d.tone] : SERIES[0]} />
         ))}
@@ -67,7 +67,7 @@ export function mixDonut(data: CountRow[], animate: boolean, title: string) {
       <text x="50%" y="45%" dy={16} textAnchor="middle" dominantBaseline="middle" style={{ fill: "var(--muted)", fontSize: 11 }}>
         overdue
       </text>
-      <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11, color: "var(--muted)" }} />
+      <Legend {...LEGEND} />
       <Tooltip content={<ChartTooltip />} />
     </PieChart>
   );
