@@ -14,7 +14,7 @@ FROM openpolicyagent/opa:0.65.0-static@sha256:cffd2be0a8bd0804964a41441bc4597895
 FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 AS adapter
 
 # ---- connector: same toolchain image as backend/connectors/Dockerfile ----
-FROM golang:1.26-alpine@sha256:7092ef53ed1c692a612acc4547cd4f7779deff8936f5e12bd0da12e61fc06b95 AS connector
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS connector
 WORKDIR /app
 # hadolint ignore=DL3022
 COPY --from=connectors . .
@@ -22,7 +22,7 @@ COPY --from=connectors . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bootstrap ./cmd/connector && cp -r fixtures /out/
 
 # ---- builder: Lambda's own image, so every library matches the machine it will run on ----
-FROM public.ecr.aws/lambda/python:3.12@sha256:ba92c8f2bdeb994bb22bc4d04d18967adedee1e8c621415090fcf9bd7e1959fa AS builder
+FROM public.ecr.aws/lambda/python:3.15@sha256:cb07232b2c06ad9e488d0f14b1837fc4c86151e5d5b6f215c7c0eecfa58c4811 AS builder
 
 # hadolint ignore=DL3041
 RUN dnf install -y binutils findutils zip && dnf clean all
@@ -73,7 +73,7 @@ RUN mkdir -p native/python /out \
     && du -sb --total native python opa adapter function | tail -1 | cut -f1 > /out/unzipped-bytes
 
 # ---- check: the zips laid out as Lambda lays them out, on Lambda's image ----
-FROM public.ecr.aws/lambda/python:3.12@sha256:ba92c8f2bdeb994bb22bc4d04d18967adedee1e8c621415090fcf9bd7e1959fa AS check
+FROM public.ecr.aws/lambda/python:3.15@sha256:cb07232b2c06ad9e488d0f14b1837fc4c86151e5d5b6f215c7c0eecfa58c4811 AS check
 COPY --from=builder /build/native/python /opt/python
 COPY --from=builder /build/python /opt/python
 COPY --from=builder /build/opa /opt
