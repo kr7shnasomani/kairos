@@ -11,7 +11,7 @@ import type { AuthorityLevel } from "@/lib/types";
 
 const DOC_TYPES = [
   "oem_manual", "procedure", "inspection_report", "ptw",
-  "shift_log", "regulation", "pid_drawing",
+  "shift_log", "regulation", "pid_drawing", "incident_report",
 ] as const;
 
 export function SupersedeAction({ documentId, assetId }: { documentId: string; assetId?: string | null }) {

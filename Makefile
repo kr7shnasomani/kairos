@@ -7,7 +7,7 @@
 # silently running nothing — exit 0, no benchmark, a green CI step that did no work.
 .PHONY: help dev prod prod-api prod-api-stop stop nuke logs ps sync-check deploy-backend deploy-frontend local-refresh \
         init-neo4j init-qdrant init-dsql init-all \
-        seed load-dataset redate-demo generate-showcase load-showcase redate-showcase reset-showcase \
+        seed load-dataset redate-demo generate-showcase load-showcase redate-showcase reset-showcase load-real-site \
         purge-test-data restore-superseded wipe-local reset-local \
         test test-unit test-api test-connectors test-frontend \
         verify benchmark model-gate \
@@ -186,6 +186,11 @@ generate-showcase:
 # SHOWCASE_CONFIRM=load-showcase-into-current-stores, a reset SHOWCASE_CONFIRM=reset-showcase-state.
 load-showcase:
 	$(API_RUN) -e SHOWCASE_CONFIRM kairos-backend-api python scripts/load_showcase.py $(if $(APPLY),--apply,)
+
+# One real plant's public record, from dataset/real/<SITE>/ (docs/real-data.md). A dry run unless APPLY=1, which
+# also needs REAL_SITE_CONFIRM=<its site_id>: `make load-real-site SITE=ciniza`.
+load-real-site:
+	$(API_RUN) -e REAL_SITE_CONFIRM kairos-backend-api python scripts/load_real_site.py $(SITE) $(if $(APPLY),--apply,)
 
 # Shift the showcase plant's dates forward so it reads as recent (updates time columns of its own rows only).
 redate-showcase:

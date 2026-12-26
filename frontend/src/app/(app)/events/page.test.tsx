@@ -26,11 +26,10 @@ vi.mock("@/lib/api", () => ({
   postShiftHandover: vi.fn(),
 }));
 vi.mock("@/lib/auth", () => ({ getMe: mocks.getMe }));
-vi.mock("@/components/use-role", () => ({
+vi.mock("@/components/use-role", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/use-role")>()),
   useIsDemo: () => false,
-  visibleTo: (roles: string[], role: string) => role === "demo" || roles.includes(role),
   useRole: () => "engineer",
-  RESOLVE_ROLES: ["engineer"],
 }));
 vi.mock("next/navigation", async () => {
   const React = await import("react");

@@ -18,6 +18,7 @@ const DOC_TYPES = [
   { value: "shift_log", label: "Shift log", authority: "5" },
   { value: "regulation", label: "Regulation", authority: "1" },
   { value: "pid_drawing", label: "P&ID drawing", authority: "3" },
+  { value: "incident_report", label: "Incident report", authority: "4" },
 ] as const;
 
 const TERMINAL_STAGES: DocumentPipelineStage[] = ["complete", "review_required", "rejected", "failed"];

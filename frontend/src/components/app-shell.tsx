@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, ViewTransition } from "react";
 import { BrandLink } from "./brand-link";
 import { MobileAppHeader } from "./mobile-app-header";
 import { CommandPalette, ShortcutsHelp, type PaletteItem } from "./command-palette";
@@ -14,7 +14,7 @@ import { saveForOffline } from "@/lib/offline-copies";
 import { RefusedNotesBanner } from "@/components/unsent-voice-notes";
 import { useOnline } from "@/components/use-online";
 import { getUserInitials } from "@/lib/user-initials";
-import { ADMIN_VIEW_ROLES, routeAllowed, roleHome } from "./use-role";
+import { ADMIN_VIEW_ROLES, ProfileContext, routeAllowed, roleHome } from "./use-role";
 import type { Role, User, GovernorEventState, GovernorState, PlantState } from "@/lib/types";
 import { plural } from "@/lib/labels";
 import { capitalize, cn } from "@/lib/utils";
@@ -220,6 +220,7 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
               <li key={item.href}>
                 <Link
                   href={item.href}
+                  prefetch
                   onClick={onNavigate}
                   aria-label={item.label}
                   aria-current={active ? "page" : undefined}
@@ -261,7 +262,7 @@ export function SidebarContent({ onNavigate, role, user, actions }: { onNavigate
           <SharedIcon name="caret-up-down" className="size-4 shrink-0 text-muted" />
         </button>
       ) : (
-        <Link href="/settings" onClick={onNavigate} aria-label="System Settings" title="System Settings" className="rail-link flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2 text-body text-muted transition-colors hover:bg-surface-2 hover:text-ink">
+        <Link href="/settings" prefetch onClick={onNavigate} aria-label="System Settings" title="System Settings" className="rail-link flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2 text-body text-muted transition-colors hover:bg-surface-2 hover:text-ink">
           <Icon name="settings" /><span>System Settings</span>
         </Link>
       )}
@@ -295,9 +296,9 @@ function AccountMenu({ open, panelRef, onClose, name, role, onSignOut }: { open:
       <button className="absolute inset-0" aria-label="Close user menu" onClick={onClose} />
       <div ref={panelRef} tabIndex={-1} className="sidebar-scope absolute right-4 top-16 w-64 border border-line p-2 shadow-xl outline-none animate-[overlay-in_150ms_ease-out] lg:bottom-3 lg:left-[calc(var(--rail-w)+0.5rem)] lg:right-auto lg:top-auto">
         <div className="flex items-start justify-between gap-3 px-3 py-2"><div className="min-w-0"><p className="truncate text-sm font-semibold">{name}</p><p className="text-caption text-muted">{role.replace(/_/g, " ")}</p></div><ThemeToggle className="-mr-1 -mt-1 shrink-0" /></div>
-        <Link href="/settings" onClick={onClose} className="flex items-center gap-2.5 px-3 py-2 text-sm transition-colors hover:bg-surface-2"><SharedIcon name="gear-six" className="size-4 text-muted" />System Settings</Link>
+        <Link href="/settings" prefetch onClick={onClose} className="flex items-center gap-2.5 px-3 py-2 text-sm transition-colors hover:bg-surface-2"><SharedIcon name="gear-six" className="size-4 text-muted" />System Settings</Link>
         {ADMIN_VIEW_ROLES.includes(role as Role) && (
-          <Link href="/system-health" onClick={onClose} className="flex items-center gap-2.5 px-3 py-2 text-sm transition-colors hover:bg-surface-2"><SharedIcon name="heartbeat" className="size-4 text-muted" />System Health</Link>
+          <Link href="/system-health" prefetch onClick={onClose} className="flex items-center gap-2.5 px-3 py-2 text-sm transition-colors hover:bg-surface-2"><SharedIcon name="heartbeat" className="size-4 text-muted" />System Health</Link>
         )}
         <button type="button" onClick={onSignOut} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-danger transition-colors hover:bg-surface-2"><SharedIcon name="sign-out" className="size-4" />Sign out</button>
       </div>
@@ -380,6 +381,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // While that redirect is in flight, render nothing of the page: a field worker on /overview
   // used to mount it and fire six API reads (five answered 403) before being sent to /briefs.
   const routeBlocked = !!user && !routeAllowed(pathname, user.role);
+  const framed = pathname !== "/copilot";
   // The unreachable screen replaces the skeleton: move focus to it, or a screen reader stays silent.
   useEffect(() => {
     if (unreachable) unreachableHeading.current?.focus();
@@ -706,7 +708,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 : "bg-[color-mix(in_srgb,var(--caution)_18%,var(--surface))] text-caution",
             )}
           >
-            <span className="size-2 shrink-0 animate-pulse rounded-full bg-current" aria-hidden="true" />
+            <span className="size-2 shrink-0 animate-pulse bg-current" aria-hidden="true" />
             {capitalize(plantState.state)} mode active
             {", only critical briefs are being delivered"}
           </div>
@@ -727,13 +729,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             of a centred column, visible once the viewport is wider than the column. */}
         <PageIconContext.Provider value={pageIcon(pathname)}>
         <main id="main" className="flex min-w-0 flex-1 flex-col overflow-x-clip">
-          {pathname === "/copilot" ? (
-            <div key={pathname} className="app-route flex-1">{routeBlocked ? <RouteSkeleton pathname={pathname} /> : children}</div>
-          ) : (
-            <div className="relative mx-auto flex w-full max-w-[1464px] flex-1 flex-col xl:border-x print:border-0">
-              <div key={pathname} className="app-route flex-1 px-5 py-8 sm:px-8 sm:py-10 print:p-0">{routeBlocked ? <RouteSkeleton pathname={pathname} /> : children}</div>
-            </div>
-          )}
+          <div className={cn("flex w-full flex-1 flex-col", framed && "relative mx-auto max-w-[1464px] xl:border-x print:border-0")}>
+            {/* The old page dissolves into the new one (`page` in globals.css), and a page's outline into its
+                content (`arrive`, use-fetch.ts). Keyed by path, so a filter in the address does not set it off. */}
+            <ViewTransition key={pathname} name="page" share="page" update={{ arrive: "page", default: "none" }} default="none">
+              <div className={cn("app-route flex-1", framed && "px-5 py-8 sm:px-8 sm:py-10 print:p-0")}>
+                <ProfileContext.Provider value={user}>
+                  {routeBlocked ? <RouteSkeleton pathname={pathname} /> : children}
+                </ProfileContext.Provider>
+              </div>
+            </ViewTransition>
+          </div>
         </main>
         </PageIconContext.Provider>
       </div>

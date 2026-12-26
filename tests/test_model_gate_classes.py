@@ -46,6 +46,10 @@ class _Query:
         self._rows = self._rows[:n]
         return self
 
+    def range(self, start, end):
+        self._rows = self._rows[start:end + 1]
+        return self
+
     def execute(self):
         return SimpleNamespace(data=self._rows)
 

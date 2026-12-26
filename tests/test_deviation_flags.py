@@ -31,6 +31,9 @@ class _NoFlag:
     def eq(self, *_a):
         return self
 
+    def limit(self, *_a):
+        return self
+
     def execute(self):
         return SimpleNamespace(data=[])
 

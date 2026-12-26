@@ -180,7 +180,7 @@ export function BriefDetail({ brief, saved = false }: { brief: Brief; /** The co
                 ("max_operating_pressure"); those read through label(). */}
             {[...new Set(brief.warnings)].map((w) => (
               <li key={w} className="flex gap-2 text-body text-ink">
-                <span className="mt-2 size-1.5 shrink-0 rounded-full bg-caution" aria-hidden="true" />
+                <span className="mt-2 size-1.5 shrink-0 bg-caution" aria-hidden="true" />
                 {/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(w) ? label(w) : w}
               </li>
             ))}
@@ -379,7 +379,7 @@ function FromThisJob({ workOrderId }: { workOrderId: string }) {
 }
 
 function JobCapture({ workOrderId }: { workOrderId: string }) {
-  const interview = useFetch(() => getElicitationQuestions(workOrderId), [workOrderId]);
+  const interview = useFetch(() => getElicitationQuestions(workOrderId), [workOrderId], "interview");
   const id = encodeURIComponent(workOrderId);
   const open = interview.status === "live" && interview.data?.status !== "completed" && (interview.data?.questions.length ?? 0) > 0;
   return (

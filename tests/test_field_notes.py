@@ -68,9 +68,9 @@ def promote(monkeypatch):
     monkeypatch.setattr(governance, "GraphService", Graph)
     monkeypatch.setattr("api.services.llm.LLMService.embed", embed)
 
-    async def run(item, stores, level=3):
+    async def run(item, stores, level=3, rev=None):
         db = run.db = Scripted({"quarantine_items": [item], "audit_log": run.logged})
-        payload = PromoteQuarantineRequest(authority_level=level, relationship_type="DOCUMENTED_BY")
+        payload = PromoteQuarantineRequest(authority_level=level, relationship_type="DOCUMENTED_BY", rev=rev)
         out = await governance.promote_quarantine_item(ITEM_ID, payload, db, None, ADMIN, stores, stores, Settings())
         contexts = [p["session_context"] for t, op, p in db.writes if t == "quarantine_items" and "session_context" in p]
         return out, contexts
@@ -340,7 +340,27 @@ async def test_a_citation_of_a_note_opens_it(monkeypatch):
         assert exc.value.status_code == 404
 
 
+async def test_a_note_taken_back_or_on_another_site_cannot_be_exported():
+    """The export read the search index alone, which still holds a note whose approval was taken back."""
+    from api.routers import documents
+
+    user = {"role": "engineer", "site_id": "SITE_001"}
+    for db, who in ((_Items(NOTE), user), (_Items(PROMOTED), {**user, "site_id": "SITE_002"})):
+        with pytest.raises(HTTPException) as exc:
+            await documents.get_redacted_document(f"PROMOTED-{ITEM_ID}", who, None, db, None)
+        assert exc.value.status_code == 404
+
+
+async def test_an_answer_the_reviewer_has_not_read_is_not_approved(promote):
+    answered = {**NOTE, "session_context": {"rev": 2, "info_requests": [{"question": "Which seal?", "answer": "The old one"}]}}
+    with pytest.raises(HTTPException) as exc:
+        await promote(answered, Stores(), rev=1)
+    assert exc.value.status_code == 409 and promote.db.writes == []
+    out, _ = await promote(answered, Stores(), rev=2)
+    assert out["status"] == "promoted"
+
+
 async def test_a_showcase_note_is_fenced_like_a_showcase_document():
     db = _Items({**PROMOTED, "asset_id": "DEMO-P-1"})
-    assert await tenant.is_showcase_row(db, "documents", f"PROMOTED-{ITEM_ID}") is True
-    assert await tenant.is_showcase_row(db, "documents", "PROMOTED-nonsense") is None
+    assert await tenant.row_group(db, "documents", f"PROMOTED-{ITEM_ID}") == "demo"
+    assert await tenant.row_group(db, "documents", "PROMOTED-nonsense") == "missing"

@@ -2,10 +2,10 @@
 
 import { DemoGate } from "@/components/demo-gate";
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { getHealthDetailed, getOtConnectors, probeEndpoint, probeModel, type OtConnectorRegistry, type ProbeResult, type ModelProbe } from "@/lib/api";
-import { getMe } from "@/lib/auth";
-import { ADMIN_VIEW_ROLES } from "@/components/use-role";
+import { recall, startRead } from "@/lib/recall";
+import { arrive } from "@/lib/use-fetch";
+import { useIsDemo } from "@/components/use-role";
 import { Button, PageHeader, StatusBadge } from "@/components/ui";
 import { Panel } from "@/components/ui-card";
 import { SystemTabs } from "@/components/system-tabs";
@@ -55,21 +55,18 @@ const MODELS: { key: string; sub: string }[] = [
 ];
 
 const TONE = { healthy: "verified", degraded: "caution", down: "danger" } as const;
-// `idle` is "we are not measuring this", NOT a health state. It exists because monitoring is
-// opt-in: rendering the off state as `degraded` gave every un-monitored provider a pulsing amber
-// dot identical to a real outage, so a freshly-loaded page looked like four dead providers.
-const DOT = { healthy: "bg-verified", degraded: "bg-caution", down: "bg-danger", idle: "bg-muted" } as const;
 const STORE_RANK: Record<ServiceHealth["status"], number> = { down: 0, degraded: 1, healthy: 2 };
 const CONNECTOR_TONE = { active: "verified", not_configured: "neutral", registered: "info" } as const;
 const CONNECTOR_LABEL: Record<string, string> = { active: "Active", not_configured: "Not configured", registered: "Registered" };
 
 type ProbeRow = (typeof API_GROUPS)[number] & { result?: ProbeResult };
 
-function StatusDot({ tone }: { tone: keyof typeof DOT }) {
-  // Only a measured non-healthy state pulses. `idle` must stay still — an animated dot reads as
-  // "something needs attention", which is exactly the wrong claim for a provider nobody is probing.
-  const pulses = tone !== "healthy" && tone !== "idle";
-  return <span className={cn("size-2 shrink-0 rounded-full", DOT[tone], pulses && "animate-pulse")} aria-hidden="true" />;
+/** One round of checks. `null` stores or connectors: that call failed, which is a state to show. */
+interface Checks {
+  stores: HealthDetailed | null;
+  connectors: OtConnectorRegistry | null;
+  apis: ProbeRow[];
+  checkedAt: string;
 }
 
 function Toggle({ on, onClick, label }: { on: boolean; onClick: () => void; label: string }) {
@@ -97,14 +94,11 @@ function Toggle({ on, onClick, label }: { on: boolean; onClick: () => void; labe
 }
 
 export default function SystemHealthPage() {
-  const router = useRouter();
-  const [authorized, setAuthorized] = useState<boolean | null>(null);
-  const [stores, setStores] = useState<HealthDetailed | null>(null);
-  // `undefined` = not loaded yet; `null` = the connector service is unreachable (a real state).
-  const [connectors, setConnectors] = useState<OtConnectorRegistry | null | undefined>(undefined);
-  const [apis, setApis] = useState<ProbeRow[]>(API_GROUPS);
-  const [checkedAt, setCheckedAt] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const demo = useIsDemo();
+  // The last round, with its age in the banner, stands while the next one runs. Null: none yet.
+  const [checks, setChecks] = useState(() => recall<Checks>("system-health") ?? null);
+  const loading = checks === null;
+  const { stores = null, connectors, apis = API_GROUPS as ProbeRow[], checkedAt } = checks ?? {};
   const [refreshing, setRefreshing] = useState(false);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   const runRef = useRef<() => void>(() => {});
@@ -118,24 +112,12 @@ export default function SystemHealthPage() {
   const [modelBusy, setModelBusy] = useState<Record<string, boolean>>({});
   const modelTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Admin-only.
-  useEffect(() => {
-    let alive = true;
-    getMe().then((u) => {
-      if (!alive) return;
-      const ok = !!u && ADMIN_VIEW_ROLES.includes(u.role);
-      setAuthorized(ok);
-      if (!ok) router.replace(u?.role === "field_worker" ? "/briefs" : "/overview");
-    });
-    return () => { alive = false; };
-  }, [router]);
-
   // Always-on cheap probes.
   useEffect(() => {
-    if (!authorized) return;
     let alive = true;
     const load = async () => {
       setRefreshing(true);
+      const keep = startRead("system-health");
       try {
         const [health, results, registry] = await Promise.all([
           // A failed readiness call is a state to show, not a reason to stop: it used to reject the
@@ -144,27 +126,23 @@ export default function SystemHealthPage() {
           Promise.all(API_GROUPS.map((g) => probeEndpoint(g.probe))),
           getOtConnectors().then((r) => r.data).catch(() => null),
         ]);
-        if (!alive) return;
-        setStores(health);
-        setConnectors(registry);
-        setApis(API_GROUPS.map((g, i) => ({ ...g, result: results[i] })));
-        setCheckedAt(new Date().toISOString());
+        const round: Checks = {
+          stores: health, connectors: registry, apis: API_GROUPS.map((g, i) => ({ ...g, result: results[i] })), checkedAt: new Date().toISOString(),
+        };
+        keep(round);
+        if (alive) arrive(() => setChecks(round));
       } finally {
-        if (alive) {
-          setLoading(false);
-          setRefreshing(false);
-        }
+        if (alive) setRefreshing(false);
       }
     };
     runRef.current = () => { void load(); };
     void load();
     timer.current = setInterval(() => { void load(); }, POLL_MS);
     return () => { alive = false; if (timer.current) clearInterval(timer.current); };
-  }, [authorized]);
+  }, []);
 
   // Opt-in model probes: probe enabled providers now, then every 60s.
   useEffect(() => {
-    if (!authorized) return;
     let alive = true;
     const on = MODELS.filter((m) => enabled[m.key]).map((m) => m.key);
     if (on.length === 0) return;
@@ -178,7 +156,7 @@ export default function SystemHealthPage() {
     void probe();
     modelTimer.current = setInterval(() => { void probe(); }, MODEL_POLL_MS);
     return () => { alive = false; if (modelTimer.current) clearInterval(modelTimer.current); };
-  }, [authorized, enabled]);
+  }, [enabled]);
 
   function toggleModel(key: string) {
     setEnabled((prev) => {
@@ -188,8 +166,6 @@ export default function SystemHealthPage() {
       return next;
     });
   }
-
-  if (authorized === null || authorized === false) return null;
 
   const services = [...(stores?.services ?? [])].sort((a, b) => STORE_RANK[a.status] - STORE_RANK[b.status]);
   const isSlow = (r?: ProbeResult) => !!r?.ok && r.latencyMs > SLOW_MS;
@@ -222,7 +198,7 @@ export default function SystemHealthPage() {
         )}
       >
         <div className="flex items-center gap-3">
-          <StatusDot tone={overall} />
+          <span className={cn("size-2 shrink-0", overall === "healthy" ? "bg-verified" : "animate-pulse bg-caution")} aria-hidden="true" />
           <p className="text-body font-semibold text-ink">
             {loading ? "Checking all systems…" : allUp ? "All systems operational" : "Attention needed. One or more checks are failing or slow."}
           </p>
@@ -261,21 +237,16 @@ export default function SystemHealthPage() {
                       return (
                         <tr key={a.group} className="border-b border-line last:border-0">
                           <td className="px-4 py-3 sm:px-5">
-                            <div className="flex items-center gap-2.5">
-                              <StatusDot tone={slow ? "degraded" : ok ? "healthy" : "down"} />
-                              <div className="min-w-0">
-                                <p className="truncate text-body font-medium text-ink">{a.group}</p>
-                                <p className="truncate text-label text-muted">{a.layer}</p>
-                              </div>
-                            </div>
+                            <p className="truncate text-body font-medium text-ink">{a.group}</p>
+                            <p className="truncate text-label text-muted">{a.layer}</p>
                           </td>
-                          <td className="hidden px-4 py-3 sm:table-cell"><code className="text-caption text-muted">{a.endpoint}</code></td>
-                          <td className="px-4 py-3 text-right">
+                          <td className="hidden px-4 py-3 sm:px-5 sm:table-cell"><code className="text-caption text-muted">{a.endpoint}</code></td>
+                          <td className="px-4 py-3 sm:px-5 text-right">
                             {a.result && a.result.status !== 0
                               ? <span className="tabular text-caption text-muted">{Math.round(a.result.latencyMs)} ms</span>
                               : <span className="text-caption text-muted">—</span>}
                           </td>
-                          <td className="px-4 py-3 text-right">
+                          <td className="px-4 py-3 sm:px-5 text-right">
                             <StatusBadge dot tone={slow ? "caution" : ok ? "verified" : "danger"}>
                               {slow ? "Slow" : ok ? "OK" : a.result?.status ? `HTTP ${a.result.status}` : "Unreachable"}
                             </StatusBadge>
@@ -311,16 +282,11 @@ export default function SystemHealthPage() {
                     : services.map((s) => (
                         <tr key={s.name} className="border-b border-line last:border-0">
                           <td className="px-4 py-3 sm:px-5">
-                            <div className="flex items-center gap-2.5">
-                              <StatusDot tone={s.status} />
-                              <div className="min-w-0">
-                                <p className="truncate text-body font-medium text-ink">{s.name}</p>
-                                {/* The API reports a failed check as the bare word "error", which the badge already says. */}
-                                {s.details && s.details !== "error" && <p className="truncate text-label text-danger" title={s.details}>{s.details}</p>}
-                              </div>
-                            </div>
+                            <p className="truncate text-body font-medium text-ink">{s.name}</p>
+                            {/* The API reports a failed check as the bare word "error", which the badge already says. */}
+                            {s.details && s.details !== "error" && <p className="truncate text-label text-danger" title={s.details}>{s.details}</p>}
                           </td>
-                          <td className="px-4 py-3 text-right">
+                          <td className="px-4 py-3 sm:px-5 text-right">
                             <StatusBadge dot tone={TONE[s.status]}>{capitalize(s.status)}</StatusBadge>
                           </td>
                         </tr>
@@ -362,8 +328,8 @@ export default function SystemHealthPage() {
                         <p className="text-body font-medium text-ink">{c.name}</p>
                         <p className="text-label text-muted">{c.protocol}{c.detail ? `, ${c.detail}` : ""}</p>
                       </td>
-                      <td className="hidden px-4 py-3 md:table-cell"><code className="text-caption text-muted">{c.config_var}</code></td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="hidden px-4 py-3 sm:px-5 md:table-cell"><code className="text-caption text-muted">{c.config_var}</code></td>
+                      <td className="px-4 py-3 sm:px-5 text-right">
                         {/* A configuration label, not live state: no dot. */}
                         <span className="whitespace-nowrap">
                           <StatusBadge tone={CONNECTOR_TONE[c.status as keyof typeof CONNECTOR_TONE] ?? "neutral"}>{CONNECTOR_LABEL[c.status] ?? c.status}</StatusBadge>
@@ -384,7 +350,9 @@ export default function SystemHealthPage() {
       {/* AI models & rate-limited services — opt-in */}
       <Panel
         title="AI models &amp; rate-limited services"
-        sub="Off by default, because each probe spends provider quota. When on, it checks once a minute."
+        sub={demo
+          ? "The demo account cannot switch these on, because each check spends provider quota."
+          : "Off by default, because each probe spends provider quota. When on, it checks once a minute."}
         className="mt-6"
       >
         <div className="divide-y divide-line">
@@ -395,12 +363,9 @@ export default function SystemHealthPage() {
             const name = providerName(m.key);
             return (
               <div key={m.key} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3 sm:px-5">
-                <div className="flex min-w-0 flex-1 basis-48 items-center gap-2.5">
-                  <StatusDot tone={!on ? "idle" : res?.ok ? "healthy" : busy ? "degraded" : "down"} />
-                  <div className="min-w-0">
-                    <p className="text-body font-medium text-ink">{name}</p>
-                    <p className="text-label text-muted [overflow-wrap:anywhere]">{m.sub}</p>
-                  </div>
+                <div className="min-w-0 flex-1 basis-48">
+                  <p className="text-body font-medium text-ink">{name}</p>
+                  <p className="text-label text-muted [overflow-wrap:anywhere]">{m.sub}</p>
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-3">
                   {on && (

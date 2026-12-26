@@ -58,6 +58,15 @@ describe("AssetDetailPage", () => {
     expect(screen.getByTestId("knowledge-graph")).toHaveTextContent("P-207");
   });
 
+  it.each([["PUB-CINIZA-P-5A", 1], ["EQ-101", 0]])("labels a real plant's public record: %s", async (asset_id, labels) => {
+    mocks.getAssetDetail.mockResolvedValue({
+      source: "live",
+      data: { asset_id, name: "Charge pump", equipment_class: "pump", criticalityLabel: "Critical", criticalityTone: "caution", aliases: [], knowledge: [] },
+    });
+    render(await AssetDetailPage({ params: Promise.resolve({ id: asset_id }) }));
+    expect(screen.queryAllByText("Real public record")).toHaveLength(labels);
+  });
+
   it("says a failed knowledge or alias lookup failed, instead of showing none", async () => {
     mocks.getAssetDetail.mockResolvedValue({
       source: "live",

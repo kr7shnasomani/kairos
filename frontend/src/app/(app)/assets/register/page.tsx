@@ -1,17 +1,15 @@
 "use client";
 
-import { visibleTo } from "@/components/use-role";
+import { useProfile, visibleTo } from "@/components/use-role";
 
 // Register assets — one at a time, or the EAM golden record as a CSV (Layer 1).
 // Separate from /assets/bootstrap on purpose: registering equipment is a data-entry job for admin and
 // engineer, confirming a provisional identity is an admin review. They shared one page and both Assets
 // buttons landed on it.
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { bulkImportAssets, confirmAssetIdentity, type AssetBulkImportResult, type AssetImportRow } from "@/lib/api";
 import { plainError } from "@/lib/utils";
-import { getMe } from "@/lib/auth";
-import type { Role } from "@/lib/types";
 import { Button, PageHeader, BackLink } from "@/components/ui";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { MDM_ROLES } from "../identity-action";
@@ -255,25 +253,10 @@ function BulkImportPanel({ siteId }: { siteId: string }) {
 }
 
 export default function RegisterAssetPage() {
-  const [ready, setReady] = useState(false);
-  const [role, setRole] = useState<Role | null>(null);
-  const [userId, setUserId] = useState("");
-  const [siteId, setSiteId] = useState("");
-
-  useEffect(() => {
-    getMe().then((u) => {
-      if (u) {
-        setRole(u.role);
-        setUserId(u.user_id);
-        setSiteId(u.site_id);
-      }
-      setReady(true);
-    });
-  }, []);
-
-  if (!ready) return <RouteSkeleton />;
+  const me = useProfile();
+  if (me === undefined) return <RouteSkeleton />;
   // Same rule as the header button: demo may register, and the API fences it to showcase rows.
-  const allowed = visibleTo(MDM_ROLES, role);
+  const allowed = visibleTo(MDM_ROLES, me?.role ?? null);
 
   return (
     <div data-testid="register-workspace" className="mx-auto max-w-[1400px]">
@@ -299,7 +282,7 @@ export default function RegisterAssetPage() {
               <h2 className="text-sm font-semibold text-ink">Register an asset</h2>
               <p className="mt-0.5 text-caption text-muted">One piece of equipment, confirmed by you as it is created.</p>
             </div>
-            <RegisterAssetForm userId={userId} siteId={siteId} />
+            <RegisterAssetForm userId={me?.user_id ?? ""} siteId={me?.site_id ?? ""} />
           </section>
 
           <section data-testid="import-assets" className="overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
@@ -307,7 +290,7 @@ export default function RegisterAssetPage() {
               <h2 className="text-sm font-semibold text-ink">Import from an EAM export</h2>
               <p className="mt-0.5 text-caption text-muted">Bulk-register the golden record. Rows that cannot land are reported; the rest still import.</p>
             </div>
-            <BulkImportPanel siteId={siteId} />
+            <BulkImportPanel siteId={me?.site_id ?? ""} />
           </section>
         </div>
       )}

@@ -56,6 +56,7 @@ router = APIRouter()
 # matching, so a free-text value is both a path-injection input and a way to impersonate a type.
 DOCUMENT_TYPES = frozenset({
     "oem_manual", "procedure", "inspection_report", "ptw", "shift_log", "regulation", "pid_drawing",
+    "incident_report",  # not an inspection: an accident report must never count as proof that one was done
 })
 
 # `occurred_at` sets valid_from. Future dates are refused and the past is bounded, so an uploader
@@ -151,7 +152,7 @@ async def ingest_document(
     temporal: TemporalDep,
     file: ReceivedFileDep,
     asset_id: str | None = Form(None, description="Canonical asset ID to link this document to"),
-    document_type: str = Form(..., description="oem_manual, procedure, inspection_report, ptw, shift_log, regulation"),
+    document_type: str = Form(..., description="oem_manual, procedure, inspection_report, ptw, shift_log, regulation, pid_drawing, incident_report"),
     source_system: str = Form("manual_upload"),
     authority_level: int = Form(4, ge=1, le=5, description="1=Regulatory 2=Engineering 3=OEM 4=Procedure 5=Field"),
     occurred_at: str | None = Form(None, description="Source document timestamp ISO8601 (e.g. 2024-01-15T08:30:00Z)"),
@@ -226,8 +227,8 @@ async def ingest_document(
         .eq("sha256_hash", sha256)
         .execute()
     )
-    from_showcase = tenant.is_demo_user(current_user)
-    if existing_doc := next((d for d in existing.data if tenant.is_demo_document(d) == from_showcase), None):
+    uploader_group = "demo" if tenant.is_demo_user(current_user) else None
+    if existing_doc := next((d for d in existing.data if tenant.document_group(d) == uploader_group), None):
         log.info("ingest.duplicate", sha256=sha256, document_id=existing_doc["document_id"])
         # Only name a record the caller may open: returning another site's document id told an
         # uploader that site holds this exact file, and gave them its id.
@@ -622,7 +623,7 @@ async def get_extraction_results(
     characters: int | None = None
     try:
         found = await es.search(
-            index=f"{settings.ELASTICSEARCH_INDEX_DOCUMENTS},{tenant.demo_store(settings.ELASTICSEARCH_INDEX_DOCUMENTS)}",
+            index=tenant.every_store(settings.ELASTICSEARCH_INDEX_DOCUMENTS),
             body={"query": {"term": {"document_id": document_id}}, "size": 1, "_source": ["content"]},
             ignore_unavailable=True,
         )
@@ -868,7 +869,7 @@ async def release_held_document(
     `unverified` edges and low-confidence entities still quarantine, so releasing the scan does not
     verify what is read from it. The previous job row is kept; the release gets a new one.
     """
-    await tenant.guard_row(db, current_user, "documents", document_id)
+    await tenant.guard_row(db, current_user, "documents", document_id, public_ok=True)
     held = await _held_job(db, document_id)
     reviewer = current_user.get("user_id", "unknown")
 
@@ -950,7 +951,7 @@ async def reject_held_document(
     The vault artifact is never deleted (immutability) — the job is closed as `rejected` so it leaves the
     review state, and a legible rescan is ingested as a new document (and may supersede this one).
     """
-    await tenant.guard_row(db, current_user, "documents", document_id)
+    await tenant.guard_row(db, current_user, "documents", document_id, public_ok=True)
     held = await _held_job(db, document_id)
     reviewer = current_user.get("user_id", "unknown")
     note = (decision.note if decision else None) or "scan unreadable"
@@ -1258,9 +1259,11 @@ async def get_redacted_document(
     NER again takes up to two minutes, so it is only the fallback for a document that never reached the
     graph. Structured identifiers are matched by pattern.
     """
+    if is_note(document_id):  # 404 once its approval is taken back, or on another site: the index still holds its words
+        await _field_note(db, document_id, current_user)
     # The document may be real or showcase; the id is unique across both, so look in both.
     result = await es.search(
-        index=f"{settings.ELASTICSEARCH_INDEX_DOCUMENTS},{tenant.demo_store(settings.ELASTICSEARCH_INDEX_DOCUMENTS)}",
+        index=tenant.every_store(settings.ELASTICSEARCH_INDEX_DOCUMENTS),
         body={"query": {"term": {"document_id": document_id}}, "size": 1},
         ignore_unavailable=True,
     )
@@ -1513,7 +1516,7 @@ async def supersede_document(
     index_errors: list[str] = []
     try:
         await es.update(
-            index=tenant.store_for(settings_dep.ELASTICSEARCH_INDEX_DOCUMENTS, demo=showcase),
+            index=tenant.store_for(settings_dep.ELASTICSEARCH_INDEX_DOCUMENTS, "demo" if showcase else None),
             id=document_id,
             body={"doc": {"status": "superseded"}},
         )
@@ -1525,7 +1528,7 @@ async def supersede_document(
 
     try:
         await VectorStoreService(qdrant, settings_dep).mark_superseded(
-            tenant.store_for(settings_dep.QDRANT_COLLECTION_DOCUMENTS, demo=showcase), document_id
+            tenant.store_for(settings_dep.QDRANT_COLLECTION_DOCUMENTS, "demo" if showcase else None), document_id
         )
     except Exception as exc:
         index_errors.append("qdrant")

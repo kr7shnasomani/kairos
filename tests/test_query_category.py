@@ -429,3 +429,10 @@ def test_rca_hypotheses_never_cite_a_document_called_none():
     assert hyps[3]["sources"] == []
     # A bare English word is not a document id — every real one carries a digit or hyphen.
     assert hyps[4]["sources"] == []
+
+
+@pytest.mark.timeout(20)
+def test_an_answer_padded_with_blanks_is_read_at_once():
+    """The time grew with the square of the blanks: 32,000 took 4 seconds, on the event loop."""
+    parsed = LLMService.parse_synthesis_response("ANSWER: a" + " " * 300_000 + "b \n CONFIDENCE: 0.9 \n SOURCES_USED: 1")
+    assert parsed["answer"].endswith("b") and (parsed["confidence"], parsed["sources_used"]) == (0.9, [1])

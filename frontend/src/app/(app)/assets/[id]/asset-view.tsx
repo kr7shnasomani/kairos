@@ -40,6 +40,7 @@ export function AssetView({ asset: a, saved = false }: { asset: AssetDetailView;
           lede={<><span className="tabular text-accent">{a.asset_id}</span>, {classLabel}{a.parent && <>, part of {a.parent}</>}</>}
           actions={
             <>
+              {a.asset_id.startsWith("PUB-") && <StatusBadge tone="neutral">Real public record</StatusBadge>}
               <StatusBadge tone={a.criticalityTone}>{a.criticalityLabel}</StatusBadge>
             </>
           }

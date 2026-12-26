@@ -66,12 +66,14 @@ describe("Truncate", () => {
 describe("StatusBadge dot", () => {
   it("draws no dot on a category label by default", () => {
     const { container } = render(<StatusBadge tone="caution">Critical</StatusBadge>);
-    expect(container.querySelector(".rounded-full")).toBeNull();
+    expect(container.querySelector("[aria-hidden]")).toBeNull();
   });
 
-  it("draws the dot for live state when asked", () => {
+  it("draws a square for live state when asked", () => {
     const { container } = render(<StatusBadge tone="verified" dot>Healthy</StatusBadge>);
-    expect(container.querySelector(".rounded-full")).not.toBeNull();
+    const mark = container.querySelector("[aria-hidden]");
+    expect(mark).not.toBeNull();
+    expect(mark?.className).not.toContain("rounded");
   });
 });
 

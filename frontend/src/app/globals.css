@@ -57,7 +57,7 @@
   /* Square chrome, as on the landing page. Tailwind v4's rounded-{xs…4xl}
      utilities read these variables, and unlayered :root beats its @layer theme
      defaults, so this one block squares every card, button, input and tab.
-     rounded-full is not variable-driven and stays round: dots, avatars. */
+     rounded-full is not variable-driven and stays round: avatars, radio buttons, the recording light. */
   --radius: 0;
   --radius-lg: 0;
   --radius-xs: 0;
@@ -233,7 +233,7 @@
 @keyframes panel-in {
   from { opacity: 0; transform: translateY(6px) scale(0.98); }
 }
-/* Short fade + rise for revealed panels (ChartCard expand). Routes use .app-route. */
+/* Short fade + rise for revealed panels (ChartCard expand). */
 @keyframes page-in {
   from { opacity: 0; transform: translateY(8px); }
 }
@@ -432,8 +432,22 @@ body {
    only — nothing moves, and reduced-motion callers skip the transition entirely. */
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 260ms;
-  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  animation-duration: 200ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Page change, and a page's outline giving way to its content (app-shell.tsx): one picture dissolves into
+   the other. They are one pair, so what stays in place (tabs, a title) does not dim halfway, and the group
+   is held still, so nothing moves or stretches. Short: the browser takes no clicks while it runs. */
+::view-transition-group(.page) { animation: none; }
+::view-transition-old(.page),
+::view-transition-new(.page) {
+  height: auto;
+  animation-duration: 200ms;
+  /* Most of the change comes first, so the two pages barely overlap. */
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Inherited from the group otherwise, which has none: the old page came back for the last frame. */
+  animation-fill-mode: both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -441,6 +455,8 @@ body {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+  /* `*` does not reach these. */
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
 
 ::selection {
@@ -964,16 +980,6 @@ button:not(:disabled),
 .lp-anim .lp-swap {
   animation: lp-rise 0.35s cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
-
-@keyframes app-route-enter {
-  from { opacity: 0; transform: translateY(0.5rem); }
-  to { opacity: 1; transform: translateY(0); }
-}
-/* `backwards`, never `both`: a retained `transform: translateY(0)` makes this a
-   containing block for every `position: fixed` descendant, which pinned overlays
-   (quarantine ItemPanel, modals) to the route element and scrolled them with the
-   page instead of the viewport. */
-.app-route { animation: app-route-enter 0.2s ease-out backwards; }
 
 @keyframes drawer-in {
   from { transform: translateX(-100%); }

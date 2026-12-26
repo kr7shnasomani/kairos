@@ -50,7 +50,7 @@ const COLUMNS: TableColumn<Row>[] = [
 
 export default function TimestampDriftPage() {
   const router = useRouter();
-  const state = useFetch(getTimestampDrift);
+  const state = useFetch(getTimestampDrift, [], "timestamp-drift");
   const report = state.status === "live" ? state.data : null;
   const loading = state.status === "loading";
 
@@ -72,7 +72,7 @@ export default function TimestampDriftPage() {
         </section>
       ) : (
         <>
-          <div className="mt-5 mesh stagger grid-cols-2 lg:grid-cols-4">
+          <div className="mt-5 mesh grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Compound events checked" value={report?.compound_events_checked} loading={loading} />
             <KpiCard label="Drift detected" value={report?.drift_detected_count} tone={report?.drift_detected_count ? "caution" : "neutral"} loading={loading} />
             <KpiCard label="Tolerance" value={report ? `${report.tolerance_minutes} min` : null} loading={loading} />

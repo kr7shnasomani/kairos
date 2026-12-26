@@ -112,7 +112,7 @@ export default function CompliancePage() {
 }
 
 function ComplianceHub() {
-  const state = useFetch(fetchCompliance);
+  const state = useFetch(fetchCompliance, [], "compliance");
   const loading = state.status === "loading";
   const data = state.status === "live" ? state.data : null;
 
@@ -196,7 +196,7 @@ function ComplianceHub() {
       ) : (
         <>
           {/* KPI strip: no evidence at all, by severity; unverified evidence is counted alongside. */}
-          <div data-testid="compliance-kpis" className="mt-6 mesh stagger grid-cols-1 sm:grid-cols-3">
+          <div data-testid="compliance-kpis" className="mt-6 mesh grid-cols-1 sm:grid-cols-3">
             <KpiCard label="Critical gaps" value={gapTotals.critical} sub={kpiSub("critical", "No evidence on file")} tone={gapTotals.critical > 0 ? "danger" : "verified"} loading={loading} />
             <KpiCard label="Major gaps" value={gapTotals.major} sub={kpiSub("major", "No evidence on file")} tone={gapTotals.major > 0 ? "caution" : "verified"} loading={loading} />
             <KpiCard label="Minor gaps" value={gapTotals.minor} sub={kpiSub("minor", "No evidence on file")} tone={gapTotals.minor > 0 ? "info" : "verified"} loading={loading} />

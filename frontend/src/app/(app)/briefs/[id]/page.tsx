@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 import { getBrief, isNotFound } from "@/lib/api";
 import { BriefDetail } from "@/components/brief-detail";
+import { Reveal } from "@/components/reveal";
 
 // A missing brief, or one this user may not read (the API answers 404 for both), is a not-found
 // page, not "Something went wrong" with a retry that can never succeed. Cached so the tab title
@@ -26,5 +27,5 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function BriefPage({ params }: { params: Promise<{ id: string }> }) {
   const brief = await loadBrief((await params).id);
   if (!brief) notFound();
-  return <BriefDetail brief={brief} />;
+  return <Reveal><BriefDetail brief={brief} /></Reveal>;
 }

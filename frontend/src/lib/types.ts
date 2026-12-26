@@ -354,6 +354,8 @@ export interface PromoteQuarantineRequest {
   relationship_type: string;
   document_type?: string;
   notes?: string;
+  /** `session_context.rev` as shown: the API refuses a decision on an item that changed since. */
+  rev?: number;
 }
 
 // --- Documents (GET /documents/, /documents/{id}) ---
@@ -368,7 +370,7 @@ export interface VaultDocument {
   /** Image-path documents are where handwriting lives. A flag, deliberately not a confidence
    *  penalty — lowering the score would push these under the 0.7 quarantine threshold. */
   handwriting_suspect?: boolean;
-  document_type: string; // oem_manual | procedure | inspection_report | ptw | shift_log | regulation | pid_drawing
+  document_type: string; // oem_manual | procedure | inspection_report | ptw | shift_log | regulation | pid_drawing | incident_report
   authority_level: AuthorityLevel;
   source_system: string;
   vault_url: string | null;
@@ -387,6 +389,8 @@ export interface VaultDocument {
   asset_links?: string[];
   /** Detail only: the document belongs to the showcase plant (the demo account may act on it). */
   showcase?: boolean;
+  /** `source` is set on a real plant's public record: where the document was published, and on what terms. */
+  access_tags?: { source?: { title: string; publisher: string; source_url: string; licence: string } };
   occurred_at?: string | null;
   /** Detail only: the email this file came attached to. */
   attached_to?: string | null;

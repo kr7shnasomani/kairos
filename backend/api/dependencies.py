@@ -617,6 +617,7 @@ _DEMO_CAPS = {
     "upload": {"sign_in": 20, "address": 50, "day": 100, "fail_closed": True},
     "promote": {"sign_in": 60, "address": 300},
     "answer": {"sign_in": 60, "address": 300},  # each off-boarding answer adds a review-queue row
+    "new record": {"sign_in": 60, "address": 300},  # assets and deviation flags, counted together
     "bulk import": {"sign_in": 10, "address": 50},
     "search": {"sign_in": 300, "address": 1500},  # every search embeds the question with a paid model
     "alerts": {"sign_in": 120, "address": 1500},  # asked for on every visit, and a new browser is sent one alert
@@ -661,6 +662,7 @@ def _demo_cap(kind: str):
 demo_upload_cap = _demo_cap("upload")
 demo_promote_cap = _demo_cap("promote")
 demo_answer_cap = _demo_cap("answer")
+demo_record_cap = _demo_cap("new record")
 demo_bulk_cap = _demo_cap("bulk import")
 demo_search_cap = _demo_cap("search")
 demo_export_cap = _demo_cap("export")
@@ -733,7 +735,7 @@ def site_scope(current_user: dict, requested: str | None, *, write: bool = False
             detail="This account has no site assigned; ask an administrator to set one.",
         )
     if requested and requested != own:
-        if not write and tenant.sees_showcase(current_user) and tenant.is_demo_site(requested):
+        if not write and tenant.sees_showcase(current_user) and tenant.site_group(requested):
             return requested
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

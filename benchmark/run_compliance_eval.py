@@ -85,18 +85,18 @@ ASSET_DOC_TYPES = {
 
 # (clause_id, applies_to_equipment_class, requires_document_type) — mirrors seed_regulations.py.
 CLAUSES = [
-    ("4.1.1", "pump", "procedure"),
-    ("4.1.2", "pump", "inspection_report"),
-    ("4.2.1", "vessel", "inspection_report"),
-    ("4.2.2", "vessel", "oem_manual"),
-    ("4.3.1", "valve", "procedure"),
-    ("4.3.2", "valve", "inspection_report"),
-    ("5.1.1", "compressor", "procedure"),
-    ("5.1.2", "compressor", "procedure"),
+    ("3.4.5(b)(ii)", "pump", "procedure"),
+    ("3.4.5(c)(x)", "pump", "inspection_report"),
+    ("3.4.5(c)(vi)", "vessel", "inspection_report"),
+    ("3.4.5(c)(xxiv)", "vessel", "oem_manual"),
+    ("3.4.5(a)(i)(I)", "valve", "procedure"),
+    ("3.4.5(c)(iii)", "valve", "inspection_report"),
+    ("3.4.5(b)(vi)", "compressor", "procedure"),
+    ("1.5.1(c)(xi)(IV)", "compressor", "procedure"),
     ("8.1.1", None, "procedure"),
-    ("8.2.1", None, "procedure"),
+    ("8.2", None, "procedure"),
     ("9.1.1", None, "procedure"),
-    ("10.2.1", None, "procedure"),
+    ("10.2", None, "procedure"),
 ]
 
 

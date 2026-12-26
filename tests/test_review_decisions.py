@@ -224,10 +224,10 @@ def test_whoever_asked_for_a_change_cannot_approve_it(monkeypatch, action, key):
         return None
 
     async def showcase(*_a, **_k):
-        return True
+        return "demo"
 
     monkeypatch.setattr(governance, "_resolve_moc_conflict", effects)
-    monkeypatch.setattr("api.services.tenant.is_showcase_row", showcase)
+    monkeypatch.setattr("api.services.tenant.row_group", showcase)
 
     class Db(Scripted):
         """The audit log holds one request, by u-asker."""

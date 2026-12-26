@@ -221,7 +221,7 @@ export default function CopilotPage() {
                   Showing source documents only. Written answers are switched off on this deployment.
                 </div>
               )}
-              <div className="mesh stagger mt-8 sm:grid-cols-2">
+              <div className="mesh mt-8 sm:grid-cols-2">
                 {SUGGESTIONS.map((s, i) => (
                   <button
                     key={s}

@@ -14,7 +14,7 @@ import { StatPills } from "@/components/stat-pills";
 
 // `key` must match the framework value stored on Neo4j regulation nodes (underscored). Only frameworks
 // actually seeded in the graph are listed (GET /compliance/frameworks → configured_frameworks).
-const FRAMEWORKS = ["OISD_117", "ISO_45001"];
+const FRAMEWORKS = ["PNGRB_2023", "ISO_45001"];
 
 /** AuditPackClause re-mapped so it satisfies DataTable's Record constraint. */
 type ClauseRow = Pick<AuditPackClause, keyof AuditPackClause>;
@@ -128,14 +128,14 @@ export default function AuditPackPage() {
 }
 
 function AuditPack() {
-  // The framework lives in the URL: opening a document and pressing Back used to reset it to OISD-117.
+  // The framework lives in the URL: opening a document and pressing Back used to reset it to the first one.
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const requested = params.get("framework");
   const framework = requested && FRAMEWORKS.includes(requested) ? requested : FRAMEWORKS[0];
   const frameworkName = frameworkLabel(framework);
-  const state = useFetch(() => getAuditPack(framework), [framework]);
+  const state = useFetch(() => getAuditPack(framework), [framework], "audit-pack");
   const loading = state.status === "loading";
   const failed = state.status === "error";
   const pack = state.status === "live" ? state.data : null;

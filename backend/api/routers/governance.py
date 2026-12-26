@@ -45,7 +45,7 @@ from api.services.info_requests import ask_submitter
 from api.services.llm import LLMService
 from api.services.metrics import conflicts_open
 from api.services.moc_draft import draft_moc_change
-from api.services.review_items import changed, still
+from api.services.review_items import changed, refuse_unseen, still
 from api.services.search_engine import SearchEngineService
 from api.services.timeline import as_utc
 from api.services.topology import fixture_document_ids, mark_fixture_blast_radius
@@ -394,6 +394,8 @@ async def promote_quarantine_item(
             detail=f"Item already has review_status='{item['review_status']}'.",
         )
     _refuse_settled_elsewhere(item)
+    if not unfinished:
+        refuse_unseen(item.get("session_context"), payload.rev)
 
     asset_id = item.get("asset_id")
     if not asset_id:
@@ -448,7 +450,7 @@ async def promote_quarantine_item(
     else:
         ctx = changed(ctx, promotion={
             "authority_level": authority_level, "searchable": False if has_words else None, "recorded": False,
-            "request": payload.model_dump(),
+            "request": payload.model_dump(exclude={"rev"}),
         })
         values = {"review_status": "promoted", "reviewer_id": approver, "reviewed_at": now_iso, "session_context": ctx}
     # `still`: an answer from the sender that lands now is not overwritten, and is not approved unread.
@@ -647,6 +649,7 @@ async def settle_brief_recheck(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This item is not a brief recheck.")
     if item["review_status"] != "pending":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Item is already '{item['review_status']}'.")
+    refuse_unseen(item.get("session_context"), payload.rev)
     return await settle_recheck(
         db, GraphService(driver), item, payload.wrong_document_ids, current_user.get("user_id", "unknown"), payload.note
     )

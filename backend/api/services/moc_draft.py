@@ -89,7 +89,7 @@ async def draft_moc_change(moc: dict, *, llm, vector_store, db, settings) -> dic
         return None
     rows = await document_rows(db, affected, columns="document_id, file_name, document_type, authority_level")
     meta = {r["document_id"]: r for r in rows}
-    collection = tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, demo=tenant.is_demo_id(moc.get("asset_id")))
+    collection = tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, tenant.asset_group(moc.get("asset_id")))
     texts = {d: await vector_store.document_text(collection, d) for d in affected}
 
     def block(tag: str, doc: str) -> str:

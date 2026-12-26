@@ -138,6 +138,10 @@ async def test_a_recheck_the_graph_could_not_finish_goes_back_to_the_queue(graph
     [item] = db.tables["quarantine_items"]
     assert item["review_status"] == "pending" and not item["session_context"]["outcome"]
     graph.down = ()
+    with pytest.raises(HTTPException) as exc:
+        await governance.settle_brief_recheck(item_id, answer, db, None, REVIEWER)
+    assert exc.value.status_code == 409  # the item moved on since this reviewer opened it
+    answer.rev = item["session_context"]["rev"]
     assert (await governance.settle_brief_recheck(item_id, answer, db, None, REVIEWER))["facts_disputed"] == 1
 
 
@@ -153,7 +157,8 @@ async def test_a_second_answer_puts_back_what_a_failed_first_one_had_marked(grap
         await governance.settle_brief_recheck(item_id, SettleRecheckRequest(wrong_document_ids=[cited[0], "DOC-B"]), db, None, REVIEWER)
     assert db.tables["quarantine_items"][0]["review_status"] == "disputed" and graph.restored == []
 
-    await governance.settle_brief_recheck(item_id, SettleRecheckRequest(), db, None, REVIEWER)
+    shown = db.tables["quarantine_items"][-1]["session_context"]["rev"]
+    await governance.settle_brief_recheck(item_id, SettleRecheckRequest(rev=shown), db, None, REVIEWER)
     assert graph.restored == [(["P-101"], item_id, [])]
     assert [r["review_status"] for r in db.tables["quarantine_items"]] == ["promoted", "disputed", "archived"]
 

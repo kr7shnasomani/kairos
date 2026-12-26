@@ -103,7 +103,7 @@ class EventAck(BaseModel):
 
 
 class DeviationFlagEvent(BaseModel):
-    asset_id: str
+    asset_id: EventRef
     description: FreeText
     affected_topology_path: OptionalFreeText = None
     flag_id: uuid.UUID | None = Field(None, description="Made by the sender. The same flag sent again is filed once")

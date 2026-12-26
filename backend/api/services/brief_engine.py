@@ -19,6 +19,7 @@ from api.models.brief import Brief, SourceCitation
 from api.models.event import PTWEvent, ShiftHandoverEvent, WorkOrderEvent
 from api.services import tenant
 from api.services.brief_recheck import is_recheck
+from api.services.compliance import CLAUSE_APPLIES
 from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts
 from api.services.event_bus import EventBusService
 from api.services.field_notes import approved_hits, note_rows
@@ -343,7 +344,7 @@ class BriefEngine:
 
         graph_task = self.graph.get_asset_knowledge_at(asset_id)
         vector_task = self._vector_search(f"failure {failure_code} {failure_family}", asset_id)
-        timeline_task = self._get_failure_timeline(asset_id)
+        timeline_task = self._get_failure_timeline(asset_id, event_dict.get("occurred_at"))
         quarantine_task = self._get_quarantine(asset_id)
 
         results = await asyncio.gather(
@@ -503,7 +504,7 @@ class BriefEngine:
         performed_by = event_dict.get("performed_by", "unknown")
         event_id = event_dict.get("event_id")
 
-        timeline_task = self._get_failure_timeline(asset_id)
+        timeline_task = self._get_failure_timeline(asset_id, event_dict.get("occurred_at"))
         last_inspection_task = self._get_last_inspection(asset_id)
         compliance_task = self._get_asset_compliance_obligations(asset_id)
         graph_task = self.graph.get_asset_knowledge_at(asset_id)
@@ -698,15 +699,17 @@ class BriefEngine:
     # Private helpers
     # -------------------------------------------------------------------------
 
-    async def _get_failure_timeline(self, asset_id: str) -> list[dict[str, Any]]:
-        """90-day work order history for an asset — used for recurrence interval analysis."""
-        cutoff = (datetime.now(UTC) - timedelta(days=90)).isoformat()
+    async def _get_failure_timeline(self, asset_id: str, occurred_at: str | None) -> list[dict[str, Any]]:
+        """The asset's work orders of the 90 days up to the failure — used for recurrence interval analysis."""
+        until = datetime.fromisoformat(occurred_at.replace("Z", "+00:00")) if occurred_at else datetime.now(UTC)
+        cutoff = (until - timedelta(days=90)).isoformat()
         result = await asyncio.to_thread(
             lambda: self.db.table("operational_events")
             .select("occurred_at, payload")
             .eq("asset_id", asset_id)
             .eq("event_type", "work_order_created")
             .gte("occurred_at", cutoff)
+            .lte("occurred_at", until.isoformat())
             .order("occurred_at", desc=True)
             .limit(20)
             .execute()
@@ -775,14 +778,14 @@ class BriefEngine:
             # real one never counts showcase rows. It used to count every conflict in the store.
             query = query.like("asset_id", f"{tenant.DEMO_PREFIX}*")
         else:
-            query = query.or_(f"asset_id.is.null,asset_id.not.like.{tenant.DEMO_PREFIX}*")
+            query = tenant.scope(query, None, "asset_id", nullable=True)
         result = await asyncio.to_thread(lambda: query.execute())
         return result.data or []
 
     async def _es_procedures(self, asset_id: str) -> list[dict[str, Any]]:
         docs_index = self.settings.ELASTICSEARCH_INDEX_DOCUMENTS
         resp = await self.es.search(
-            index=f"{docs_index},{tenant.demo_store(docs_index)}" if tenant.is_demo_id(asset_id) else docs_index,
+            index=f"{docs_index},{tenant.demo_store(docs_index)}" if tenant.is_demo_id(asset_id) else tenant.store_for(docs_index, tenant.asset_group(asset_id)),
             ignore_unavailable=True,
             body={
                 "query": {"bool": {
@@ -814,7 +817,7 @@ class BriefEngine:
         cypher = f"""
         MATCH (a:Asset) WHERE a.asset_id IN $asset_ids
         MATCH (reg:Concept {{type: 'Regulation'}})
-        WHERE {_CLAUSE_APPLIES_TO_ASSET}
+        WHERE {CLAUSE_APPLIES}
         RETURN DISTINCT reg.clause_id AS clause_id, reg.requirement_text AS requirement_text
         ORDER BY clause_id
         LIMIT 5
@@ -916,7 +919,7 @@ class BriefEngine:
         cypher = f"""
         MATCH (a:Asset {{asset_id: $asset_id}})
         MATCH (reg:Concept {{type: 'Regulation'}})
-        WHERE {_CLAUSE_APPLIES_TO_ASSET}
+        WHERE {CLAUSE_APPLIES}
         RETURN reg.clause_id AS clause_id, reg.requirement_text AS requirement_text
         LIMIT 5
         """
@@ -984,15 +987,6 @@ _REL_FRIENDLY = {
     "GOVERNED_BY": "governing procedure",
     "HAS_PARAMETER": "process parameter",
 }
-
-
-# Same applicability rule the compliance cockpit uses (routers/compliance.py): clauses name a coarse
-# class ("valve") while assets carry a specific one ("valve_isolation"), so equality matched nothing
-# and a tag-out brief listed no obligations. NULL = applies to every class.
-_CLAUSE_APPLIES_TO_ASSET = """(reg.applies_to_equipment_class IS NULL
-            OR a.equipment_class = reg.applies_to_equipment_class
-            OR a.equipment_class CONTAINS reg.applies_to_equipment_class
-            OR reg.applies_to_equipment_class CONTAINS a.equipment_class)"""
 
 
 def _humanize_rel(rel: str | None) -> str:

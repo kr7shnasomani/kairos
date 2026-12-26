@@ -20,6 +20,8 @@ Fixture (both assets are pumps, so both clauses apply to both):
 Expected: EQ-101/4.1.1 covered (absent) · EQ-101/4.1.2 gap
           EQ-102/4.1.1 unverified_evidence · EQ-102/4.1.2 gap
 The previous query returned all four as gaps.
+A real plant's public record is a pump too, with a clause of its own site: PUB-CINIZA-P-5A/j gap, and no
+other pair, because a clause with sites covers only those and one without never covers a public record.
 """
 
 import asyncio
@@ -42,6 +44,10 @@ CREATE (r2:Concept {concept_id:'OISD-117-4.1.2', type:'Regulation', framework:'O
         applies_to_equipment_class:'pump', requires_document_type:['inspection_report'], authority_level:1})
 CREATE (a1:Asset {asset_id:'EQ-101', tag_number:'EQ-101', equipment_class:'pump', site_id:'SITE-1'})
 CREATE (a2:Asset {asset_id:'EQ-102', tag_number:'EQ-102', equipment_class:'pump', site_id:'SITE-1'})
+CREATE (r3:Concept {concept_id:'OSHA-119-J', type:'Regulation', framework:'OSHA_1910_119',
+        clause_id:'j', requirement_text:'Keep written procedures.', applies_to_sites:['SITE_PUB_CINIZA'],
+        requires_document_type:['procedure'], authority_level:1})
+CREATE (a3:Asset {asset_id:'PUB-CINIZA-P-5A', tag_number:'P-5A', equipment_class:'pump', site_id:'SITE_PUB_CINIZA'})
 CREATE (d1:Document {document_id:'DOC-SOP-1', document_type:'procedure'})
 CREATE (d2:Document {document_id:'DOC-SOP-2', document_type:'procedure'})
 CREATE (a1)-[:KNOWLEDGE_EDGE {edge_id:'e1', relationship_type:'DOCUMENTED_BY',
@@ -52,10 +58,12 @@ CREATE (a2)-[:KNOWLEDGE_EDGE {edge_id:'e2', relationship_type:'DOCUMENTED_BY',
         document_id:'DOC-SOP-2', confidence:0.9, verification_status:'unverified'}]->(d2)
 """
 
+SEES_ALL = {"site_id": None, "hide_demo": False}
 QUERIES = {
-    "_GAP_CYPHER": (_GAP_CYPHER, {"framework": None, "asset_id": None, "site_id": None, "limit": 100}),
-    "_DASHBOARD_CYPHER": (_DASHBOARD_CYPHER, {"site_id": None}),
-    "_AUDIT_CYPHER": (_AUDIT_CYPHER, {"framework": "OISD_117", "clauses": None}),
+    "_GAP_CYPHER": (_GAP_CYPHER, {**SEES_ALL, "framework": None, "min_authority": None, "max_authority": None,
+                                  "asset_id": None, "status": None, "offset": 0, "limit": 100}),
+    "_DASHBOARD_CYPHER": (_DASHBOARD_CYPHER, SEES_ALL),
+    "_AUDIT_CYPHER": (_AUDIT_CYPHER, {**SEES_ALL, "framework": "OISD_117", "clauses": None}),
 }
 
 
@@ -96,18 +104,19 @@ async def main() -> int:
                 ("EQ-101", "4.1.2"): "gap",
                 ("EQ-102", "4.1.1"): "unverified_evidence",
                 ("EQ-102", "4.1.2"): "gap",
+                ("PUB-CINIZA-P-5A", "j"): "gap",
             }
             if got != expected:
                 failures.append(f"gap mismatch\n   expected {expected}\n   got      {got}")
 
-            dash = [r.data() async for r in await s.run(_DASHBOARD_CYPHER, site_id=None)]
+            dash = [r.data() async for r in await s.run(_DASHBOARD_CYPHER, **SEES_ALL)]
             gaps = sum(r["gap_count"] for r in dash if r["status"] == "gap")
             unver = sum(r["gap_count"] for r in dash if r["status"] == "unverified_evidence")
             print(f"\nDASHBOARD: {gaps} gap(s), {unver} unverified_evidence")
-            if (gaps, unver) != (2, 1):
-                failures.append(f"dashboard expected 2 gaps / 1 unverified, got {gaps} / {unver}")
+            if (gaps, unver) != (3, 1):
+                failures.append(f"dashboard expected 3 gaps / 1 unverified, got {gaps} / {unver}")
 
-            audit = [r.data() async for r in await s.run(_AUDIT_CYPHER, framework="OISD_117", clauses=None)]
+            audit = [r.data() async for r in await s.run(_AUDIT_CYPHER, **QUERIES["_AUDIT_CYPHER"][1])]
             by_clause = {r["clause_id"]: r["evidence"] for r in audit}
             print("\nAUDIT evidence per clause:")
             for cid in sorted(by_clause):

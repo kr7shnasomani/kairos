@@ -10,17 +10,22 @@ import { Button, ButtonLink } from "./ui";
 import { Panel } from "./ui-card";
 import { routeAllowed, useMe } from "./use-role";
 
-/** Interviews and reviewer questions only the signed-in person can answer, above their briefs. Nothing
- *  waiting shows nothing: most visits have none. */
-export function WaitingForYou() {
+const NOTHING: WaitingForMe = { interviews: [], info_requests: [] };
+
+/** Read by the page, beside its briefs: read after them, the box came late and pushed the list down. */
+export function useWaiting() {
   const me = useMe();
-  if (!me || !routeAllowed("/field", me.role)) return null;
-  return <Waiting />;
+  const mine = !!me && routeAllowed("/field", me.role);
+  const [answered, setAnswered] = useState(0);
+  const state = useFetch<WaitingForMe>(
+    () => (mine ? getWaitingForMe() : Promise.resolve({ data: NOTHING, source: "live" })), [mine, answered], "waiting-for-me",
+  );
+  return { state, onAnswered: () => setAnswered((n) => n + 1) };
 }
 
-function Waiting() {
-  const [answered, setAnswered] = useState(0);
-  const state = useFetch(getWaitingForMe, [answered]);
+/** Interviews and reviewer questions only the signed-in person can answer, above their briefs. Nothing
+ *  waiting shows nothing: most visits have none. */
+export function WaitingForYou({ state, onAnswered }: ReturnType<typeof useWaiting>) {
   if (state.status === "error") {
     return (
       <Panel className="mt-6" title="Waiting for You">
@@ -37,7 +42,7 @@ function Waiting() {
     <Panel className="mt-6" title="Waiting for You">
       <ul className="divide-y divide-line">
         {data.info_requests.map((r) => (
-          <Question key={r.item_id} request={r} onAnswered={() => setAnswered((n) => n + 1)} />
+          <Question key={r.item_id} request={r} onAnswered={onAnswered} />
         ))}
         {data.interviews.map((i) => (
           <li key={i.work_order_id} className="flex flex-wrap items-center justify-between gap-3 p-4 sm:px-5">

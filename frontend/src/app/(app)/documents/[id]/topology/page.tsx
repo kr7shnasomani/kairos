@@ -47,7 +47,7 @@ function TopologyPageInner() {
   // "verified" — through the very gate this page exists to enforce. And the old `.then()`
   // had no `.catch()`, so a /topology 404 (by design for non-pid_drawing documents) left
   // the page spinning forever.
-  const state = useFetch(() => getDocumentTopology(id), [id, refreshKey]);
+  const state = useFetch(() => getDocumentTopology(id), [id, refreshKey], "topology");
   const topo = state.status === "live" ? state.data : null;
   const loading = state.status === "loading";
   // The backend pipeline can fall back to its own demo fixture when the vision model is

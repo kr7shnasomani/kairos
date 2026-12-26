@@ -222,6 +222,7 @@ class PromoteQuarantineRequest(BaseModel):
     # one typed as a procedure satisfied every clause requiring a documented procedure.
     document_type: str = Field("field_observation", description="Type of document for the promoted edge: field_observation, inspection_report, procedure, …")
     notes: str | None = None
+    rev: int | None = Field(None, description="`session_context.rev` of the item as it was shown. A newer one is refused with 409.")
 
 
 class RejectMocRequest(BaseModel):
@@ -235,6 +236,7 @@ class SettleRecheckRequest(BaseModel):
 
     wrong_document_ids: list[Annotated[str, StringConstraints(max_length=128)]] = Field(default_factory=list, max_length=50)
     note: str | None = Field(None, max_length=2000)
+    rev: int | None = Field(None, description="`session_context.rev` of the item as it was shown. A newer one is refused with 409.")
 
 
 class AnswerInfoRequest(BaseModel):

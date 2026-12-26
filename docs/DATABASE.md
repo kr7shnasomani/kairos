@@ -51,14 +51,15 @@ Neo4j drops a property that is null without saying so, and the fact then disappe
 
 ### Regulation clauses
 
-`scripts/seed_regulations.py` loads them.
+`scripts/seed_regulations.py` loads twelve: eight from the Indian refinery safety regulations of 2023 (PNGRB) and four from ISO 45001. Read the clause in its source before adding one, and name the page in `source`.
 
 | Property | Meaning |
 |---|---|
-| `framework` | With underscores, for example `OISD_117` |
+| `framework` | With underscores, for example `PNGRB_2023` |
 | `clause_id`, `requirement_text` | The number and the text of the clause |
 | `applies_to_equipment_class` | Which equipment it is for. Part of a name is enough: `pump` covers `rotating_centrifugal_pump`. Null means all |
 | `requires_document_type` | The documents that satisfy it. Null means any |
+| `applies_to_sites`, `source` | The plants it covers (null: all but public records), and where its text was read |
 | `authority_level` | Sets how serious a gap is: 1 is critical, 2 major, the rest minor |
 
 `requires_document_type` lists the documents that satisfy it; a gap means the equipment has none of them. The values must match the `document_type` given at upload, or the gap can never close.
@@ -195,7 +196,7 @@ aws cognito-idp admin-set-user-password --user-pool-id POOL --username NEW_UUID 
 
 - Each piece in Qdrant carries `document_id`, `asset_id`, `chunk_index`, `authority_level`, `is_quarantine`, `status` and `text`. Vectors are compared by cosine.
 - Each document in Elasticsearch carries `document_id`, `asset_id`, `title`, `content`, `document_type`, `authority_level`, `status` and `ingested_at`.
-- The showcase plant has its own copies, named with `_demo` at the end. Only `scripts/load_showcase.py` creates the Qdrant one.
+- The showcase plant has its own copies, named with `_demo` at the end. Only `scripts/load_showcase.py` creates the Qdrant one. Public records of real plants have theirs, ending in `_public`, created by `scripts/load_real_site.py`.
 - Both stores keep each document's `status`, so search can leave out replaced ones without asking the tables.
 - Qdrant Cloud refuses a filter on a field with no index. Add new ones to `backend/scripts/init_qdrant.py`.
 

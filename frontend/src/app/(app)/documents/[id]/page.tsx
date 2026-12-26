@@ -1,5 +1,6 @@
 // Vault document detail: provenance, version chain, topology link, supersede action.
 import Link from "next/link";
+import { Reveal } from "@/components/reveal";
 import { notFound } from "next/navigation";
 import { getDocument, getDocumentStatus, isForbidden, isNotFound } from "@/lib/api";
 import { authorityLabel, relativeTime } from "@/lib/utils";
@@ -55,7 +56,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
   });
   const { data: d } = res;
   if (!d) notFound();
-  if (d.field_note) return <FieldNote d={d} note={d.field_note} />;
+  if (d.field_note) return <Reveal><FieldNote d={d} note={d.field_note} /></Reveal>;
 
   // The version next to this one: what replaced it, or else what it replaced (`version_chain` points
   // from the new document to the old). Independent of the pipeline status, so fetched together.
@@ -68,6 +69,8 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
 
   const versions = other && (d.superseded_by ? { old: d, newer: other } : { old: other, newer: d });
 
+  const published = d.access_tags?.source;
+
   const meta: { label: string; value: React.ReactNode }[] = [
     { label: "Type", value: label(d.document_type) },
     { label: "Source system", value: label(d.source_system) },
@@ -77,6 +80,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
   ];
 
   return (
+    <Reveal>
     <div data-testid="document-detail-workspace" className="mx-auto max-w-[1400px]">
       <BackLink href="/documents">Documents</BackLink>
 
@@ -88,6 +92,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
         lede={d.file_name}
         actions={<>
           <AuthorityBadge level={d.authority_level} />
+          {published && <StatusBadge tone="neutral">Real public record</StatusBadge>}
           {/* Every state by its own name: disputed and archived used to show a green "Active". */}
           <StatusBadge tone={statusTone(d.status)}>{label(d.status)}</StatusBadge>
           {d.handwriting_suspect && (
@@ -246,14 +251,28 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
             )}
           </section>
 
+          {published && (
+            <section>
+              <h2 className="text-xs font-bold uppercase tracking-[0.1em] text-muted">Published source</h2>
+              <p className="mt-2 text-caption text-ink">{published.title}</p>
+              <p className="mt-1 text-caption text-muted">{published.publisher}. Licence: {published.licence}</p>
+              {/^https?:\/\//i.test(published.source_url) && (
+                <a href={published.source_url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-caption font-semibold text-link hover:underline">
+                  Open the original
+                </a>
+              )}
+            </section>
+          )}
+
           <DemoFence showcase={!!d.showcase}>
             <RedactedExport documentId={d.document_id} />
-            {d.mime_type === "application/pdf" && <ExtractFormAction documentId={d.document_id} />}
+            {/* Nobody changes a public record: the API refuses it. */}
+            {!published && d.mime_type === "application/pdf" && <ExtractFormAction documentId={d.document_id} />}
           </DemoFence>
 
       {/* Supersede only an active document: offered on a superseded one, the flow ingested the
           replacement first and then failed, leaving an extra active document behind. */}
-      {d.status === "active" && (
+      {!published && d.status === "active" && (
         <DemoFence showcase={!!d.showcase}>
           <SupersedeAction documentId={d.document_id} assetId={d.asset_links?.[0] ?? null} />
         </DemoFence>
@@ -261,6 +280,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
         </aside>
       </div>
     </div>
+    </Reveal>
   );
 }
 

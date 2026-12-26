@@ -43,7 +43,7 @@ function QuarantineWorkspace() {
   const canResolveDeviation = role === "engineer" || role === "reliability" || role === "admin" || role === "demo";
 
   const [reload, setReload] = useState(0);
-  const state = useFetch(() => getQuarantine(), [reload]);
+  const state = useFetch(() => getQuarantine(), [reload], "quarantine");
   const loading = state.status === "loading";
 
   const [panelId, setPanelId] = useState<string | null>(null);
@@ -109,7 +109,6 @@ function QuarantineWorkspace() {
       const said = typeof success === "function" ? success(reply) : success;
       if (said === NOT_SEARCHABLE) setError(said);
       else setNotice(said);
-      setReload((r) => r + 1);
     } catch (e) {
       // The server's own reason (a 409 on a raised deviation, a role refusal) beats a generic line.
       setError(e instanceof Error ? `${failure} ${plainError(e)}` : failure);
@@ -117,6 +116,7 @@ function QuarantineWorkspace() {
       setModal(null);
       setPanelId(null);
       setBusy(null);
+      setReload((r) => r + 1); // after a refusal too: the item may have changed since it was opened
     }
   };
 

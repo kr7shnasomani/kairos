@@ -4,19 +4,21 @@ Parallel ES exact + Qdrant semantic + Neo4j graph traversal, authority re-ranked
 """
 
 import asyncio
-import re
 import time
 from datetime import datetime
 from typing import Any
 
 import structlog
 
+from api.dsql import every_row
 from api.models.document import SearchResult
 from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts, vault_authority
 from api.services.field_notes import note_rows, without_item
 from api.services.graph import GraphService
-from api.services.llm import LLMService
+from api.services.llm import LLMService, query_asset_tags
 from api.services.search_engine import SearchEngineService
+from api.services.tags import mentions
+from api.services.tenant import asset_group
 from api.services.timeline import as_utc
 from api.services.vector_store import VectorStoreService
 
@@ -42,13 +44,12 @@ def expand_query_aliases(query: str, aliases: list[dict[str, str]]) -> str:
     kept so nothing the user typed stops matching; matching is whole-phrase and case-insensitive.
     """
     canonical: list[str] = []
+    upper = query.upper()
     for row in aliases:
         alias, target = row.get("alias") or "", row.get("canonical_asset_id") or ""
         if not alias or not target or target in canonical:
             continue
-        if re.search(rf"(?<![\w-]){re.escape(alias)}(?![\w-])", query, re.IGNORECASE) and not re.search(
-            rf"(?<![\w-]){re.escape(target)}(?![\w-])", query, re.IGNORECASE
-        ):
+        if mentions(upper, alias.upper()) and not mentions(upper, target.upper()):
             canonical.append(target)
     return f"{query} {' '.join(canonical)}" if canonical else query
 
@@ -79,13 +80,18 @@ class SearchService:
         include_quarantine: bool,
         as_of: datetime | None,
         limit: int,
+        one_group: bool = False,
     ) -> list[SearchResult]:
         """
         Parallel retrieval from ES + Qdrant + Neo4j.
         Deduplicates by document_id (lowest authority_level wins, then highest score).
         Keeps the `limit` most relevant, ordered authority_level ASC, relevance_score DESC.
+
+        `one_group` is for an answer: the hits come from public records of real plants or from everything
+        else, never both, so an invented document can never support a statement about a real plant.
         """
-        query = expand_query_aliases(query, await self.confirmed_aliases())
+        aliases = await self.confirmed_aliases()
+        query = expand_query_aliases(query, aliases)
         query_vector = await self.llm.embed(query, task="retrieval.query")
 
         # Time-travel: a document superseded *today* was the current one at an earlier as_of, so the
@@ -110,17 +116,21 @@ class SearchService:
                 log.error("search.graph_failed", error=str(e))
             linked_ids = sorted({d for h in graph_raw if (d := (h.get("edge") or {}).get("document_id"))})
 
-        coros: list[Any] = [
-            self.engine.search(
-                query, asset_id=asset_id, limit=fetch, include_superseded=include_superseded,
-                document_ids=linked_ids,
-            ),
-            self.vector.search(
-                collection, query_vector, limit=fetch, asset_id=asset_id,
-                authority_min=authority_min, include_superseded=include_superseded,
-                document_ids=linked_ids,
-            ),
-        ]
+        def text_searches(public: bool | None) -> list[Any]:
+            return [
+                self.engine.search(
+                    query, asset_id=asset_id, limit=fetch, include_superseded=include_superseded,
+                    document_ids=linked_ids, public=public,
+                ),
+                self.vector.search(
+                    collection, query_vector, limit=fetch, asset_id=asset_id,
+                    authority_min=authority_min, include_superseded=include_superseded,
+                    document_ids=linked_ids, public=public,
+                ),
+            ]
+
+        public = self._public_records(query, asset_id, aliases, one_group)
+        coros = text_searches(False if public == "ask" else public)
         if include_quarantine:
             coros.append(
                 self.vector.search(
@@ -130,7 +140,12 @@ class SearchService:
                 )
             )
 
-        gathered = await asyncio.gather(*coros, return_exceptions=True)
+        gathered = await asyncio.gather(*coros, *(text_searches(True) if public == "ask" else ()), return_exceptions=True)
+        if public == "ask":
+            # The question names no equipment, so the closest passage decides which group it is about.
+            *gathered, es_public, qdrant_public = gathered
+            if self._best(qdrant_public) > self._best(gathered[1]):
+                gathered[:2] = es_public, qdrant_public
 
         es_raw = gathered[0] if not isinstance(gathered[0], Exception) else []
         qdrant_raw = gathered[1] if not isinstance(gathered[1], Exception) else []
@@ -227,6 +242,28 @@ class SearchService:
             r.occurred_at = row.get("occurred_at")
         return results
 
+    def _public_records(
+        self, query: str, asset_id: str | None, aliases: list[dict[str, str]], one_group: bool
+    ) -> bool | str | None:
+        """Which text stores to search: False leaves public records of real plants out, True searches only them,
+        None both, "ask" each on its own so the caller can pick. Nothing extra runs while none is loaded."""
+        if asset_id:
+            return asset_group(asset_id) == "public"
+        public = {a["canonical_asset_id"].upper() for a in aliases if asset_group(a.get("canonical_asset_id")) == "public"}
+        if not public or not self.vector.include_demo:
+            return False
+        if not one_group:
+            return None
+        named = query_asset_tags(query, aliases)
+        if named & public:
+            return True
+        return False if named else "ask"
+
+    @staticmethod
+    def _best(hits: Any) -> float:
+        """The top score of a semantic search; a failed or empty one never wins."""
+        return hits[0]["score"] if isinstance(hits, list) and hits else float("-inf")
+
     async def _replaced_after(self, superseded: set[str], cutoff: datetime) -> set[str]:
         """The superseded documents that were still current at `cutoff`: their replacement is dated later.
 
@@ -253,7 +290,8 @@ class SearchService:
         return {d for d, when in replaced_on.items() if when and when > cutoff}
 
     async def confirmed_aliases(self) -> list[dict[str, str]]:
-        """Confirmed alias → canonical rows, cached. Fails open to no expansion, never to an error."""
+        """The equipment register: confirmed alias → canonical rows, and every asset id under itself, cached.
+        Fails open to no expansion, never to an error."""
         global _alias_cache
         if self.db is None:
             return []
@@ -261,13 +299,12 @@ class SearchService:
         if time.monotonic() - fetched_at < _ALIAS_TTL_SECONDS:
             return rows
         try:
-            res = await asyncio.to_thread(
-                lambda: self.db.table("asset_alias_map")
-                .select("alias, canonical_asset_id")
-                .eq("confirmed", True)
-                .execute()
+            named, assets = await asyncio.gather(
+                asyncio.to_thread(every_row, self.db.table("asset_alias_map").select("alias, canonical_asset_id")
+                                  .eq("confirmed", True).order("alias")),
+                asyncio.to_thread(every_row, self.db.table("assets").select("asset_id").order("asset_id")),
             )
-            rows = res.data or []
+            rows = named + [{"alias": a["asset_id"], "canonical_asset_id": a["asset_id"]} for a in assets]
         except Exception as exc:  # noqa: BLE001 — search must still answer without aliases
             log.warning("search.alias_lookup_failed", error=str(exc))
             return rows
@@ -421,7 +458,8 @@ class SearchService:
                 # synthesis nothing to read, so a fact that existed only as an edge was
                 # invisible to the answer. Render the relationship as text instead.
                 snippet=self._edge_snippet(edge, target, asset_id),
-                authority_level=edge.get("authority_level", 5),
+                # A fact a reviewer rejected vouches for nothing.
+                authority_level=UNVERIFIED_AUTHORITY if edge.get("verification_status") == "disputed" else edge.get("authority_level", 5),
                 status="active",  # replaced by the vault row's status in `hybrid_search`
                 relevance_score=float(edge.get("confidence") or 0.5),
                 retrieval_method="graph",

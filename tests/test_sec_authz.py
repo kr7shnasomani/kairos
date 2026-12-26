@@ -634,7 +634,7 @@ async def test_scoped_asset_fails_closed_for_an_account_with_no_site():
 
 def test_single_asset_create_is_create_only_and_site_scoped():
     source = Path(assets_router.__file__).read_text()
-    single = source[source.index('@router.post("/", summary="Register a new canonical asset"'):]
+    single = source[source.index('summary="Register a new canonical asset"'):]
     single = single[: single.index("async def _issue_counts")]
     assert ".upsert(" not in single and ".insert(db_row)" in single
 

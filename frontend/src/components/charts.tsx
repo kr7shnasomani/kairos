@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/skeleton";
 import { Button } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
+import { ChartTooltip } from "@/components/charts/chart-tooltip";
 import { ResponsiveContainer } from "recharts";
 
 import { Icon } from "@/components/icon";
@@ -26,27 +27,16 @@ export const GRID = {
   vertical: false,
 } as const;
 
-/** Shared tooltip defaults. Spread onto Tooltip. */
-export const TOOLTIP = {
-  contentStyle: {
-    background: "var(--surface)",
-    border: "1px solid var(--line)",
-    borderRadius: 0,
-    fontSize: 12,
-    color: "var(--ink)",
-    // Strong enough to lift the tooltip off a dark canvas too, where a 0.08 wash is invisible.
-    boxShadow: "0 8px 24px rgb(0 0 0 / 0.35)",
-  },
-  labelStyle: { color: "var(--muted)", fontWeight: 600 },
-  itemStyle: { color: "var(--ink)" }, // Recharts would write it in the fill colour, too light to read
-  // Recharts' default " : " puts a space before the colon.
-  separator: ": ",
-  cursor: { stroke: "var(--line)" },
-} as const;
+/** Shared tooltip defaults. Spread onto every Tooltip, with `content={<ChartTooltip />}`. Recharts glides the box
+ *  from point to point for 0.4 s, so it was always behind the pointer. */
+export const TOOLTIP = { isAnimationActive: false, cursor: { fill: "var(--surface-2)" } } as const;
+
+/** For upright bars: measured from the bar's middle, so the box stands beside the bar instead of over it. */
+export const BAR_TOOLTIP = { ...TOOLTIP, content: <ChartTooltip />, offset: { x: 44, y: 10 } } as const;
 
 /** Shared legend defaults. Spread onto Legend. Recharts writes each name in its fill colour, too light to read. */
 export const LEGEND = {
-  iconType: "circle",
+  iconType: "square",
   iconSize: 8,
   wrapperStyle: { fontSize: 11 },
   formatter: (value: string) => <span className="text-muted">{value}</span>,

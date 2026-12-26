@@ -1,9 +1,9 @@
 "use client";
 
-import { visibleTo } from "@/components/use-role";
+import { useProfile, visibleTo } from "@/components/use-role";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   confirmAlias,
   confirmAssetIdentity,
@@ -13,7 +13,6 @@ import {
   type AliasCandidate,
   type ProvisionalAsset,
 } from "@/lib/api";
-import { getMe } from "@/lib/auth";
 import { useFetch } from "@/lib/use-fetch";
 import { Button, StatusBadge, EmptyState, PageHeader, BackLink } from "@/components/ui";
 import { Skeleton } from "@/components/skeleton";
@@ -26,22 +25,13 @@ import { Icon, LinkArrow } from "@/components/icon";
 // render three hardcoded provisional assets and two aliases whose Confirm/Reject changed nothing.
 // Registering new assets lives on its own page, /assets/register.
 export default function BootstrapPage() {
-  const [canConfirm, setCanConfirm] = useState(false);
-  const [ready, setReady] = useState(false);
-  const [me, setMe] = useState<string>("");
+  const me = useProfile();
+  const canConfirm = visibleTo(MDM_ROLES, me?.role ?? null);
   const [reload, setReload] = useState(0);
-  const provisional = useFetch(getProvisionalAssets, [reload]);
-  const aliases = useFetch(getAliasCandidates, [reload]);
+  const provisional = useFetch(getProvisionalAssets, [reload], "provisional-assets");
+  const aliases = useFetch(getAliasCandidates, [reload], "alias-candidates");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    getMe().then((u) => {
-      setCanConfirm(!!u && visibleTo(MDM_ROLES, u.role));
-      if (u) setMe(u.user_id);
-      setReady(true);
-    });
-  }, []);
 
   async function run(key: string, mutate: () => Promise<unknown>, failure: string) {
     setBusy(key);
@@ -69,7 +59,7 @@ export default function BootstrapPage() {
           site_id: p.site_id,
           facility_id: p.facility_id,
           // The API records the confirmer from the session; this satisfies the required field.
-          confirmed_by_user_id: me,
+          confirmed_by_user_id: me?.user_id ?? "",
         }),
       "Identity confirmation was not saved. Check the connection and try again.",
     );
@@ -83,7 +73,7 @@ export default function BootstrapPage() {
     );
   }
 
-  if (!ready) return <RouteSkeleton />;
+  if (me === undefined) return <RouteSkeleton />;
 
   const provisionalItems = provisional.status === "live" ? provisional.data : [];
   const aliasItems = aliases.status === "live" ? aliases.data : [];

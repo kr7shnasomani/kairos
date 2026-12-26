@@ -270,7 +270,7 @@ async def _verified_topology_evidence(
         if isinstance(found, Exception):
             log.warning("synthesis.topology_evidence_failed", asset=tag, error=str(found))
             continue
-        if user and tenant.is_demo_id(tag) and tenant.hides_demo(user):
+        if user and tenant.asset_group(tag) and tenant.hides_demo(user):
             continue
         # If we cannot tell which drawings may be trusted, none goes in (fail closed).
         rows = await trusted_topology(db, tag, found) if db is not None else None
@@ -312,11 +312,12 @@ def _alias_evidence(query: str, aliases: list[dict[str, str]], include_demo: boo
     """
     by_asset: dict[str, list[str]] = {}
     for row in aliases:
-        by_asset.setdefault((row.get("canonical_asset_id") or "").upper(), []).append(row["alias"])
+        if row["alias"] != row.get("canonical_asset_id"):  # the register lists each id under itself too
+            by_asset.setdefault((row.get("canonical_asset_id") or "").upper(), []).append(row["alias"])
     evidence = []
     for tag in sorted(query_asset_tags(query, aliases)):
         names = by_asset.get(tag)
-        if not names or (tenant.is_demo_id(tag) and not include_demo):
+        if not names or (tenant.asset_group(tag) and not include_demo):
             continue
         evidence.append({
             "document_id": f"ALIAS-REGISTER-{tag}",
@@ -395,6 +396,7 @@ async def _server_evidence(
         include_quarantine=False,
         as_of=as_of,
         limit=_SYNTH_EVIDENCE_LIMIT,
+        one_group=True,
     )
     results, vault_map = await _site_visible(results, db, user)
     evidence = [
@@ -418,7 +420,7 @@ async def _server_evidence(
     aliases = await svc.confirmed_aliases()
 
     # Derived here, for every caller, so none can opt out of the gate by omitting or lying about it.
-    category = LLMService.classify_query_category(payload.query)
+    category = LLMService.classify_query_category(payload.query, aliases)
     if payload.query_category and payload.query_category != category:
         log.info("synthesis.client_category_ignored", sent=payload.query_category, derived=category)
 

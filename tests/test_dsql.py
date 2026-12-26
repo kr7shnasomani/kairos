@@ -101,11 +101,12 @@ def test_the_showcase_filters_keep_rows_that_have_no_asset(table, db, monkeypatc
     monkeypatch.setattr(tenant, "VISIBLE_TO_ALL", False)
     user = {"role": "engineer"}
     tenant.scope(table("briefs").select("*"), user, "asset_id", nullable=True).execute()
-    assert _where(db) == '(t."asset_id" IS NULL OR NOT (t."asset_id" LIKE $1::text))'
-    assert db.calls[-1][1] == ["DEMO-%"]
+    keep = '(t."asset_id" IS NULL OR NOT (t."asset_id" LIKE ${}::text))'
+    assert _where(db) == f"{keep.format(1)} AND {keep.format(2)}"
+    assert db.calls[-1][1] == ["DEMO-%", "PUB-%"]
     tenant.scope_document_site(table("documents").select("*"), user).execute()
     assert _where(db) == '((t."access_tags" ->> $1::text) IS NULL OR NOT ((t."access_tags" ->> $2::text) = ANY($3::text[])))'
-    assert db.calls[-1][1] == ["site_id", "site_id", list(tenant.DEMO_SITES)]
+    assert db.calls[-1][1] == ["site_id", "site_id", list(tenant.GUEST_SITES)]
     corpus.real_assets(table("briefs").select("*"), "asset_id").execute()
     assert _where(db).startswith('(t."asset_id" IS NULL OR (NOT (t."asset_id" LIKE $1::text) AND NOT')
 

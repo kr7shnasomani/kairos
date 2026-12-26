@@ -96,6 +96,17 @@ describe("DocumentDetailPage", () => {
     expect(screen.getByRole("link", { name: "Email DOC-MAIL" })).toHaveAttribute("href", "/documents/DOC-MAIL");
   });
 
+  it("labels a real plant's public record and links the original it came from", async () => {
+    const { data } = await getDocument("DOC-1");
+    const source = { title: "Final report", publisher: "CSB", source_url: "https://example.org/r", licence: "Public domain" };
+    vi.mocked(getDocument).mockResolvedValueOnce({ data: { ...data!, access_tags: { source } }, source: "live" });
+    render(await DocumentDetailPage({ params: Promise.resolve({ id: "DOC-1" }) }));
+    expect(screen.getByText("Real public record")).toBeInTheDocument();
+    expect(screen.getByText("CSB. Licence: Public domain")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the original" })).toHaveAttribute("href", "https://example.org/r");
+    expect(screen.queryByRole("button", { name: /supersede|extract/i })).toBeNull(); // the API refuses both
+  });
+
   it("sends an unknown document id to the not-found page instead of the error screen", async () => {
     vi.mocked(getDocument).mockRejectedValueOnce(new Error("/documents/DOC-GONE → HTTP 404"));
     await expect(DocumentDetailPage({ params: Promise.resolve({ id: "DOC-GONE" }) })).rejects.toThrow("NEXT_NOT_FOUND");

@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 
 // Recharts 3 makes every chart an svg with role="application" and tabIndex 0
 // unless told otherwise. The SLA, Events and Model Gate charts were nameless tab stops, and a Pie
-// adds a second, inert one of its own. A chart either names itself (`accessibilityLayer title=`,
-// as the overview does) or leaves the tab order (`accessibilityLayer={false}` inside a named
+// adds a second, inert one of its own. A chart either names itself (`accessibilityLayer aria-label=`,
+// as the overview does; never `title=`, which the browser draws as a black box over the chart's own hover box) or leaves the tab order (`accessibilityLayer={false}` inside a named
 // wrapper, as the shared Donut and BarList do), and every Pie sets `rootTabIndex={-1}`.
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -23,9 +23,19 @@ describe("chart keyboard and screen-reader exposure", () => {
     const offenders: string[] = [];
     for (const [f, src] of sources) {
       for (const m of src.matchAll(/<(BarChart|LineChart|AreaChart|PieChart|ComposedChart|RadialBarChart|ScatterChart|RadarChart)\b([^>]*)>/g)) {
-        if (!/accessibilityLayer=\{false\}/.test(m[2]) && !/\btitle=/.test(m[2])) offenders.push(`${f}: <${m[1]}>`);
+        if (!/accessibilityLayer=\{false\}/.test(m[2]) && !/\baria-label=/.test(m[2])) offenders.push(`${f}: <${m[1]}>`);
       }
     }
+    expect(offenders).toEqual([]);
+  });
+
+  it("gives every chart the shared hover box, and no native one", () => {
+    const offenders = sources.flatMap(([f, src]) => [
+      ...[...src.matchAll(/<(?:BarChart|LineChart|AreaChart|PieChart)\b[^>]*\btitle=/g)].map(() => `${f}: title`),
+      ...[...src.matchAll(/<Tooltip\b(?!\s+\{\.\.\.(?:BAR_)?TOOLTIP\})[^>]*>/g)].map((m) => `${f}: ${m[0]}`),
+      // A chart that draws itself in again on every visit undoes an instant page.
+      ...[...src.matchAll(/isAnimationActive=\{(?!false)[^}]*\}/g)].map((m) => `${f}: ${m[0]}`),
+    ]);
     expect(offenders).toEqual([]);
   });
 

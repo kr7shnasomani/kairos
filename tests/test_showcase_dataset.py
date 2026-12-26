@@ -316,7 +316,7 @@ def test_the_loader_writes_nothing_without_apply_and_the_confirmation():
     src = inspect.getsource(load_showcase.main)
     gate = src.index("if not args.apply")
     assert "SHOWCASE_CONFIRM" in src[gate:src.index("password =")]
-    for write in ("init_demo_stores(", "post_assets(", "ingest_documents(", "write_history(", "materialise_events(", "post_live_events("):
+    for write in ("init_stores(", "post_assets(", "ingest_documents(", "write_history(", "materialise_events(", "post_live_events("):
         assert src.index(write) > gate, f"{write} runs before the --apply gate"
 
 
@@ -696,14 +696,15 @@ def test_redate_and_reset_take_their_ids_from_the_files_too():
 # --- a showcase document never links to a real asset ---------------------------------------------
 
 def test_a_showcase_document_links_only_to_showcase_assets():
-    assert tenant.link_allowed(True, "DEMO-P-1101A") is True
-    assert tenant.link_allowed(True, "EQ-101") is False  # the extractor names assets a page does not
-    assert tenant.link_allowed(True, None) is True  # unresolved: the caller's usual path
-    assert tenant.link_allowed(False, "EQ-101") is True and tenant.link_allowed(False, "DEMO-P-1101A") is True
+    assert tenant.link_allowed("demo", "DEMO-P-1101A") is True
+    assert tenant.link_allowed("demo", "EQ-101") is False  # the extractor names assets a page does not
+    assert tenant.link_allowed("demo", None) is True  # unresolved: the caller's usual path
+    assert tenant.link_allowed(None, "EQ-101") is True and tenant.link_allowed(None, "DEMO-P-1101A") is False
+    assert tenant.link_allowed("public", "PUB-CINIZA-P-5A") is True and tenant.link_allowed("public", "EQ-101") is False
     from workflows import document_pipeline
 
     src = inspect.getsource(document_pipeline.link_to_graph)
-    assert src.count("tenant.link_allowed(showcase_doc") == 2  # the circuit-breaker candidates and the edge loop
+    assert src.count("may_link(c") == 3  # its definition, the circuit-breaker candidates and the edge loop
 
 
 def test_the_reset_removes_stray_edges_only_where_a_showcase_document_sits_on_a_real_asset():

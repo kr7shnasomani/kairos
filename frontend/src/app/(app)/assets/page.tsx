@@ -1,13 +1,18 @@
+"use client";
+
 // Assets list — the canonical asset registry every piece of knowledge attaches to.
 import { Suspense } from "react";
 import { getAssets } from "@/lib/api";
+import { shownOrThrow, useFetch } from "@/lib/use-fetch";
+import { RouteSkeleton } from "@/components/route-skeleton";
 import { label } from "@/lib/labels";
 import { EmptyState, KpiGroup, PageHeader } from "@/components/ui";
 import { AssetRegistry } from "./asset-registry";
 import { IdentityConfirmAction, RegisterAssetAction } from "./identity-action";
 
-export default async function AssetsPage() {
-  const { data } = await getAssets();
+export default function AssetsPage() {
+  const data = shownOrThrow(useFetch(() => getAssets(), [], "assets"));
+  if (!data) return <RouteSkeleton />;
   // Live-only: never render fixtures. A fallback means the backend is unreachable →
   // surface the shared error boundary (Try again) instead of fabricated assets.
   const items = data.items ?? [];

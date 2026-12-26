@@ -56,6 +56,7 @@ import type {
 import { type CopilotAnswer } from "./copilot";
 import { criticalityMeta } from "./utils";
 import { label } from "./labels";
+import { forget } from "./recall";
 
 // Live in dev mode: no Authorization header → backend treats the caller as
 // dev-user / engineer (docs/API.md §Auth).
@@ -174,6 +175,7 @@ export function expireSession(): void {
 
 function endSession(): void {
   if (typeof window === "undefined") return;
+  forget();
   let token: string | null = null;
   let refreshToken: string | null = null;
   try {
@@ -343,8 +345,10 @@ export async function fetchWithSession(path: string, init: RequestInit, timeoutM
 
   const userId = tokenUserId(getToken());
   let res = await makeRequest();
+  if (init.method !== "GET") forget();
   if (res.status !== 401) return res;
   if (await refreshFor(userId)) res = await makeRequest();
+  if (init.method !== "GET") forget();
   if (res.status === 401) expireSession();
   return res;
 }
@@ -433,6 +437,7 @@ export async function postJson<T>(path: string, body: unknown, timeoutMs = WRITE
     expireSession();
     goToLogin();
   }
+  forget();
   if (!res.ok) throw await httpError(res);
   return (await res.json()) as T;
 }
@@ -847,10 +852,10 @@ export function requestQuarantineInfo(itemId: string, note: string) {
   );
 }
 
-export function settleRecheck(itemId: string, wrongDocumentIds: string[], note?: string) {
+export function settleRecheck(itemId: string, wrongDocumentIds: string[], note?: string, rev?: number) {
   return postJson<{ status: "settled"; item_id: string; facts_disputed: number }>(
     `/governance/quarantine/${encodeURIComponent(itemId)}/settle-recheck`,
-    { wrong_document_ids: wrongDocumentIds, note },
+    { wrong_document_ids: wrongDocumentIds, note, rev },
   );
 }
 

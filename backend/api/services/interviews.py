@@ -78,7 +78,7 @@ async def interview_reasons(
             db.table("operational_events").select("site_id, occurred_at, payload")
             .eq("event_type", "work_order_created").eq(f"payload->>{column}", value)
         )
-        query = query.in_("site_id", list(tenant.DEMO_SITES)) if showcase else query.not_.in_("site_id", list(tenant.DEMO_SITES))
+        query = query.in_("site_id", list(tenant.DEMO_SITES)) if showcase else query.not_.in_("site_id", list(tenant.GUEST_SITES))
         # shortcut: the latest 1000 reports of one failure code, group in SQL if a plant ever passes that.
         return query.order("occurred_at", desc=True).limit(1000).execute().data or []
 

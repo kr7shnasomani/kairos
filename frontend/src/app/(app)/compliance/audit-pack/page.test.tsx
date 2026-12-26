@@ -42,7 +42,7 @@ describe("AuditPackPage", () => {
 
     render(<AuditPackPage />);
 
-    await waitFor(() => expect(screen.getByText("OISD-117 §6.0")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("PNGRB 2023 §6.0")).toBeInTheDocument());
     expect(document.querySelectorAll("tbody tr").length).toBeLessThanOrEqual(25);
     expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument();
   });
@@ -65,7 +65,7 @@ describe("AuditPackPage", () => {
 
     render(<AuditPackPage />);
 
-    await waitFor(() => expect(screen.getByText("No OISD-117 clauses are configured.")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("No PNGRB 2023 clauses are configured.")).toBeInTheDocument());
     expect(screen.queryByRole("link", { name: "Ingest a document" })).not.toBeInTheDocument();
   });
 

@@ -234,7 +234,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
       ) : (
         /* Retrieval-only deployment (KAIROS_PHASE=1): sources, no written answer */
         <div className="flex items-center gap-2 rounded-lg border border-[color-mix(in_srgb,var(--caution)_30%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_6%,var(--surface))] px-3 py-2.5 text-caption text-caution">
-          <span className="size-1.5 shrink-0 rounded-full bg-caution" aria-hidden="true" />
+          <span className="size-1.5 shrink-0 bg-caution" aria-hidden="true" />
           Source documents only. Written answers are switched off on this deployment.
         </div>
       )}

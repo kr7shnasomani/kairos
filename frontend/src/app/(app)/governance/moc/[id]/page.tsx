@@ -3,10 +3,11 @@
 // MoC detail: the two sources (or the old and new document), the drafted change, engineer sign-off,
 // and what relies on the document being changed.
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParams } from "next/navigation";
 import type { MocItem } from "@/lib/types";
-import { ApiError, getMoc, approveMoc, rejectMoc } from "@/lib/api";
+import { getMoc, isNotFound, approveMoc, rejectMoc } from "@/lib/api";
+import { useFetch } from "@/lib/use-fetch";
 import { capitalize, plainError, relativeTime } from "@/lib/utils";
 import { Button, ButtonLink, Modal, NotFoundState, PageHeader, StatusBadge, BackLink } from "@/components/ui";
 import { Panel } from "@/components/ui-card";
@@ -28,27 +29,15 @@ export default function MocDetailPage() {
   // Mirrors require_role("engineer", "admin") on POST /governance/moc/{id}/approve.
   const canDecide = visibleTo(["engineer", "admin"], role);
   const isDemo = useIsDemo();
-  const [moc, setMoc] = useState<MocItem | null>(null);
-  const [loadFailed, setLoadFailed] = useState<"missing" | "error" | null>(null);
-  const [reload, setReload] = useState(0);
+  const state = useFetch(() => getMoc(id), [id], "moc");
+  const [decided, setDecided] = useState<MocItem | null>(null);
+  const moc = decided ?? (state.status === "live" ? state.data : null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState("");
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    getMoc(id).then(({ data }) => {
-      if (!alive) return;
-      // Live-only: no fixture stand-in for a real MoC case.
-      if (!data) { setLoadFailed("missing"); return; }
-      setLoadFailed(null);
-      setMoc(data);
-    }).catch((e) => { if (alive) setLoadFailed(e instanceof ApiError && e.status === 404 ? "missing" : "error"); });
-    return () => { alive = false; };
-  }, [id, reload]);
 
   async function handleApprove() {
     if (!moc) return;
@@ -57,7 +46,7 @@ export default function MocDetailPage() {
     setError(null);
     try {
       await approveMoc(moc.moc_id, note || undefined);
-      setMoc({ ...moc, status: "approved" });
+      setDecided({ ...moc, status: "approved" });
     } catch (e) {
       setError(`Approval failed. ${e instanceof Error ? plainError(e) : ""}`.trim());
     } finally {
@@ -72,7 +61,7 @@ export default function MocDetailPage() {
     setError(null);
     try {
       await rejectMoc(moc.moc_id, reason.trim());
-      setMoc({
+      setDecided({
         ...moc, status: "rejected",
         decision: { by: "you", at: new Date().toISOString(), reason: reason.trim(), withdrawn: Boolean(moc.requested_by_me) },
       });
@@ -84,17 +73,17 @@ export default function MocDetailPage() {
     }
   }
 
-  if (loadFailed) {
+  if (state.status === "error" || (state.status === "live" && !moc)) {
     return (
       <div className="mx-auto max-w-[1400px]">
         {back}
-        {loadFailed === "missing" ? (
+        {state.status !== "error" || isNotFound(state.error) ? (
           <div className="mt-6"><NotFoundState as="h1" what="MoC case" id={id} back={{ label: "Back to the MoC queue", href: "/governance/moc" }} /></div>
         ) : (
           <div className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
               <p className="text-body font-medium text-ink">Couldn&apos;t load this MoC case.</p>
               <p className="mt-1 text-caption text-muted">Live data is unavailable.</p>
-              <Button className="mt-4" onClick={() => { setLoadFailed(null); setReload((r) => r + 1); }}>Retry</Button>
+              <Button className="mt-4" onClick={state.retry}>Retry</Button>
           </div>
         )}
       </div>

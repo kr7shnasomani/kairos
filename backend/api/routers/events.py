@@ -30,6 +30,7 @@ from api.dependencies import (
     RedisDep,
     SettingsDep,
     demo_llm_budget,
+    demo_record_cap,
     demo_upload_cap,
     require_role,
     site_scope,
@@ -146,6 +147,7 @@ async def _canonical_asset(asset_id: str | None, driver, db, current_user: dict 
     its existence is not disclosed). Admin and the connector's service key see every site.
     """
     if not asset_id:
+        tenant.guard_asset(current_user, asset_id)  # no asset means the real plant
         return asset_id
     from api.routers.assets import resolve_canonical_asset_id
     from api.services.graph import GraphService
@@ -260,7 +262,8 @@ async def ingest_work_order(
     recurrence_count = 0
     this_family = failure_family(payload.failure_code)
     try:
-        cutoff_90 = (datetime.now(UTC) - timedelta(days=90)).isoformat()
+        # Counted from the failure's own date: a work order filed late, or a year of old history, never repeated.
+        cutoff_90 = (payload.occurred_at - timedelta(days=90)).isoformat()
         prior_wos = await asyncio.to_thread(
             lambda: db.table("operational_events")
             .select("payload")
@@ -268,6 +271,7 @@ async def ingest_work_order(
             .eq("event_type", "work_order_created")
             .neq("event_id", payload.event_id)
             .gte("occurred_at", cutoff_90)
+            .lte("occurred_at", payload.occurred_at.isoformat())
             .execute()
         )
         recurrence_count = _count_recurrences(prior_wos.data or [], this_family, payload.work_order_id)
@@ -619,7 +623,7 @@ async def _flag_filed_before(db, item_id: str) -> dict | None:
     }
 
 
-@router.post("/deviation-flag", summary="Flag a physical deviation from engineering drawings", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/deviation-flag", dependencies=[Depends(demo_record_cap)], summary="Flag a physical deviation from engineering drawings", status_code=status.HTTP_202_ACCEPTED)
 async def flag_deviation(
     payload: DeviationFlagEvent,
     current_user: CurrentUserDep,
@@ -1531,10 +1535,13 @@ async def get_event(
     readable = [b for b in triggered if _may_read(b, current_user)]
     mine = next((b for b in readable if b.get("recipient_user_id") in recipients), None)
     brief = mine or (readable[0] if readable else None)
-    # Mirrors `acknowledge_event`: staff or a recipient, and the demo account only on the showcase plant.
-    can_ack = my_ack is None and (tenant.has_role(current_user, *_INGEST_ROLES) or mine is not None)
-    if can_ack and tenant.is_demo_user(current_user):
-        can_ack = await tenant.is_showcase_row(db, "operational_events", event_id) is not False
+    # Mirrors `acknowledge_event`: staff or a recipient, never on a public record, and the demo account only
+    # on the showcase plant.
+    group = tenant.site_group(event.get("site_id"))
+    can_ack = (
+        my_ack is None and (tenant.has_role(current_user, *_INGEST_ROLES) or mine is not None)
+        and (group == "demo" if tenant.is_demo_user(current_user) else group != "public")
+    )
 
     return {
         **event,

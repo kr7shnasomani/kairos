@@ -44,7 +44,7 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
     from api.cloud import connect
     from api.config import Settings
     from api.services.forms import combine_fields, parse_form_fields, parse_form_tables, quarantine_items_for
-    from api.services.tenant import demo_store
+    from api.services.tenant import every_store
 
     settings = Settings()
     db = connect()
@@ -55,11 +55,11 @@ async def extract_form(document_id: str, asset_id: str | None, submitted_by: str
     es = AsyncElasticsearch(**es_kwargs)
     try:
         # Document text lives in Elasticsearch; `documents` holds provenance only.
-        # Both the real index and its showcase sibling: a showcase document is indexed only in the
+        # The real index and its siblings: a showcase document is indexed only in the
         # sibling, so reading the base alone answered `no_text` for every one of them.
         base = settings.ELASTICSEARCH_INDEX_DOCUMENTS
         resp = await es.search(
-            index=f"{base},{demo_store(base)}", ignore_unavailable=True,
+            index=every_store(base), ignore_unavailable=True,
             body={"query": {"term": {"document_id": document_id}},
                   "_source": ["content", "text"], "size": 1},
         )

@@ -123,9 +123,9 @@ def existing_showcase(sb, assets, docs) -> dict:
     return {"assets_loaded": len(have_assets), "documents_loaded": have_docs, "alias_clashes_with_real_assets": clash}
 
 
-def init_demo_stores(settings: Settings) -> None:
-    """Create the showcase sibling Qdrant collection (with the payload indexes Qdrant Cloud requires)
-    and the Elasticsearch sibling indices. The only place that creates them."""
+def init_stores(settings: Settings, group: str) -> None:
+    """Create the sibling Qdrant collection of `group` (with the payload indexes Qdrant Cloud requires)
+    and its Elasticsearch indices. The only place that creates them; `load_real_site.py` calls it too."""
     from elasticsearch import AsyncElasticsearch
     from qdrant_client import AsyncQdrantClient
     from qdrant_client.models import Distance, VectorParams
@@ -135,7 +135,7 @@ def init_demo_stores(settings: Settings) -> None:
 
     async def go() -> None:
         qd = AsyncQdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY or None)
-        name = tenant.demo_store(settings.QDRANT_COLLECTION_DOCUMENTS)
+        name = tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, group)
         try:
             have = {c.name for c in (await qd.get_collections()).collections}
             if name not in have:
@@ -153,7 +153,7 @@ def init_demo_stores(settings: Settings) -> None:
             kwargs["basic_auth"] = (settings.ELASTICSEARCH_USERNAME, settings.ELASTICSEARCH_PASSWORD)
         es = AsyncElasticsearch(**kwargs)
         try:
-            await SearchEngineService(es, settings).ensure_demo_indices()
+            await SearchEngineService(es, settings).ensure_group_indices(group)
         finally:
             await es.close()
 
@@ -303,7 +303,7 @@ def main() -> None:
     with httpx.Client(base_url=API_BASE, timeout=300) as client:
         headers, demo_user_id = demo_login(client, password)
         sc = files.bind(ds, now=now, demo_user_id=demo_user_id)  # the demo account's real id, for recipients
-        init_demo_stores(settings)
+        init_stores(settings, "demo")
         log.info("showcase.demo_site", changed=set_demo_site(sb, demo_user_id), site=SITE_A)
         post_assets(client, headers, assets)
         write_aliases(sb, sc)  # before the documents: the pipeline resolves their tags through it

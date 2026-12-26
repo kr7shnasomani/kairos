@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from api.config import settings
 from api.dependencies import CurrentUserDep, DbDep, Neo4jDep, site_scope
 from api.services import tenant
-from api.services.compliance import _APPLICABILITY, _EVIDENCE_MATCH
+from api.services.compliance import _EVIDENCE_MATCH, CLAUSE_APPLIES
 from api.services.corpus import REAL_ASSET_CYPHER, document_rows, excluded_test_asset_count
 
 router = APIRouter()
@@ -33,7 +33,7 @@ WHERE ($framework IS NULL OR reg.framework = $framework)
   AND ($min_authority IS NULL OR coalesce(reg.authority_level, 5) >= $min_authority)
   AND ($max_authority IS NULL OR coalesce(reg.authority_level, 5) <= $max_authority)
 MATCH (a:Asset)
-{_APPLICABILITY}
+WHERE {CLAUSE_APPLIES}
   AND {REAL_ASSET_CYPHER}
   AND {tenant.DEMO_VISIBLE_CYPHER}
   AND ($asset_id IS NULL OR a.asset_id = $asset_id)
@@ -81,7 +81,7 @@ _SEVERITY_BAND = {"critical": (1, 1), "major": (2, 2), "minor": (3, None)}
 _DASHBOARD_CYPHER = f"""
 MATCH (reg:Concept {{type: 'Regulation'}})
 MATCH (a:Asset)
-{_APPLICABILITY}
+WHERE {CLAUSE_APPLIES}
   AND {REAL_ASSET_CYPHER}
   AND {tenant.DEMO_VISIBLE_CYPHER}
   AND {tenant.SITE_PIN_CYPHER}
@@ -106,10 +106,7 @@ _AUDIT_CYPHER = f"""
 MATCH (reg:Concept {{type: 'Regulation', framework: $framework}})
 WHERE ($clauses IS NULL OR reg.clause_id IN $clauses)
 OPTIONAL MATCH (a:Asset)
-WHERE (reg.applies_to_equipment_class IS NULL
-    OR a.equipment_class = reg.applies_to_equipment_class
-    OR a.equipment_class CONTAINS reg.applies_to_equipment_class
-    OR reg.applies_to_equipment_class CONTAINS a.equipment_class)
+WHERE {CLAUSE_APPLIES}
   AND {REAL_ASSET_CYPHER}
   AND {tenant.DEMO_VISIBLE_CYPHER}
   AND {tenant.SITE_PIN_CYPHER}
@@ -187,7 +184,7 @@ async def _require_known_framework(session, framework: str | None) -> None:
 async def list_compliance_gaps(
     current_user: CurrentUserDep,
     driver: Neo4jDep,
-    framework: str | None = Query(None, description="Regulatory framework: OISD_117, ISO_45001, etc."),
+    framework: str | None = Query(None, description="Regulatory framework: PNGRB_2023, ISO_45001, etc."),
     asset_id: str | None = Query(None),
     site_id: str | None = Query(None),
     severity: Literal["critical", "major", "minor"] | None = Query(None),
@@ -304,7 +301,7 @@ async def generate_audit_pack(
     current_user: CurrentUserDep,
     driver: Neo4jDep,
     db: DbDep,
-    framework: str = Query(..., description="Target regulatory framework, e.g. OISD_117"),
+    framework: str = Query(..., description="Target regulatory framework, e.g. PNGRB_2023"),
     clauses: list[str] | None = Query(None, description="Specific clause IDs; omit for all clauses in framework"),
 ) -> dict:
     """
@@ -396,7 +393,7 @@ async def list_frameworks(
     return {
         "configured_frameworks": seeded,
         "available_frameworks": [
-            "OISD_117", "PESO", "FDA_21CFR_PART11", "CEA", "IEC_62443",
+            "PNGRB_2023", "OISD_117", "PESO", "FDA_21CFR_PART11", "CEA", "IEC_62443",
             "ISO_45001", "ISO_22000", "FSSAI", "SCHEDULE_M",
         ],
     }

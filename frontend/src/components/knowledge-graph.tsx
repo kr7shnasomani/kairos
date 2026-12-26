@@ -492,6 +492,6 @@ export function GraphCanvas({
 
 /** The graph around one asset, fetched here: the asset page's embedded preview. */
 export function KnowledgeGraph({ assetId, asOf, height = 480 }: { assetId: string; asOf?: string; height?: number | string }) {
-  const state = useFetch(() => getKnowledgeGraph(assetId, asOf), [assetId, asOf]);
+  const state = useFetch(() => getKnowledgeGraph(assetId, asOf), [assetId, asOf], "asset-graph");
   return <GraphCanvas state={state} assetId={assetId} height={height} />;
 }

@@ -49,7 +49,7 @@ export default function ProjectsPage() {
 }
 
 function Portfolio() {
-  const state = useFetch(loadPortfolio, []);
+  const state = useFetch(loadPortfolio, [], "projects");
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();

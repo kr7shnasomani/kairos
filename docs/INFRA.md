@@ -150,6 +150,7 @@ The two dashboards are in `infra/grafana/dashboards-import/`. To load one, use *
 | `make init-dsql` | Creates the tables on Aurora DSQL ([DATABASE.md](./DATABASE.md#aurora-dsql)) | Empty tables only |
 | `make sync-check` | Compares this machine, GitHub, the server and the website | No |
 | `make generate-showcase` | Rebuilds the showcase files in `dataset/` | Files only |
+| `make load-real-site SITE=<folder>` | Loads one real plant's public record from `dataset/real/` ([Real data](./real-data.md)) | Only with `APPLY=1` |
 | `make load-showcase`, `redate-showcase`, `reset-showcase`, `redate-demo` | Loads, re-dates or resets the demo data | Only with `APPLY=1` |
 | `make restore-superseded DOC=<id>` | Undoes a mistaken supersede | Only with `APPLY=1` |
 | `make purge-test-data` | Deletes what the integration tests left | **Yes, at once** |

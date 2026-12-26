@@ -4,7 +4,6 @@ import { Suspense, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Button, PageHeader, RefusalCard } from "@/components/ui";
 import { errorStatus, getRcaPack } from "@/lib/api";
-import { useScrollReveal } from "@/lib/motion";
 import { nowMs } from "@/lib/utils";
 import { RCA_PRESETS } from "@/lib/rca";
 import type { BriefSource, RcaPack } from "@/lib/types";
@@ -196,9 +195,6 @@ function RcaWorkspace() {
 }
 
 function RcaResult({ pack }: { pack: RcaPack }) {
-  const { ref: gridRef, revealed: gridRevealed } = useScrollReveal<HTMLDivElement>();
-  const revealCls = (revealed: boolean) =>
-    `min-w-0 transition-[opacity,transform] duration-500 ease-out ${revealed ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"}`;
   const briefSources = docsToBriefSources(pack);
   const docs = pack.supporting_documents ?? [];
 
@@ -237,7 +233,7 @@ function RcaResult({ pack }: { pack: RcaPack }) {
           {/* Two column stacks. The hypotheses are the main output, so on a phone they come first
               instead of after every document. A timeline-only pack has none, so the facts take the
               full width rather than sitting beside an empty box that repeats the banner. */}
-          <div ref={gridRef} data-testid="rca-result-grid" className={`grid items-start gap-6 ${pack.synthesis_available ? "lg:grid-cols-[3fr_2fr]" : ""} ${revealCls(gridRevealed)}`}>
+          <div data-testid="rca-result-grid" className={`grid min-w-0 items-start gap-6 ${pack.synthesis_available ? "lg:grid-cols-[3fr_2fr]" : ""}`}>
             <div className="min-w-0 space-y-6">
               <InvestigationCard steps={pack.investigation ?? []} />
               <TimelineCard pack={pack} />

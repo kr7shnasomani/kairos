@@ -82,9 +82,9 @@ def _get_neo4j_driver():
     return _neo4j_driver
 
 
-async def _is_showcase(document_id: str, metadata: dict[str, Any]) -> bool:
-    """True when this document belongs to the showcase plant, so it is indexed into the `_demo`
-    sibling collection and index instead of the real ones (`services/tenant.py`).
+async def _group_of(document_id: str, metadata: dict[str, Any]) -> str | None:
+    """`demo` when this document belongs to the showcase plant and `public` for a real plant's public record,
+    so it is indexed into that sibling collection and index instead of the real ones (`services/tenant.py`).
 
     Decided in the activity, not the workflow, so the workflow's recorded history is unchanged.
     The asset in the metadata is the cheap signal; otherwise the vault row's `access_tags.site_id`
@@ -92,13 +92,13 @@ async def _is_showcase(document_id: str, metadata: dict[str, Any]) -> bool:
     """
     from api.services import tenant
 
-    if tenant.is_demo_document(metadata):
-        return True
+    if group := tenant.document_group(metadata):
+        return group
     try:
         row = await asyncio.to_thread(
             lambda: _get_db().table("documents").select("access_tags").eq("document_id", document_id).limit(1).execute()
         )
-        return tenant.is_demo_document((row.data or [{}])[0])
+        return tenant.document_group((row.data or [{}])[0])
     except Exception as exc:
         # Raised, not False: guessing "real" put a showcase document into the real collection and
         # index. The indexing activity retries (DEFAULT_RETRY), so a blip only delays it.
@@ -258,14 +258,14 @@ async def _file_email_attachments(db, document_id: str, result: dict[str, Any]) 
     mail = await asyncio.to_thread(
         lambda: db.table("documents").select("access_tags").eq("document_id", document_id).limit(1).execute()
     )
-    showcase = bool(mail.data) and tenant.is_demo_document(mail.data[0])
+    group = tenant.document_group(mail.data[0]) if mail.data else None
     # The document page reads the newest of these: which attachments were read, and why others were not.
     await asyncio.to_thread(
         lambda: db.table("audit_log").insert({
             "action": "email_attachments_read", "entity_type": "document", "entity_id": document_id,
             "performed_by": "extraction_pipeline",
             # A showcase document's id carries no DEMO- prefix, so `scope_audit` needs the marker.
-            "details": {"attachments": outcome, **({"tenant": "demo"} if showcase else {})},
+            "details": {"attachments": outcome, **tenant.tenant_tag(group)},
         }).execute()
     )
     log.info("activity.email_attachments", document_id=document_id, filed=len(runs), listed=len(outcome))
@@ -413,6 +413,9 @@ async def run_ocr(
             ctx = {k: v for k, v in elem.items() if k != "element_group"}
             ctx["source_document_id"] = document_id
             ctx["element_group"] = elem_group
+            if tenant.document_group(doc_row) == "public":
+                element_count += 1  # nobody changes a public record, so there is nothing to verify
+                continue
             await _quarantine_once(db, {
                 "asset_id": row_asset,
                 "content": f"PID element: {elem_id} ({elem_group})",
@@ -542,6 +545,29 @@ async def run_ocr(
     }
 
 
+async def _register(db, group: str | None) -> tuple[dict[str, str], dict[str, str | None]]:
+    """The equipment a document of `group` may name: (name -> asset id, asset id -> site).
+
+    Confirmed aliases only: an unconfirmed one is this pipeline's own guess, and resolving later documents
+    through it would turn one wrong guess into a standing link (the API side filters the same way). A
+    showcase or public alias must not capture the same tag in another group's document.
+    """
+    from api.dsql import every_row
+    from api.services.tenant import asset_group
+
+    aliases, assets = await asyncio.gather(
+        asyncio.to_thread(every_row, db.table("asset_alias_map").select("alias, canonical_asset_id")
+                          .eq("confirmed", True).order("alias")),
+        asyncio.to_thread(every_row, db.table("assets").select("asset_id, site_id").order("asset_id")),
+    )
+    names: dict[str, str] = {}
+    for name, asset in [(r["alias"], r["canonical_asset_id"]) for r in aliases] + [(r["asset_id"],) * 2 for r in assets]:
+        if name == asset or asset_group(asset) in (None, group):
+            names.setdefault(name, asset)
+            names.setdefault(name.upper().replace(" ", ""), asset)
+    return names, {r["asset_id"]: r.get("site_id") for r in assets}
+
+
 # =============================================================================
 # Activity 3: run_ner
 # =============================================================================
@@ -554,7 +580,9 @@ async def run_ner(document_id: str, text: str, job_id: str) -> dict[str, Any]:
     db = _get_db()
     ner = NERService()
     result = await ner.extract_entities(text)
+    names, _ = await _register(db, await _group_of(document_id, {}))
     entities = result.get("entities", [])
+    entities += ner.registered_tags(text, names, entities)
 
     await asyncio.to_thread(
         lambda: db.table("extraction_jobs").update({
@@ -596,17 +624,6 @@ async def link_to_graph(
     graph = GraphService(_get_neo4j_driver())
     ner = NERService()
 
-    # Build alias lookup from DSQL {alias: canonical_asset_id}. Confirmed aliases only: an
-    # unconfirmed one is this pipeline's own guess, and resolving later documents through it would
-    # turn one wrong guess into a standing link (the API side filters the same way).
-    alias_result = await asyncio.to_thread(
-        lambda: db.table("asset_alias_map")
-        .select("alias, canonical_asset_id")
-        .eq("confirmed", True)
-        .execute()
-    )
-    alias_map = {row["alias"]: row["canonical_asset_id"] for row in (alias_result.data or [])}
-
     doc_meta = await asyncio.to_thread(
         lambda: db.table("documents")
         .select("document_type, occurred_at, ingested_at, access_tags")
@@ -617,19 +634,17 @@ async def link_to_graph(
     from api.config import Settings
     from api.services import tenant
 
-    showcase_doc = tenant.is_demo_id(asset_id) or tenant.is_demo_document(doc_row)
-    if not showcase_doc:  # a showcase alias must not capture the same tag in a real document
-        alias_map = {a: c for a, c in alias_map.items() if not tenant.is_demo_id(c)}
+    group = tenant.asset_group(asset_id) or tenant.document_group(doc_row)
+    alias_map, sites = await _register(db, group)
+    doc_site = sites.get(asset_id) or (doc_row.get("access_tags") or {}).get("site_id")
 
-    # Also map canonical asset_ids to themselves so tags that directly match a
-    # canonical ID (e.g. "P-101") resolve without needing an alias_map entry.
-    canonical_result = await asyncio.to_thread(
-        lambda: db.table("assets").select("asset_id").execute()
-    )
-    for row in (canonical_result.data or []):
-        cid = row["asset_id"]
-        alias_map.setdefault(cid, cid)
-        alias_map.setdefault(cid.upper().replace(" ", ""), cid)
+    def may_link(cid: str | None) -> bool:
+        """Only equipment of the document's own plant. Two plants both have a P-101, and a site that is not
+        known on either side proves nothing; the asset the document was filed for always links."""
+        if not cid or cid == asset_id:
+            return True
+        elsewhere = doc_site and sites.get(cid) and sites[cid] != doc_site
+        return tenant.link_allowed(group, cid) and not elsewhere
 
     doc_type = doc_row.get("document_type", "unknown")
     await graph.merge_document_node(document_id, {"authority_level": authority_level, "document_type": doc_type})
@@ -643,7 +658,7 @@ async def link_to_graph(
             ner.resolve_asset_tag(e.get("text", ""), alias_map)
             for e in entities
             if e.get("entity_type") == "ASSET_TAG" and e.get("confidence", 0.0) >= 0.7
-        ) if cid and tenant.link_allowed(showcase_doc, cid)
+        ) if cid and may_link(cid)
     })
 
     # An unresolved tag links the document to the asset it was uploaded for, so that class counts too.
@@ -752,7 +767,7 @@ async def link_to_graph(
                             "lag_minutes": round(_lag, 2),
                             "note": "observation only — valid_from uses the source timestamp",
                             # A showcase document's id carries no DEMO- prefix, so `scope_audit` needs the marker.
-                            **({"tenant": "demo"} if showcase_doc else {}),
+                            **tenant.tenant_tag(group),
                         },
                     })
                     log.info(
@@ -816,7 +831,7 @@ async def link_to_graph(
                                 "cross-system drift on the ingestion path — reported only; "
                                 "valid_from still uses this document's own source timestamp"
                             ),
-                            **({"tenant": "demo"} if showcase_doc else {}),
+                            **tenant.tenant_tag(group),
                         },
                     })
                     log.warning(
@@ -887,6 +902,8 @@ async def link_to_graph(
 
         # Low confidence → quarantine regardless of resolution; never touch the graph
         if confidence < 0.7:
+            if group == "public":
+                continue  # nobody changes a public record, so there is nothing to review
             if await _quarantine_once(db, {
                 "asset_id": asset_id,
                 "content": f"Low-confidence entity: '{raw_tag}' (confidence={confidence:.2f})",
@@ -898,9 +915,9 @@ async def link_to_graph(
             continue
 
         canonical_id = ner.resolve_asset_tag(raw_tag, alias_map)
-        if not tenant.link_allowed(showcase_doc, canonical_id):
+        if not may_link(canonical_id):
             # The extractor sometimes names an asset the page does not (its own prompt example, EQ-101, turned up
-            # in 290 short showcase documents). A showcase document never links to a real asset: no edge, and no
+            # in 290 short showcase documents). A document never links to another plant's asset: no edge, and no
             # review item for a tag that is not in the document.
             log.info("link.cross_plant_skipped", document_id=document_id, tag=raw_tag, asset_id=canonical_id)
             continue
@@ -943,9 +960,9 @@ async def link_to_graph(
             reference = ner.is_reference_identifier(raw_tag)
             if reference:
                 log.info("link.reference_identifier_skipped", document_id=document_id, tag=raw_tag)
-            # A showcase document proposes none: an alias is unique across both plants, so its guess would
-            # hold a tag the real plant may need.
-            if asset_id and not reference and not showcase_doc:
+            # A showcase document or a public record proposes none: an alias is unique across all plants, so
+            # its guess would hold a tag the real plant may need.
+            if asset_id and not reference and not group:
                 try:
                     normalized = raw_tag.strip().upper().replace(" ", "")
                     await asyncio.to_thread(
@@ -980,7 +997,7 @@ async def link_to_graph(
                     failed_links += 1
                     log.warning("link.fallback_edge_failed", asset_id=asset_id, document_id=document_id, error=str(exc))
 
-            if reference:
+            if reference or group == "public":
                 continue
             # One review item per unresolved tag per asset. Chunked extraction and several documents
             # naming the same part number used to queue "FSL-2240B" three times over.
@@ -1051,7 +1068,7 @@ async def index_vectors(
     if not text.split():
         return {"chunks_indexed": 0}
     settings = Settings()
-    collection = tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, demo=await _is_showcase(document_id, metadata))
+    collection = tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, await _group_of(document_id, metadata))
     # A failed embedding raises, so Temporal retries the activity.
     chunks_indexed = await VectorStoreService(_get_qdrant_client(), settings).index_document(
         collection, document_id, text, LLMService(settings).embed,
@@ -1082,7 +1099,7 @@ async def index_text(
 
     await SearchEngineService(_get_es_client(), Settings()).index_document(
         document_id, text,
-        showcase=await _is_showcase(document_id, metadata),
+        group=await _group_of(document_id, metadata),
         asset_id=metadata.get("asset_id"),
         title=metadata.get("title", document_id),
         document_type=metadata.get("document_type", "unknown"),
@@ -1113,17 +1130,17 @@ async def _reapply_supersession(document_id: str) -> None:
     if not row.data or row.data[0].get("status") != "superseded":
         return
     settings = Settings()
-    showcase = tenant.is_demo_document(row.data[0])
+    group = tenant.document_group(row.data[0])
     await GraphService(_get_neo4j_driver()).close_validity_windows_for_document(document_id, datetime.now(UTC))
     try:
         await _get_es_client().update(
-            index=tenant.store_for(settings.ELASTICSEARCH_INDEX_DOCUMENTS, demo=showcase),
+            index=tenant.store_for(settings.ELASTICSEARCH_INDEX_DOCUMENTS, group),
             id=document_id, body={"doc": {"status": "superseded"}},
         )
     except NotFoundError:
         pass  # a drawing, or a run that stopped before indexing
     await VectorStoreService(_get_qdrant_client(), settings).mark_superseded(
-        tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, demo=showcase), document_id
+        tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, group), document_id
     )
     log.warning("activity.superseded_during_ingest", document_id=document_id)
 

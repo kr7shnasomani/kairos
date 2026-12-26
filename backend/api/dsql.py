@@ -46,6 +46,17 @@ _ORDER = {"asc": "ASC", "desc": "DESC", "nullsfirst": "NULLS FIRST", "nullslast"
 _JSON_OBJECT = "application/vnd.pgrst.object+json"
 
 
+def every_row(query) -> list[dict]:
+    """Every row of a read, past `MAX_ROWS`. The read must be ordered by a unique column, or a page could
+    repeat one row and miss another."""
+    rows: list[dict] = []
+    while True:
+        page = query.range(len(rows), len(rows) + MAX_ROWS - 1).execute().data or []
+        rows += page
+        if len(page) < MAX_ROWS:
+            return rows
+
+
 class RequestError(Exception):
     """A request answered with an error, in PostgREST's shape."""
 

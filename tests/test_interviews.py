@@ -111,6 +111,30 @@ def test_a_new_interview_cannot_replace_an_open_one(monkeypatch):
     assert exc.value.status_code == 409
 
 
+def test_an_interview_is_judged_and_allowed_by_the_plant_of_its_equipment(monkeypatch):
+    """Any engineer could ask about another plant's equipment, and was told how rare and slow its failures are."""
+    from api.routers import elicitation
+
+    asked = []
+
+    async def reasons(_db, *, site_id, **_k):
+        asked.append(site_id)
+        return [], None
+
+    monkeypatch.setattr(elicitation, "interview_reasons", reasons)
+    body = elicitation.ElicitationTriggerRequest(work_order_id="WO-1", asset_id="P-1", failure_code="F1", equipment_class="PUMP")
+
+    def trigger(user):
+        return asyncio.run(elicitation.trigger_elicitation(body, Scripted({"assets": [{"site_id": "SITE_001"}]}), _Temporal(), user))
+
+    with pytest.raises(HTTPException) as exc:
+        trigger({"user_id": "u", "role": "engineer", "site_id": "SITE_002"})
+    assert exc.value.status_code == 404 and asked == []
+    trigger({"user_id": "u", "role": "engineer", "site_id": "SITE_001"})
+    trigger(ADMIN)
+    assert asked == ["SITE_001", "SITE_001"]
+
+
 def test_a_dead_interview_start_does_not_lock_the_work_order(monkeypatch):
     """Question generation that failed for good left the session `pending`, and every later attempt on
     the work order was told it already had an open interview."""

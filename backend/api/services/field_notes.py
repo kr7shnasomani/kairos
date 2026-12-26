@@ -206,15 +206,15 @@ async def make_searchable(db, item: dict, *, vector_store, engine, embed, settin
     ctx = item["session_context"]
     level = ctx["promotion"]["authority_level"]
     document_id, text, title = source_id(item["item_id"]), note_text(item), note_title(item)
-    showcase = tenant.is_demo_id(item["asset_id"])
+    group = tenant.asset_group(item["asset_id"])
     try:
         async with asyncio.timeout(INDEX_TIMEOUT_S):
             await vector_store.index_document(
-                tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, demo=showcase), document_id, text, embed,
+                tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, group), document_id, text, embed,
                 asset_id=item["asset_id"], authority_level=level, title=title, document_type="field_observation",
             )
             await engine.index_document(
-                document_id, text, showcase=showcase, asset_id=item["asset_id"], title=title,
+                document_id, text, group=group, asset_id=item["asset_id"], title=title,
                 document_type="field_observation", authority_level=level,
             )
         done = {**ctx, "promotion": {**ctx["promotion"], "searchable": True}}

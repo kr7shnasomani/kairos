@@ -52,6 +52,7 @@ function GraphWorkspace() {
   const state = useFetch<KnowledgeGraphData | null>(
     () => (assetId ? getKnowledgeGraph(assetId, asOf || undefined) : Promise.resolve({ data: null, source: "live" })),
     [assetId, asOf],
+    "graph",
   );
   // The render that picks a new asset still holds the last fetch (the effect resets it after), so
   // data for another asset, or the empty no-asset result, reads as loading rather than flashing.

@@ -38,7 +38,7 @@ Use these in a route:
 | `CurrentUserDep` | Who is signed in |
 | `Depends(require_role("engineer", "admin"))` | Limit a route to some roles |
 | `site_scope(user, requested)` | Which site the caller may see |
-| `tenant.scope(...)`, `tenant.guard_*(...)` | Keep showcase rows out of a read, or a demo write on showcase rows |
+| `tenant.scope(...)`, `tenant.guard_*(...)` | Keep showcase rows and public records out of a read, a demo write on showcase rows, and every write off a public record |
 | `Neo4jDep`, `QdrantDep`, `ElasticsearchDep`, `RedisDep`, `DbDep`, `TemporalDep` | The shared store connections |
 
 The database client sees every row. So a route that forgets `site_scope` or `tenant.scope` shows everything.
@@ -73,12 +73,12 @@ All logic is in `backend/api/services`. Each file opens with what it is for; thi
 |---|---|
 | Finding | `search_service` (joins the three searches), `search_engine` (Elasticsearch), `vector_store` (Qdrant), `graph` (Neo4j) |
 | Answering | `llm` (answers and the safety check), `model_providers` (which models, in what order), `rca_agent`, `moc_draft` |
-| Reading documents | `ocr`, `ocr_gate`, `ner` (names and tags in the first 2,000 characters; the document page says "read in part" when there is more, and search always covers the whole text), `pid` (drawings), `topology` (checked drawings), `forms`, `whisper` (speech), `email_archive` (attachments), `uploads` |
+| Reading documents | `ocr`, `ocr_gate`, `ner` (the model looks for names and tags in the first 2,000 characters, and the document page says "read in part" when there is more; equipment on the register is looked for in the whole text, and search covers all of it), `tags` (what a tag looks like, for every reader), `pid` (drawings), `topology` (checked drawings), `forms`, `whisper` (speech), `email_archive` (attachments), `uploads` |
 | Events and briefs | `event_bus` (duplicates, hourly limit), `brief_engine`, `timeline`, `push` (alerts on a device), `interviews` (which finished jobs are worth asking about) |
 | Review | `brief_recheck` (a brief reported as wrong), `info_requests` (questions to the person who sent something), `field_notes` (approved notes in search), `conflicts` (files a conflict and opens its change), `review_items` (two people can write to one item at once) |
 | Governance | `compliance`, `sla_service`, `circuit_breaker`, `supply_chain`, `timestamp_alignment` |
 | Plant overview | `coverage`, `ot_coverage`, `ot_readings` (sensor readings around a failure), `cross_site` |
-| Shared | `tenant` (showcase plant), `corpus` (hides test data), `identity`, `pii`, `http`, `metrics`, `login_throttle`, `image_utils` |
+| Shared | `tenant` (showcase plant, public records of real plants), `corpus` (hides test data), `identity`, `pii`, `http`, `metrics`, `login_throttle`, `image_utils` |
 
 ### Search
 
@@ -106,7 +106,8 @@ For a safety question the check runs twice:
 
 If either fails, the caller gets a refusal and the sources. `synthesize` and `synthesize_stream` share `evidence_gate` and `result_gate`; change them there, never in one caller.
 
-- If a question names several assets, each needs its own evidence.
+- If a question names several assets, each needs its own evidence. A name counts when the register has it, whatever it looks like (`GTG4`, "Feed Pump A"), or when it has the shape of a tag.
+- An answer uses public records of real plants or everything else, never both. The equipment named decides; when none is, the closest passage does.
 - Document text is passed to the model as marked, escaped blocks, with the rules in the system message. The checks never trust what the model says about authority.
 - A streamed safety question sends no answer text until the second check has passed. If a stream breaks, the next provider answers and the page is told to start over (`restart`).
 - If the sources have a change waiting for approval, the answer says so (`disclosed_sources`).
@@ -174,6 +175,8 @@ The reading model uses NVIDIA's `/v1/cv/` address, not the chat one. If NVIDIA c
 
 When the names model gives no usable confidence, the name gets 0.5, which sends it to a person. If the model is down, a simple pattern finds asset tags.
 
+A tag links the document to equipment of its own site only: two plants can both have a P-101. The site is that of the equipment the document was filed for, or else the uploader's. When either side has no site, the link is made.
+
 ### Drawings
 
 `pid` asks a vision model for the equipment, valves, instruments and isolation points on a drawing. If the model fails three tries, a stored example is used and marked `topology_source: "demo_fixture"`; the website must show that. The example then stays with that drawing.
@@ -228,7 +231,7 @@ An event is marked as seen only after everything else worked (`mark_seen` comes 
 - **Cool-down:** one person gets one brief per asset and event type in four hours.
 - **Related events** on one asset within ten minutes share a `compound_event_id`, and the brief mentions them.
 - **Plant state:** during a turnaround, shutdown or emergency, normal briefs are held back.
-- **A repeated failure** is the same family of failure (`utils/failure_families.py`) twice in 90 days.
+- **A repeated failure** is the same family of failure (`utils/failure_families.py`) twice in the 90 days up to the failure's own date.
 - **Shift handover:** lists the open work orders, the active alarms and the permits of the last 24 hours. A work order is open until a report of it carries closing notes. An alarm is active when it was acknowledged in the last seven days and no work order on that equipment has been closed since.
 - **A brief reported as incorrect** goes to the quarantine as one "Brief Recheck", however many people report it. A reviewer either says the brief was right, or ticks the documents that are wrong about that asset: the facts they gave are then marked as disputed. The documents stay in the vault. An approved field note named as wrong stops being approved. A disputed fact causes no new conflict, is no evidence for a clause and does not date the last inspection.
 
@@ -249,7 +252,7 @@ A person can switch alerts on for a device, on the Settings page. A new brief, a
 - **Circuit breaker:** stops the graph taking new facts about a kind of equipment when people correct far more than usual: this week's corrections are over two standard deviations above the weeks before. The deviation counts as at least one, so a quiet kind of equipment does not stop on two corrections.
 - **Model check** (`run_model_gate`): scores the names model on confirmed examples and fails it if any type got worse than the last valid run. A run where the model did not answer is marked as not valid. It only reports, unless `MODEL_GATE_ENFORCE` is on. When it is on, the circuit breaker holds the kinds of equipment that got worse, or all of them if the last valid run failed as a whole or no valid run is on record. Run `make model-gate` once before you turn it on. Held documents are linked by themselves when a later run passes.
 - **Changes** (MoC): an engineer can approve one or reject it with a reason. A conflict on the engineering track opens its change by itself, as a draft. After a rejection the conflict is open again, and answers on that equipment go on saying that the sources disagree. Closing it then lets the old value stand: what the rejected document says about it is marked as disputed, and a rejected field note stops being approved. The person who asked for a change, or promoted the source behind it, can withdraw it but not approve it. An approval that has begun cannot be rejected, only finished. A change is refused approval when a reviewer has marked its new fact as wrong since.
-- **Ask for more:** a reviewer can send a question to the person who submitted an item. It waits under "Waiting for You" on that person's Briefs page, and the answer is kept on the item.
+- **Ask for more:** a reviewer can send a question to the person who submitted an item. It waits under "Waiting for You" on that person's Briefs page, and the answer is kept on the item. Promoting an item or settling a recheck sends the version the reviewer saw (`rev`), and is refused with a 409 if an answer or a report arrived since.
 - **Failed advice** (`attribution`): flags a repair for review only when three things hold: the sensors did not recover (or, with no sensors, the closing note says it ran normally and it still failed again), the failure is of the same family, and the closing notes show the work was done. The repair it judges is the asset's previous work order, not the new one. A work order reported again when it closes is not a new failure, so it starts no check. "Recovered" means the readings between the repair and the new failure match those from 15 to 30 days before the repaired work order was opened. With no closing notes it says `not_enough_evidence`.
 - **Clocks** (`timestamp_alignment`): compares the same event as reported by two systems. It never compares an event's date with its upload date, which would flag every old document. Clocks more than `TIMESTAMP_DRIFT_TOLERANCE_MINUTES` (2) apart are listed; keep that below the 5 and 10 minute windows that pair events. It only reports, unless `TIMESTAMP_DRIFT_ENFORCE` is on.
 - **Patterns between sites** (`cross_site`): the same family of failure on the same kind of equipment over 180 days. It returns counts only, no text and no names.

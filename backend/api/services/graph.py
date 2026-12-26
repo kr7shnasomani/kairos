@@ -11,7 +11,7 @@ import structlog
 from neo4j import AsyncDriver
 
 from api.services.corpus import REAL_ASSET_CYPHER
-from api.services.tenant import DEMO_PREFIX, DEMO_VISIBLE_CYPHER, SITE_PIN_CYPHER
+from api.services.tenant import DEMO_PREFIX, DEMO_VISIBLE_CYPHER, PUBLIC_PREFIX, SITE_PIN_CYPHER
 from api.services.timeline import as_utc
 
 log = structlog.get_logger(__name__)
@@ -504,7 +504,7 @@ class GraphService:
         cypher = """
         MATCH (a:Asset)-[r:KNOWLEDGE_EDGE]->(d:Document)
         WHERE (a.asset_id = $asset_id OR (toLower(a.equipment_class) = toLower($equipment_class)
-               AND (a.asset_id STARTS WITH $demo_prefix) = $showcase))
+               AND (a.asset_id STARTS WITH $demo_prefix) = $showcase AND NOT a.asset_id STARTS WITH $public_prefix))
           AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
           AND datetime(r.valid_from) <= datetime()
           AND r.authority_level <= 3
@@ -517,7 +517,7 @@ class GraphService:
         async with self.driver.session(database=self.database) as session:
             result = await session.run(
                 cypher, asset_id=asset_id, equipment_class=equipment_class, showcase=showcase,
-                demo_prefix=DEMO_PREFIX, limit=limit,
+                demo_prefix=DEMO_PREFIX, public_prefix=PUBLIC_PREFIX, limit=limit,
             )
             return [dict(r) async for r in result]
 

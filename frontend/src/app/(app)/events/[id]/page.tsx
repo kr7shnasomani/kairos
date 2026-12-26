@@ -2,8 +2,8 @@
 
 // Operational event detail: payload, correlated events, triggered brief, acknowledge action.
 import Link from "next/link";
-import { use, useEffect, useState } from "react";
-import type { OperationalEvent } from "@/lib/types";
+import { use, useState } from "react";
+import { useFetch } from "@/lib/use-fetch";
 import { getEvent, ackEvent, isNotFound } from "@/lib/api";
 import { getMe } from "@/lib/auth";
 import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, Timestamp, statusTone, BackLink } from "@/components/ui";
@@ -31,25 +31,16 @@ function PayloadValue({ value, people }: { value: unknown; people: Record<string
 
 export default function EventDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const [event, setEvent] = useState<OperationalEvent | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
+  const state = useFetch(() => getEvent(id), [id], "event");
+  const [ackedAt, setAckedAt] = useState<string | null>(null);
+  const saved = state.status === "live" ? state.data : null;
+  const event = saved && ackedAt
+    ? { ...saved, acknowledged: true, acknowledged_at: ackedAt, acknowledged_by: saved.acknowledged_by ?? "you", can_ack: false }
+    : saved;
+  // A missing event is the not-found state, not an error a retry could fix.
+  const failed = state.status === "error" && !isNotFound(state.error) ? state : null;
   const [acking, setAcking] = useState(false);
   const [ackError, setAckError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    getEvent(id)
-      .then(({ data }) => { if (alive) { setEvent(data); setLoading(false); } })
-      .catch((e) => {
-        if (!alive) return;
-        // A missing event is the not-found state, not an error a retry could fix.
-        if (!isNotFound(e)) setLoadError(e instanceof Error ? plainError(e) : String(e));
-        setLoading(false);
-      });
-    return () => { alive = false; };
-  }, [id, reload]);
 
   async function handleAck() {
     setAcking(true);
@@ -58,7 +49,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
       const user = await getMe();
       if (!user) throw new Error("Sign in again before acknowledging this event.");
       await ackEvent(id, { user_id: user.user_id, role: user.role });
-      setEvent((e) => e ? { ...e, acknowledged: true, acknowledged_at: new Date().toISOString(), acknowledged_by: e.acknowledged_by ?? "you", can_ack: false } : e);
+      setAckedAt(new Date().toISOString());
     } catch (error) {
       setAckError(error instanceof Error ? plainError(error) : "Could not acknowledge this event.");
     } finally {
@@ -72,21 +63,21 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
   const correlated = event?.correlated_events
     ?? (event?.correlated_event_ids ?? []).map((cid) => ({ event_id: cid, event_type: "", occurred_at: "" }));
 
-  if (loading) return <RouteSkeleton />;
+  if (state.status === "loading") return <RouteSkeleton />;
 
   return (
     <div data-testid="event-detail-workspace" className="mx-auto max-w-[1400px]">
       <BackLink href="/events">Events</BackLink>
 
-      {!loading && loadError && (
+      {failed && (
         <section role="alert" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
           <p className="text-body font-medium text-ink">Couldn&apos;t load this event.</p>
-          <p className="mt-1 text-caption text-muted">{loadError}</p>
-          <Button className="mt-4" onClick={() => { setLoading(true); setLoadError(null); setReload((n) => n + 1); }}>Retry</Button>
+          <p className="mt-1 text-caption text-muted">{plainError(failed.error)}</p>
+          <Button className="mt-4" onClick={failed.retry}>Retry</Button>
         </section>
       )}
 
-      {!loading && !loadError && !event && (
+      {!failed && !event && (
         <div className="mt-6"><NotFoundState as="h1" what="event" id={id} back={{ label: "Back to events", href: "/events" }} /></div>
       )}
 

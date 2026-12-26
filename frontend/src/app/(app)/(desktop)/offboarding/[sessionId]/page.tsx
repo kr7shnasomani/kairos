@@ -53,7 +53,7 @@ function SessionList({
             {s.status === "completed" ? (
               <Icon name="check" className="size-3.5 shrink-0 text-verified" />
             ) : (
-              <span className={cn("size-1.5 shrink-0 rounded-full", s.status === "questions_ready" ? "bg-accent" : "bg-line")} />
+              <span className={cn("size-1.5 shrink-0", s.status === "questions_ready" ? "bg-accent" : "bg-line")} />
             )}
             {/* The icon and dots are aria-hidden, so the state is read from this text. */}
             <span className="sr-only">
@@ -213,8 +213,8 @@ export default function OffboardingSessionPage() {
   // The route folder is [sessionId], but the value is a *programme* id.
   const programmeId = decodeSegment(useParams<{ sessionId: string }>().sessionId);
   const [refreshKey, setRefreshKey] = useState(0);
-  const state = useFetch(() => getOffboarding(programmeId), [programmeId, refreshKey]);
-  const questionsState = useFetch(() => getOffboardingQuestions(programmeId), [programmeId, refreshKey]);
+  const state = useFetch(() => getOffboarding(programmeId), [programmeId, refreshKey], "handover");
+  const questionsState = useFetch(() => getOffboardingQuestions(programmeId), [programmeId, refreshKey], "handover-questions");
   const [selectedId, setSelectedId] = useState<string>("");
   const [drafts, setDrafts] = useState<Record<string, Answers>>({});
   const role = useRole();

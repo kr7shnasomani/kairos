@@ -1,7 +1,11 @@
+"use client";
+
 // Lists off-boarding programmes: structured knowledge-transfer sessions for departing experts.
 import Link from "next/link";
 import { getOffboardingList } from "@/lib/api";
-import { PageHeader, StatusBadge } from "@/components/ui";
+import { shownOrThrow, useFetch } from "@/lib/use-fetch";
+import { RouteSkeleton } from "@/components/route-skeleton";
+import { PageHeader, StatusBadge, statusTone } from "@/components/ui";
 import { label } from "@/lib/labels";
 import { retirementTiming } from "./_lib/format";
 import { breakAfterAt } from "./_lib/break-after-at";
@@ -25,25 +29,6 @@ function progressBar(done: number, total: number) {
   );
 }
 
-// This page is a server component, so it cannot CALL statusTone() — that lives in
-// the "use client" ui.tsx, and a client function can only be rendered as a
-// component or passed as a prop, never invoked from the server. StatusBadge is a
-// component and crosses the boundary fine; the tone mapping is local instead.
-// Live data is `scheduled` for all 17 programmes; the rest mirror ui.tsx's
-// STATUS_TONE so the two never disagree if the backend widens the domain.
-type BadgeTone = "info" | "verified" | "caution" | "danger" | "neutral";
-const PROGRAMME_TONE: Record<string, BadgeTone> = {
-  scheduled: "info",
-  in_progress: "info",
-  completed: "verified",
-  cancelled: "neutral",
-  overdue: "danger",
-};
-function programmeTone(status: string | null | undefined): BadgeTone {
-  if (!status) return "neutral";
-  return PROGRAMME_TONE[status.toLowerCase()] ?? "neutral";
-}
-
 function programmeIdentifier({ personnel_email, personnel_id }: { personnel_email?: string | null; personnel_id?: string | null }) {
   return personnel_email?.trim() || personnel_id?.trim() || "No identifier available";
 }
@@ -59,8 +44,9 @@ function RetirementDate({ value }: { value: string | null | undefined }) {
   );
 }
 
-export default async function OffboardingPage() {
-  const { data: programmes } = await getOffboardingList();
+export default function OffboardingPage() {
+  const programmes = shownOrThrow(useFetch(getOffboardingList, [], "handovers"));
+  if (!programmes) return <RouteSkeleton />;
   const totalSessions = programmes.reduce((sum, programme) => sum + programme.total_sessions, 0);
   const completedSessions = programmes.reduce((sum, programme) => sum + (programme.sessions_completed ?? 0), 0);
   const completedProgrammes = programmes.filter((programme) => programme.total_sessions > 0 && (programme.sessions_completed ?? 0) === programme.total_sessions).length;
@@ -114,7 +100,7 @@ export default async function OffboardingPage() {
                     <p className="wrap-anywhere text-body font-semibold text-link">{breakAfterAt(identifier)}</p>
                     <RetirementDate value={p.retirement_date} />
                   </div>
-                  <StatusBadge tone={programmeTone(p.status)}>{label(p.status)}</StatusBadge>
+                  <StatusBadge tone={statusTone(p.status)}>{label(p.status)}</StatusBadge>
                 </div>
                 {progressBar(done, total)}
                 <span className="mt-4 text-caption font-semibold text-link">Open handover<LinkArrow /></span>

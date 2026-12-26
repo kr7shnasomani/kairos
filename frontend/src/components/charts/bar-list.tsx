@@ -1,9 +1,8 @@
 "use client";
 
-import { Bar, BarChart, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { AXIS, SERIES, TONE_VAR, downsample, type ChartTone } from "../charts";
+import { Bar, BarChart, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { AXIS, SERIES, TONE_VAR, TOOLTIP, downsample, type ChartTone } from "../charts";
 import { ChartTooltip } from "./chart-tooltip";
-import { useReducedMotion } from "@/lib/motion";
 
 export interface BarListItem {
   label: string;
@@ -28,11 +27,11 @@ export function BarList({
   /** Width of the label axis; narrow it for short labels such as "#1". */
   axisWidth?: number;
 }) {
-  const reduced = useReducedMotion();
   const rows = downsample(data);
   const total = data.reduce((sum, row) => sum + row.value, 0);
   const chartRows = rows.map((row) => ({
     ...row,
+    fill: row.tone ? TONE_VAR[row.tone] : SERIES[0],
     displayValue: `${valueFormat ? valueFormat(row.value) : String(row.value)}${showPercentage && total > 0 ? ` (${Math.round((row.value / total) * 100)}%)` : ""}`,
   }));
   // One readable summary, with full labels, instead of a tab stop named by the truncated axis text.
@@ -49,11 +48,8 @@ export function BarList({
           {...AXIS}
           tickFormatter={(v: string) => (v.length > 16 ? `${v.slice(0, 15)}…` : v)}
         />
-        <Tooltip content={<ChartTooltip valueFormat={valueFormat} />} cursor={{ fill: "var(--surface-2)" }} />
-        <Bar dataKey="value" name="Value" maxBarSize={28} isAnimationActive={!reduced}>
-          {chartRows.map((d, i) => (
-            <Cell key={i} fill={d.tone ? TONE_VAR[d.tone] : SERIES[0]} />
-          ))}
+        <Tooltip {...TOOLTIP} content={<ChartTooltip valueFormat={valueFormat} />} />
+        <Bar dataKey="value" name="Value" maxBarSize={28} isAnimationActive={false}>
           <LabelList dataKey="displayValue" position="right" fill="var(--ink)" style={{ fontSize: 11, fontWeight: 600 }} />
         </Bar>
       </BarChart>

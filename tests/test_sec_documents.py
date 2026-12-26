@@ -701,8 +701,8 @@ async def test_a_failed_showcase_lookup_is_raised_not_guessed_real(monkeypatch):
 
     monkeypatch.setattr(pipeline, "_get_db", broken)
     with pytest.raises(RuntimeError):
-        await pipeline._is_showcase("DOC-1", {})
-    assert await pipeline._is_showcase("DOC-2", {"asset_id": "DEMO-P-101"}) is True  # the asset alone decides
+        await pipeline._group_of("DOC-1", {})
+    assert await pipeline._group_of("DOC-2", {"asset_id": "DEMO-P-101"}) == "demo"  # the asset alone decides
 
 
 # ---------------------------------------------------------------------------

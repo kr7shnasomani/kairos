@@ -115,7 +115,7 @@ export default function NonConformancePage() {
       },
       source: "live" as const,
     };
-  }, []);
+  }, [], "nonconformance");
   const loading = state.status === "loading";
   const failedAll = state.status === "error";
   const hasData = state.status === "live";

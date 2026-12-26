@@ -182,7 +182,7 @@ api "$ENGINEER" POST /search/rca-pack \
   '{"asset_id":"EQ-101","failure_code":"SEAL-FAIL","incident_date":"2026-07-15T00:00:00Z","include_quarantine":true}' | cut -d' ' -f2- \
   | json 'ids=[e.get("event_id") for e in d.get("timeline") or [] if e.get("event_id")]; sys.exit(0 if d.get("hypotheses") and len(ids)==len(set(ids)) else 1)' \
   && ok "RCA pack has hypotheses and no duplicated timeline events" || bad "RCA pack missing hypotheses or shows an event twice"
-api "$COMPLIANCE" GET "/compliance/audit-pack?framework=OISD_117" | cut -d' ' -f2- \
+api "$COMPLIANCE" GET "/compliance/audit-pack?framework=PNGRB_2023" | cut -d' ' -f2- \
   | json 'sys.exit(0 if all(len({e["document_id"] for e in c["evidence"]})==len(c["evidence"]) for c in d.get("clauses") or []) else 1)' \
   && ok "audit pack lists each evidence document once" || bad "audit pack repeats evidence documents"
 

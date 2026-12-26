@@ -24,6 +24,7 @@ Lambda, search and the background workers on one EC2 server.
 |---|---|
 | Find the money for the server | Redis Cloud, Elasticsearch, Celery and Temporal stay where they are (owner's decisions), so the server stays too. [When the credit ends and what it costs then](./DEPLOY.md#what-ends-and-when) |
 | Lock the [files on S3](./DATABASE.md#files-on-s3) so nobody can delete one, not even the account's owner | It can never be undone. Lock each vault file as it is stored, not the whole bucket: the holding folder has to empty itself |
+| Correct ten compliance clauses in the live graph | Eight are shown as OISD-117, which is about something else, and two ISO 45001 numbers do not exist. The code is fixed ([Real data](./real-data.md#the-compliance-clauses-were-wrong)); the live clauses still have to be corrected with `scripts/seed_regulations.py` alone, on the owner's yes. Until then the first tab of the Audit Pack shows an error. The landing page still says OISD-117, and that wording is the owner's |
 | Apply `db/migrations/020_document_hash_per_plant.sql` | Schema change on the live tables, to adapt for DSQL first. Until then, a file a demo visitor uploads first cannot be uploaded to the real plant (409) |
 | Rotate the Qdrant key | Owner does it later |
 | Run the model check once and keep its result (`make model-gate`), then set `MODEL_GATE_ENFORCE=true` | Writes one row to the live audit log. With no run on record, turning it on holds every new document that names a known asset |
@@ -37,6 +38,7 @@ Lambda, search and the background workers on one EC2 server.
 | What | Detail |
 |---|---|
 | Raise Pillow when a version fixes CVE-2026-137940, and drop the `--ignore-vuln` in `deps-audit.yml` | None did on 22 December 2026. The fault is in `ImageMath`, which nothing here calls |
+| Move from the synthetic dataset to real data | Owner's call, 25 December 2026: do it soon, synthetic data will not win some competitions. The plan is in [Real data](./real-data.md) (five real sites and one set of manuals, only sources where a credit is enough), approved 26 December. Stage 1, the code fixes, is done, tested, reviewed and pushed on 26 December. Next is stage 2, the downloads. Every download and every load is asked for separately |
 | Re-run the benchmark before quoting it | The figures come from Nemotron 3 Super; a fallback answer now comes from Nemotron 3 Ultra, search now counts a long document once, and the model is now told each source's date and status. It spends model credits |
 | Drop the old web-address form from `vault_storage_path` (`routers/documents.py`) and its four tests | Every row in `documents` now holds an `s3://` address |
 | Run the stack tests | Not run since the access rules, the tables, the files and sign-in changed, because they write to the stores |
@@ -107,7 +109,7 @@ Reviewed and accepted for a demo of about five users. Look again before a real c
 - The connector has a public address, because the API and the server both call it. Its only lock is `CONNECTOR_SHARED_SECRET`.
 - `/docs` and `/openapi.json` are public. `/health/detailed` and `/health/connectors` are open to every signed-in role.
 - `/annotations` is open to every role. The audit log has no site column, so it is not limited to a site.
-- The demo role sees real names on the Push-Volume Gate.
+- The demo login reads everything an admin reads, on both plants: the original files, the audit log, off-boarding e-mails and permits. Judges look at Kairos through it (owner's decision), and both plants are made up. Put no real plant's *private* data here while it is open. Records a real plant's regulator or owner has published are allowed (owner's decision, 26 December 2026, [Real data](./real-data.md)).
 
 **Model calls and personal data**
 - Injected text in a document is fenced off in prompts, which lowers the risk and does not remove it.
@@ -139,7 +141,7 @@ The codes in the `tests/test_sec_*.py` headers (H1, M4, L9 and so on) come from 
 - Attachments are not scanned for viruses. They are stored, read as text and never run, and a type Kairos cannot read is only named.
 - Replacing an e-mail does not replace its attachments. Each is a document of its own.
 - The transcript written on the device works only in browsers on a computer. No phone browser offers it yet.
-- A connector answer holds at most 50 readings, so a long window is sampled, not complete.
+- A connector answer holds at most 50 readings, so a long window is not complete: PI gives the latest 50. The PI client follows AVEVA's reference and has not been tried on a real PI server.
 - A fact marked as disputed, in a recheck or by closing a rejected change, cannot be put back from the website. The audit log keeps the status it had.
 - Two plants that use the same work order number share one open interview: the second job is not asked about while the first is open.
 - A document links only to assets it can resolve on the day it is processed, and nothing relinks it later. Load the asset aliases first.

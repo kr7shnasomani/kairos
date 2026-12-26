@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { PlantOperatingState, PlantState } from "@/lib/types";
 import { getPlantState, setPlantState } from "@/lib/api";
-import { getMe } from "@/lib/auth";
-import { ADMIN_VIEW_ROLES } from "@/components/use-role";
+import { useFetch } from "@/lib/use-fetch";
+import { ADMIN_VIEW_ROLES, useProfile } from "@/components/use-role";
 import { Modal, StatusBadge, Button, PageHeader, BackLink } from "@/components/ui";
 import { fmtRelTime } from "@/lib/format";
 import { STATE_META, STATES, toneToken } from "./_components/state-meta";
@@ -12,35 +12,21 @@ import { STATE_META, STATES, toneToken } from "./_components/state-meta";
 import { RouteSkeleton } from "@/components/route-skeleton";
 
 export default function PlantStatePage() {
-  const [current, setCurrent] = useState<PlantState | null>(null);
-  const [siteId, setSiteId] = useState<string | null>(null);
+  const me = useProfile();
+  const siteId = me?.site_id ?? null;
   // null until the profile loads, so neither the admin note nor the selector flashes first.
-  const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [reload, setReload] = useState(0);
+  const isAdmin = me ? ADMIN_VIEW_ROLES.includes(me.role) : null;
+  const state = useFetch<PlantState | null>(
+    () => (siteId ? getPlantState(siteId) : Promise.resolve({ data: null, source: "live" })), [siteId], "site-state",
+  );
+  const [changed, setChanged] = useState<PlantState | null>(null);
+  const current = changed ?? (state.status === "live" ? state.data : null);
+  const failed = state.status === "error";
   const [selected, setSelected] = useState<PlantOperatingState | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    getMe().then((u) => {
-      if (!alive || !u) return;
-      setSiteId(u.site_id);
-      setIsAdmin(ADMIN_VIEW_ROLES.includes(u.role));
-      // Returned, not fire-and-forget: `getPlantState` now throws on failure instead of
-      // returning a fixture, and an unreturned inner promise would reject outside the
-      // outer .catch() — an unhandled rejection with the page stuck on its loading state.
-      return getPlantState(u.site_id).then(({ data }) => {
-        if (!alive) return;
-        setFailed(false);
-        setCurrent(data);
-      });
-    }).catch(() => { if (alive) setFailed(true); });
-    return () => { alive = false; };
-  }, [reload]);
 
   async function handleConfirm() {
     if (!selected || !siteId) return;
@@ -48,7 +34,7 @@ export default function PlantStatePage() {
     setError(null);
     try {
       const updated = await setPlantState({ site_id: siteId, state: selected });
-      setCurrent(updated);
+      setChanged(updated);
       setSuccess(true);
       setConfirming(false);
     } catch {
@@ -92,7 +78,7 @@ export default function PlantStatePage() {
         ) : (
           <div className="mt-3 flex items-center gap-3">
             <span className="text-body text-muted">Couldn&apos;t load the current state.</span>
-            <Button onClick={() => setReload((r) => r + 1)}>Retry</Button>
+            <Button onClick={state.status === "error" ? state.retry : undefined}>Retry</Button>
           </div>
         )}
       </section>

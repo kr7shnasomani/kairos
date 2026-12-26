@@ -61,7 +61,7 @@ function PatternCard({ pattern, siteNames }: { pattern: CrossSitePattern; siteNa
 }
 
 export default function CrossSiteAlertsPage() {
-  const state = useFetch(() => getCrossSitePatterns(), []);
+  const state = useFetch(() => getCrossSitePatterns(), [], "cross-site");
 
   return (
     <div data-testid="cross-site-workspace" className="mx-auto max-w-[1400px]">

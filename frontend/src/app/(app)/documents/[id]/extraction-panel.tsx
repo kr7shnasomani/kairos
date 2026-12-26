@@ -18,7 +18,7 @@ const TYPE_LABEL: Record<string, string> = {
 };
 
 export function ExtractionPanel({ documentId }: { documentId: string }) {
-  const state = useFetch(() => getDocumentExtraction(documentId), [documentId]);
+  const state = useFetch(() => getDocumentExtraction(documentId), [documentId], "extraction");
 
   return (
     <Panel title="Extraction" data-testid="document-extraction">

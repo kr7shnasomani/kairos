@@ -33,7 +33,7 @@ export function HealthStrip({ health, loading = false, onRetry }: { health: Heal
         </div>
       ) : (
         // Cell mesh, as the landing lays out its system grid: one service per cell.
-        <div className="mesh stagger grid-cols-1 border-0! sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mesh grid-cols-1 border-0! sm:grid-cols-2 xl:grid-cols-3">
           {services.map((s, i) => (
             <div
               key={s.name}
@@ -41,7 +41,7 @@ export function HealthStrip({ health, loading = false, onRetry }: { health: Heal
               className={`flex min-w-0 items-center gap-2 bg-surface px-3 py-2.5 text-caption ${i === services.length - 1 ? `${SM_FILL[services.length % 2]} ${XL_FILL[services.length % 3]}` : ""}`}
             >
               <span
-                className={`size-1.5 shrink-0 rounded-full ${s.status === "healthy" ? "bg-verified" : s.status === "degraded" ? "bg-caution" : "bg-danger"}`}
+                className={`size-1.5 shrink-0 ${s.status === "healthy" ? "bg-verified" : s.status === "degraded" ? "bg-caution" : "bg-danger"}`}
                 aria-hidden="true"
               />
               <span className="min-w-0 flex-1 truncate text-ink" title={s.name}>{s.name}</span>

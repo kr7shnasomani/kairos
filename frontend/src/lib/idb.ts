@@ -1,6 +1,7 @@
 // IndexedDB write queue — stores failed POSTs for offline replay.
 // Only called client-side; no-ops when indexedDB is unavailable (SSR).
 import { getToken, refreshAccessToken, tokenUserId, API_BASE } from "./api";
+import { forget } from "./recall";
 
 const DB = "kairos-queue";
 const STORE = "write-queue";
@@ -163,6 +164,7 @@ async function flushOnce(): Promise<FlushResult> {
           if (await refreshAccessToken() && tokenUserId(getToken()) === me) r = await replay(item);
         }
         if (r.ok) {
+          forget(); // a page must not open on what it showed before this was sent
           await remove(db, item.id!);
           replayed++;
         } else if (r.status >= 400 && r.status < 500 && ![401, 408, 425, 429].includes(r.status)) {

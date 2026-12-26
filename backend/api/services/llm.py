@@ -20,6 +20,7 @@ from api.config import Settings
 from api.services.http import shared_client
 from api.services.model_providers import Provider, synthesis_cascade
 from api.services.supply_chain import verify_served_model
+from api.services.tags import DOCUMENT_PREFIXES, mentions, shaped_tags
 
 # Transient gateway errors worth one retry before the cascade hands the answer to another model.
 _RETRYABLE_STATUS = frozenset({502, 503, 504})
@@ -92,10 +93,6 @@ _MAWP_RE = re.compile(r"max(?:imum)?\s+(?:\w+\s+){0,3}pressure")
 # "rated for/to/at <up to 3 words> pressure" — comparative rating questions.
 _PRESSURE_RATED_RE = re.compile(r"rated\s+(?:for|to|at)\s+(?:\w+\s+){0,3}pressure")
 
-# Asset tags as they appear in a question ("HE-302", "XV-203", "FSL-2240A"). Same shape as the
-# NER regex; kept local so the safety gate does not depend on the extraction service.
-_ASSET_TAG_IN_QUERY_RE = re.compile(r"\b([A-Z]{1,4}-\d{2,4}[A-Z]?)\b")
-
 # Family/series references — "HE-3xx series", "P-10x". These name no single asset, so no document
 # can be same-asset evidence for them, and the anchor below correctly yields zero vouchers.
 #
@@ -142,18 +139,14 @@ _BENIGN_INTENT_RE = re.compile(
 )
 
 
-def _is_unclassified_safety_parameter(query: str, lowered: str) -> bool:
+def _is_unclassified_safety_parameter(query: str, lowered: str, aliases: list[dict[str, str]] | None) -> bool:
     """True when a question that fits no named category still reads like a safety-parameter query."""
     if _QUANTITY_RE.search(lowered):
         return True
     param = _PARAMETER_RE.search(lowered) or _BARE_UNIT_RE.search(lowered)
     if _CAPACITY_RE.search(lowered) and param:
         return True
-    tagged = any(
-        m.group(1).split("-", 1)[0] not in _NON_ASSET_TAG_PREFIXES
-        for m in _ASSET_TAG_IN_QUERY_RE.finditer(query.upper())
-    )
-    if not tagged:
+    if not _named_equipment(query, aliases):
         return False
     if _HANDLE_RE.search(lowered) and param:
         return True
@@ -259,12 +252,19 @@ def rca_refusal(
 _AUTHORITY_TOP_K = 3
 
 
-# Tag-shaped strings that name a standard or a document, not equipment ("OISD-117", "SOP-114").
-# Anchoring requires every tag in the question to be vouched for by same-asset evidence, so one of
-# these would refuse a question that merely cites a regulation.
-_NON_ASSET_TAG_PREFIXES = frozenset(
-    {"OISD", "PESO", "API", "ASME", "ISO", "IEC", "SOP", "WO", "PTW", "MOC", "NCR", "CAPA", "INSP", "REV"}
-)
+def _named_equipment(query: str, aliases: list[dict[str, str]] | None) -> set[str]:
+    """Equipment the question names one by one: registered names of any style, and anything tag-shaped."""
+    tags = {tag for tag, _ in shaped_tags(query, joined=True)}
+    upper = query.upper()
+    for row in aliases or []:
+        alias, target = (row.get("alias") or "").strip().upper(), (row.get("canonical_asset_id") or "").strip().upper()
+        # An id needs a digit to count: a machine called "A" would be found in every question.
+        if not alias or not target or (alias == target and not any(c.isdigit() for c in alias)):
+            continue
+        if mentions(upper, alias):
+            tags.discard(alias)
+            tags.add(target)
+    return tags
 
 
 def query_asset_tags(query: str, aliases: list[dict[str, str]] | None = None) -> set[str]:
@@ -279,20 +279,8 @@ def query_asset_tags(query: str, aliases: list[dict[str, str]] | None = None) ->
     ranked first; and a tag-shaped alias ("P-101") never matched evidence filed under the canonical
     id. Both now resolve to the canonical id the evidence carries.
     """
-    upper = query.upper()
-    tags = {
-        t for t in (
-            {m.group(1) for m in _ASSET_TAG_IN_QUERY_RE.finditer(upper)}
-            | {m.group(1) for m in _ASSET_SERIES_IN_QUERY_RE.finditer(upper)}
-        )
-        if t.split("-", 1)[0] not in _NON_ASSET_TAG_PREFIXES
-    }
-    for row in aliases or []:
-        alias, target = (row.get("alias") or "").strip(), (row.get("canonical_asset_id") or "").strip()
-        if alias and target and re.search(rf"(?<![\w-]){re.escape(alias)}(?![\w-])", query, re.IGNORECASE):
-            tags.discard(alias.upper())
-            tags.add(target.upper())
-    return tags
+    series = {m.group(1) for m in _ASSET_SERIES_IN_QUERY_RE.finditer(query.upper())}
+    return _named_equipment(query, aliases) | {s for s in series if s.split("-", 1)[0] not in DOCUMENT_PREFIXES}
 
 
 def _authority_candidates(
@@ -509,13 +497,16 @@ class LLMService:
         self.settings = settings
 
     @staticmethod
-    def classify_query_category(query: str) -> str | None:
+    def classify_query_category(query: str, aliases: list[dict[str, str]] | None = None) -> str | None:
         """
         Maps a free-text query onto a safety-critical category key, or None.
 
         Callers may pass an explicit query_category; when they don't, the synthesis
         endpoint derives it here. Without this the safety-critical refusal gate is
         unreachable — no caller in the system was ever setting the category.
+
+        `aliases` is the equipment register (`SearchService.confirmed_aliases`), so a machine whose name
+        has no usual tag shape still counts as named.
         """
         q = f" {query.lower()} "
         for category, patterns in _CATEGORY_PATTERNS:
@@ -524,7 +515,7 @@ class LLMService:
             if any(p.search(q) if hasattr(p, "search") else p in q for p in patterns):
                 return category
         # Fail closed: a parameter-shaped question no list named still gets the gate.
-        if _is_unclassified_safety_parameter(query, q):
+        if _is_unclassified_safety_parameter(query, q, aliases):
             return "safety_parameter_unspecified"
         return None
 
@@ -1046,7 +1037,9 @@ class LLMService:
         # a safety-critical query: the raw contract leaked to the user as the answer, and the
         # post-synthesis safety gate never fired because it had no confidence to judge.
         _MARKERS = ("ANSWER", "CONFIDENCE", "UNCERTAINTY", "SOURCES_USED")
-        _next_marker = r"(?=\s*(?:" + "|".join(_MARKERS) + r"):|$)"
+        # No `\s*` in front: tried at every position, it made a reply padded with blanks take minutes on the event loop.
+        # Every field is stripped anyway.
+        _next_marker = r"(?=(?:" + "|".join(_MARKERS) + r"):|$)"
         for key, field in [
             ("ANSWER", "answer"),
             ("CONFIDENCE", "confidence"),

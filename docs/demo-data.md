@@ -24,6 +24,9 @@ it, is in [`DATASET.md`](./DATASET.md#the-showcase-plant-the-demo-logins-data).
 | Neo4j | The asset id starts with `DEMO-` |
 | Qdrant, Elasticsearch | Separate collections and indices ending in `_demo` |
 
+Public records of real plants ([Real data](./real-data.md)) are kept apart the same way, with ids starting `PUB-`, sites starting `SITE_PUB_`, `details.tenant` set to `public`, and stores ending in `_public`. The same switch
+shows or hides them. Nobody can change one through the API, the demo login included.
+
 Filters run inside the query, never in Python, so totals and page numbers stay right. Write wildcards as `*`: `api/dsql.py` turns them into SQL's `%`.
 
 ## What stops a demo write
@@ -49,6 +52,7 @@ and signing in again does not get around it.
 | Uploads | 20 | 50, and 100 a day for all visitors together |
 | Searches | 300 | 1,500 |
 | Quarantine approvals, interview answers, masked exports (each) | 60 | 300 |
+| New assets and deviation flags, counted together | 60 | 300 |
 | Equipment imports, up to 50 rows each | 10 | 50 |
 | Visits with alerts switched on | 120 | 1,500 |
 | Brief alerts to devices | | 60 for all visitors together |

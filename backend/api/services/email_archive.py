@@ -8,6 +8,7 @@ and its files are filed with the rest.
 """
 
 import asyncio
+import codecs
 import hashlib
 import re
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from datetime import UTC, datetime
 from email import message_from_bytes
 from email.header import decode_header, make_header
 from email.message import Message
+from email.policy import Compat32
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -38,6 +40,9 @@ _LOGO_BYTES = 100_000  # a picture inside a message below this is a signature or
 # Decoding a header takes time that grows with the square of its length, so a longer one is kept as written.
 _MAX_ENCODED_HEADER = 20_000
 
+# The same for the headers that describe a part: the parser itself reads them, a name in them is at most 255 characters.
+_MAX_PART_HEADER = 4_000
+
 # Headers worth keeping: they carry the people and dates entity extraction looks for.
 _HEADERS = ("Date", "From", "To", "Cc", "Subject")
 
@@ -54,6 +59,21 @@ class Attachment:
 class EmailContent:
     text: str
     attachments: list[Attachment] = field(default_factory=list)
+
+
+class _SafeHeaders(Compat32):
+    """Headers made safe as they are read, before the parser looks inside them."""
+
+    def header_source_parse(self, sourcelines):
+        name, value = super().header_source_parse(sourcelines)
+        if not value.isascii():
+            # Some programs write names straight in UTF-8. The parser marks those bytes unknown and shows them as question marks.
+            value = value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        return name, value[:_MAX_PART_HEADER] if name.lower().startswith("content-") else value
+
+
+def _parse(raw: bytes) -> Message:
+    return message_from_bytes(raw, policy=_SafeHeaders())
 
 
 def _messages(raw: bytes) -> list[bytes]:
@@ -76,13 +96,6 @@ def _decoded(raw: str) -> str:
         return raw
 
 
-def _read_as_utf8(part: Message) -> None:
-    """Some programs write names straight in UTF-8. The parser marks those bytes unknown and shows them as question marks."""
-    for key, value in list(part.raw_items()):
-        if isinstance(value, str) and not value.isascii():
-            part.replace_header(key, value.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
-
-
 def _filename(part: Message) -> str:
     """The attachment's name, on one line and without folders. Written by the sender."""
     raw = _decoded(part.get_filename() or "")
@@ -93,9 +106,10 @@ def _filename(part: Message) -> str:
 def _body(part: Message) -> str:
     payload = part.get_payload(decode=True) or b""
     charset = part.get_content_charset() or "utf-8"
-    if charset in ("punycode", "idna"):  # made for web addresses: a page of text takes hours
-        charset = "utf-8"
     try:
+        # By its real name: "PunyCode_" is the same thing. Made for web addresses, on a page of text it takes hours.
+        if codecs.lookup(charset).name in ("punycode", "idna"):
+            charset = "utf-8"
         return payload.decode(charset, errors="replace").strip()
     except LookupError:  # a charset name Python does not know: the text is still there
         return payload.decode("utf-8", errors="replace").strip()
@@ -111,11 +125,9 @@ def read_email(file_bytes: bytes, html_text: Callable[[str], str]) -> EmailConte
             for child in part.get_payload():
                 yield from leaves(child)
         else:
-            _read_as_utf8(part)
             yield part
 
     def render(msg: Message, depth: int) -> str:
-        _read_as_utf8(msg)
         lines = [f"{h}: {_decoded(str(msg[h]))}" for h in _HEADERS if msg.get(h)]
         plain: list[str] = []
         html: list[str] = []
@@ -131,7 +143,7 @@ def read_email(file_bytes: bytes, html_text: Callable[[str], str]) -> EmailConte
                 if depth >= MAX_NESTED:
                     found.append(Attachment(name, kind, skipped=f"it is inside more than {MAX_NESTED} other emails"))
                     continue
-                inner = part.get_payload() if part.is_multipart() else [message_from_bytes(m) for m in _messages(payload)]
+                inner = part.get_payload() if part.is_multipart() else [_parse(m) for m in _messages(payload)]
                 nested += [f"Attached email: {name}\n{render(m, depth + 1)}" for m in inner]
             elif "attachment" in disposition or kind not in ("text/plain", "text/html"):
                 name = name or "unnamed file"
@@ -155,7 +167,7 @@ def read_email(file_bytes: bytes, html_text: Callable[[str], str]) -> EmailConte
     for i, chunk in enumerate(_messages(file_bytes)):
         before = len(found)
         try:
-            rendered.append(render(message_from_bytes(chunk), 0))
+            rendered.append(render(_parse(chunk), 0))
         except Exception as exc:  # noqa: BLE001 (one broken message must not lose the archive)
             del found[before:]
             log.warning("email.message_unreadable", index=i, error=str(exc)[:200])
@@ -229,7 +241,7 @@ async def _file_one(db, parent: dict, asset_id: str | None, item: Attachment, mi
     tags = parent.get("access_tags") or {}
 
     def same_plant(rows: list[dict]) -> list[dict]:
-        return [d for d in rows if tenant.is_demo_document(d) == tenant.is_demo_document(parent)]
+        return [d for d in rows if tenant.document_group(d) == tenant.document_group(parent)]
 
     held = same_plant(await _by_hash(db, sha256))
     elsewhere = False

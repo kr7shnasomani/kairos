@@ -3,7 +3,6 @@ import { ListSkeleton } from "@/components/skeleton";
 import { Button, Sparkline, StatusBadge } from "@/components/ui";
 import { label } from "@/lib/labels";
 import { fmtRelTime } from "@/lib/format";
-import { staggerDelay } from "@/lib/motion";
 import type { EventPriority, OperationalEvent } from "@/lib/types";
 import { triggerLabel } from "@/lib/utils";
 
@@ -60,7 +59,7 @@ export function SignalsFeed({
             {rows.map((e, i) => (
               // Below lg the cards stack and this list cannot scroll inside the page, so it shows the
               // latest PHONE_SHOWN and "View all" carries the rest.
-              <li key={e.event_id} className={`animate-[rise-in_250ms_ease-out] ${i >= PHONE_SHOWN ? "max-lg:hidden" : ""}`} style={staggerDelay(i)}>
+              <li key={e.event_id} className={i >= PHONE_SHOWN ? "max-lg:hidden" : undefined}>
                 {/* pr-5 clears the scrollbar: an overlay scrollbar (macOS) draws over content and covered the times. */}
                 <Link
                   href={`/events/${encodeURIComponent(e.event_id)}`}

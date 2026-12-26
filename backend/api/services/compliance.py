@@ -4,6 +4,7 @@ asset, and what counts as evidence for one. One definition, so the two pages can
 """
 
 from api.config import settings
+from api.services.tenant import PUBLIC_PREFIX
 
 # Gap detection — evaluated per (Regulation × applicable Asset) pair.
 #
@@ -38,12 +39,15 @@ _EVIDENCE_MATCH = """
          count(DISTINCT CASE WHEN r.verification_status = 'verified' THEN d END) AS verified_count
 """
 
-_APPLICABILITY = """
-WHERE (reg.applies_to_equipment_class IS NULL
+# Which equipment a clause applies to: by class, and by plant when the clause names its sites (an Indian duty
+# says nothing about a refinery in New Mexico). A clause with no sites is the customer's own framework, so it
+# covers every plant except public records.
+CLAUSE_APPLIES = f"""(reg.applies_to_equipment_class IS NULL
     OR a.equipment_class = reg.applies_to_equipment_class
     OR a.equipment_class CONTAINS reg.applies_to_equipment_class
     OR reg.applies_to_equipment_class CONTAINS a.equipment_class)
-"""
+  AND CASE WHEN reg.applies_to_sites IS NULL THEN NOT a.asset_id STARTS WITH '{PUBLIC_PREFIX}'
+           ELSE a.site_id IN reg.applies_to_sites END"""
 
 # Per-asset count of `gap` findings (no evidence of the required type), for the asset list and
 # detail. Same applicability and evidence rules as /compliance/gaps, so the asset pages and the
@@ -51,7 +55,7 @@ WHERE (reg.applies_to_equipment_class IS NULL
 _GAP_COUNT_CYPHER = f"""
 MATCH (reg:Concept {{type: 'Regulation'}})
 MATCH (a:Asset)
-{_APPLICABILITY}
+WHERE {CLAUSE_APPLIES}
   AND a.asset_id IN $asset_ids
 CALL {{
   WITH reg, a

@@ -9,7 +9,6 @@ import { ChartContainer } from "@/components/charts";
 import { Button, DataTable, EmptyState, FilterTabs, KpiCard, PageHeader, BackLink } from "@/components/ui";
 import { getSlaReport } from "@/lib/api";
 import { fmtRelTime } from "@/lib/format";
-import { useReducedMotion } from "@/lib/motion";
 import { useFetch } from "@/lib/use-fetch";
 import { nowMs, plainError } from "@/lib/utils";
 import { buildRows, COLUMNS, type SlaRow } from "./_components/columns";
@@ -24,9 +23,8 @@ const BUCKETS = [
 ] as const;
 
 export default function SlaPage() {
-  const state = useFetch(getSlaReport);
+  const state = useFetch(getSlaReport, [], "sla");
   const router = useRouter();
-  const reduced = useReducedMotion();
   const [filter, setFilter] = useState("all");
 
   const loading = state.status === "loading";
@@ -101,7 +99,7 @@ export default function SlaPage() {
       ) : (
       <>
       {/* KPI strip — overdue tones flip to verified at zero */}
-      <div data-testid="sla-summary" className="mt-5 mesh stagger grid-cols-2 lg:grid-cols-4">
+      <div data-testid="sla-summary" className="mt-5 mesh grid-cols-2 lg:grid-cols-4">
         <KpiCard label="Overdue conflicts" value={conflictsTotal} sub="Past decision deadline" loading={loading} href="/governance/conflicts" tone={conflictsTotal === null ? "neutral" : conflictsTotal === 0 ? "verified" : "danger"} />
         <KpiCard label="Overdue quarantine" value={quarantineTotal} sub="Past review window" loading={loading} href="/governance/quarantine" tone={quarantineTotal === null ? "neutral" : quarantineTotal === 0 ? "verified" : "danger"} />
         <KpiCard label="Escalated" value={escalatedTotal} sub={overdueTotal !== null ? `Of ${overdueTotal} overdue` : undefined} loading={loading} tone={escalatedTotal ? "caution" : "neutral"} />
@@ -111,17 +109,17 @@ export default function SlaPage() {
       {/* Breakdown + composition */}
       <div data-testid="sla-charts" className="mt-6 grid gap-6 lg:grid-cols-2">
         <ChartContainer title="Overdue by category" sub="Conflicts by track, quarantine by input type" height={240} collapsible loading={loading} empty={!loading && breakdown.length === 0 && "No overdue items."}>
-          {rankedBars(breakdown, !reduced, "Overdue items by category")}
+          {rankedBars(breakdown, "Overdue items by category")}
         </ChartContainer>
         <ChartContainer title="Conflicts vs quarantine" sub="Share of the overdue backlog" height={240} collapsible loading={loading} empty={!loading && donut.length === 0 && "No overdue items."}>
-          {mixDonut(donut, !reduced, "Overdue backlog, conflicts against quarantine")}
+          {mixDonut(donut, "Overdue backlog, conflicts against quarantine")}
         </ChartContainer>
       </div>
 
       {/* Distribution — the honest time dimension for an escalation-only endpoint */}
       <div className="mt-6">
         <ChartContainer title="Days overdue" sub="How stale the breaches are" height={200} collapsible loading={loading} empty={!loading && rows.length === 0 && "No overdue items."}>
-          {rankedBars(histogram, !reduced, "Overdue items by days overdue")}
+          {rankedBars(histogram, "Overdue items by days overdue")}
         </ChartContainer>
       </div>
 

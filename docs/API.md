@@ -98,7 +98,7 @@ A reply has either an `answer` with its `sources`, or `refused: true` with a rea
 
 ### Documents
 
-- **Types:** `oem_manual`, `procedure`, `inspection_report`, `ptw`, `shift_log`, `regulation`, `pid_drawing`.
+- **Types:** `oem_manual`, `procedure`, `inspection_report`, `ptw`, `shift_log`, `regulation`, `pid_drawing`, `incident_report`.
 - **Authority** goes from 1 (regulation) to 5 (field note). Only `reliability` and `admin` may claim 1 to 3. For anyone else it is lowered to 4 and `authority_capped` is true.
 - **`occurred_at`** is the document's own date. More than a day ahead or 30 years back is a `422`.
 - **A repeat upload** answers `duplicate` with the first document's id. If that document's processing failed, the same upload runs it again.
@@ -379,7 +379,7 @@ PUT the file to `url` with `headers`, then call `/documents/ingest` with `upload
 Ingests a document into the immutable vault (private file storage).
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `asset_id` (Canonical asset ID to link this document to), `document_type` (required; oem_manual, procedure, inspection_report, ptw, shift_log, regulation), `source_system` (default manual_upload), `authority_level` (1=Regulatory 2=Engineering 3=OEM 4=Procedure 5=Field; default 4; at most 5), `occurred_at` (Source document timestamp ISO8601 (e.g. 2024-01-15T08:30:00Z)), `file`, `upload_id` (From the upload-link route, in place of `file`), `file_name` (With `upload_id`: the file's name), `content_type` (With `upload_id`: the file's type)
+- **Takes:** `asset_id` (Canonical asset ID to link this document to), `document_type` (required; oem_manual, procedure, inspection_report, ptw, shift_log, regulation, pid_drawing, incident_report), `source_system` (default manual_upload), `authority_level` (1=Regulatory 2=Engineering 3=OEM 4=Procedure 5=Field; default 4; at most 5), `occurred_at` (Source document timestamp ISO8601 (e.g. 2024-01-15T08:30:00Z)), `file`, `upload_id` (From the upload-link route, in place of `file`), `file_name` (With `upload_id`: the file's name), `content_type` (With `upload_id`: the file's type)
 - **Returns (202):** `status`, `document_id`, `job_id`, `sha256`, `vault_path`, `authority_level`, `authority_requested`, `authority_capped`, `workflow`, `message`
 
 #### `GET /documents/`
@@ -750,7 +750,7 @@ Open to whoever may read the review queue, like the item the photo belongs to.
 Human authority promotes an unverified field input to the canonical temporal graph. Requires reliability or admin role, matches OPA `promote_quarantine` and the frontend PROMOTE_ROLES. Engineers resolve conflicts/MoC but do not promote quarantine.
 
 - **Who:** Reliability, demo
-- **Takes:** `authority_level` (required; 1=Regulatory 2=Engineering 3=OEM 4=Procedure 5=Field; at most 5), `relationship_type` (required; Neo4j relationship type for the promoted edge, e.g. DOCUMENTED_BY), `document_type` (Type of document for the promoted edge: field_observation, inspection_report, procedure, …; default field_observation), `notes`
+- **Takes:** `authority_level` (required; 1=Regulatory 2=Engineering 3=OEM 4=Procedure 5=Field; at most 5), `relationship_type` (required; Neo4j relationship type for the promoted edge, e.g. DOCUMENTED_BY), `document_type` (Type of document for the promoted edge: field_observation, inspection_report, procedure, …; default field_observation), `notes`, `rev` (`session_context.rev` of the item as it was shown. A newer one is refused with 409.)
 - **Returns:** `status`, `item_id`, `edge_id`, `authority_level`, `conflict_detected`, `conflict_id`, `searchable`
 
 #### `POST /governance/quarantine/{item_id}/dispute`
@@ -766,7 +766,7 @@ Flags a quarantine item as disputed with a reason. Does not delete it.
 The reviewer's answer. Naming a cited document as wrong marks the facts it states about the brief's assets as disputed, so they no longer count as verified; naming none records that the brief was right.
 
 - **Who:** Reliability, demo
-- **Takes:** `wrong_document_ids`, `note`
+- **Takes:** `wrong_document_ids`, `note`, `rev` (`session_context.rev` of the item as it was shown. A newer one is refused with 409.)
 - **Returns:** `status`, `item_id`, `facts_disputed`
 
 #### `POST /governance/quarantine/{item_id}/request-info`
@@ -889,7 +889,7 @@ Clock drift between source systems reporting the *same* correlated event.
 Detects findings per (clause × applicable asset): `gap` when no document of the evidence type the clause requires is linked to the asset, `unverified_evidence` when one exists but no human has verified the edge.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Takes:** `framework` (Regulatory framework: OISD_117, ISO_45001, etc.), `asset_id`, `site_id`, `severity` (one of critical, major, minor), `status` (one of gap, unverified_evidence), `limit` (default 100; at most 500), `offset` (default 0)
+- **Takes:** `framework` (Regulatory framework: PNGRB_2023, ISO_45001, etc.), `asset_id`, `site_id`, `severity` (one of critical, major, minor), `status` (one of gap, unverified_evidence), `limit` (default 100; at most 500), `offset` (default 0)
 - **Returns:** `items`, `total`, `gap_total`, `unverified_total`, `limit`, `offset`, `framework`, `last_scan`, `excluded_test_assets`
 
 #### `GET /compliance/dashboard`
@@ -905,7 +905,7 @@ Aggregated compliance gap counts by severity, framework, and equipment class. De
 Assembles evidence package per regulatory clause. A clause is ready for sign-off only when every applicable asset has verified evidence of the required type and not all of it is below confidence 0.7; anything else requires human review. Human sign-off is mandatory: this is audit-preparation acceleration, not automated compliance.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Takes:** `framework` (required; Target regulatory framework, e.g. OISD_117), `clauses` (Specific clause IDs; omit for all clauses in framework)
+- **Takes:** `framework` (required; Target regulatory framework, e.g. PNGRB_2023), `clauses` (Specific clause IDs; omit for all clauses in framework)
 - **Returns:** `framework`, `clauses`, `total_clauses`, `total_evidence_docs`, `human_review_required`, `note`, `status`, `excluded_test_assets`
 
 #### `GET /compliance/frameworks`

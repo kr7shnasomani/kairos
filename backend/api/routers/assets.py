@@ -18,6 +18,7 @@ from api.dependencies import (
     Neo4jDep,
     SettingsDep,
     demo_bulk_cap,
+    demo_record_cap,
     require_role,
     site_scope,
 )
@@ -74,7 +75,7 @@ async def confirmed_alias_targets(db, ids: list[str]) -> dict[str, str]:
             .in_("alias", part).eq("confirmed", True).execute()
         )
         found |= {r["alias"]: r["canonical_asset_id"] for r in (res.data or [])
-                  if r["canonical_asset_id"] != r["alias"] and not tenant.is_demo_id(r["canonical_asset_id"])}
+                  if r["canonical_asset_id"] != r["alias"] and not tenant.asset_group(r["canonical_asset_id"])}
     return found
 
 
@@ -258,7 +259,7 @@ async def bulk_import_assets(
         tasks = []
         for aid, row in chunk:
             tasks.append(
-                es.index(index=tenant.store_for("kairos_assets", demo=tenant.is_demo_id(aid)), id=aid, document={
+                es.index(index=tenant.store_for("kairos_assets", tenant.asset_group(aid)), id=aid, document={
                     "asset_id": aid,
                     "tag_number": row.tag_number,
                     "name": row.name,
@@ -306,7 +307,7 @@ async def bulk_import_assets(
     }
 
 
-@router.post("/", summary="Register a new canonical asset", status_code=status.HTTP_201_CREATED)
+@router.post("/", dependencies=[Depends(demo_record_cap)], summary="Register a new canonical asset", status_code=status.HTTP_201_CREATED)
 async def create_asset(
     payload: AssetCreate,
     driver: Neo4jDep,
@@ -393,7 +394,7 @@ async def create_asset(
     # Index into ES kairos_assets for exact-match search (tag numbers, names)
     try:
         await es.index(
-            index=tenant.store_for("kairos_assets", demo=tenant.is_demo_id(asset_id)),
+            index=tenant.store_for("kairos_assets", tenant.asset_group(asset_id)),
             id=asset_id,
             document={
                 "asset_id": asset_id,

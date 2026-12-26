@@ -34,17 +34,17 @@ class SearchEngineService:
         self.client = client
         self.settings = settings
         # True only for the demo role (and for work on a showcase asset): searches also cover the
-        # `_demo` sibling indices. Real callers never query them.
+        # `_demo` sibling indices, and a search may cover public records. Real callers never query them.
         self.include_demo = include_demo
 
-    async def ensure_demo_indices(self) -> None:
-        """Creates the showcase sibling indices. Called by the loader and before a showcase write,
-        never from `ensure_indices`, so a deploy creates nothing for the showcase."""
+    async def ensure_group_indices(self, group: str) -> None:
+        """Creates the sibling indices of `group`. Called by the loaders and before such a write,
+        never from `ensure_indices`, so a deploy creates nothing for them."""
         for base, mapping in (
             (self.settings.ELASTICSEARCH_INDEX_ASSETS, self._asset_mapping()),
             (self.settings.ELASTICSEARCH_INDEX_DOCUMENTS, self._document_mapping()),
         ):
-            name = tenant.demo_store(base)
+            name = tenant.store_for(base, group)
             if not await self.client.indices.exists(index=name):
                 await self.client.indices.create(index=name, body=mapping)
                 log.info("elasticsearch.index_created", index=name)
@@ -62,15 +62,15 @@ class SearchEngineService:
                 log.info("elasticsearch.index_created", index=index_name)
 
     async def index_document(
-        self, document_id: str, text: str, *, showcase: bool, asset_id: str | None, title: str,
+        self, document_id: str, text: str, *, group: str | None, asset_id: str | None, title: str,
         document_type: str, authority_level: int,
     ) -> None:
         """Store one document's full text for keyword search. The id is the document's, so a repeat overwrites."""
         await self.ensure_indices()
-        if showcase:
-            await self.ensure_demo_indices()
+        if group:
+            await self.ensure_group_indices(group)
         await self.client.index(
-            index=tenant.store_for(self.settings.ELASTICSEARCH_INDEX_DOCUMENTS, demo=showcase),
+            index=tenant.store_for(self.settings.ELASTICSEARCH_INDEX_DOCUMENTS, group),
             id=document_id,
             document={
                 "document_id": document_id,
@@ -92,6 +92,7 @@ class SearchEngineService:
         limit: int = 10,
         include_superseded: bool = False,
         document_ids: list[str] | None = None,
+        public: bool | None = False,
     ) -> list[dict[str, Any]]:
         """
         Exact and full-text search. Prioritizes exact tag number matches.
@@ -102,10 +103,16 @@ class SearchEngineService:
         `include_superseded=False` (the default) drops superseded documents — ARCHITECTURE.md §8:
         they "never appear in default query results as if they were current". Time-travel callers
         pass True, because a document active at the as-of date is a correct hit for that date.
+
+        `public`: False leaves real plants' public records out, True searches only them, None both. A search
+        about one asset always uses that asset's own group.
         """
+        if asset_id:
+            public = tenant.asset_group(asset_id) == "public"
         names = [self.settings.ELASTICSEARCH_INDEX_DOCUMENTS, self.settings.ELASTICSEARCH_INDEX_ASSETS]
         if self.include_demo:
-            names += [tenant.demo_store(n) for n in names]
+            own, records = names + [tenant.demo_store(n) for n in names], [tenant.store_for(n, "public") for n in names]
+            names = records if public else own if public is False else own + records
         indices = index or ",".join(names)
 
         must_clauses: list[Any] = [

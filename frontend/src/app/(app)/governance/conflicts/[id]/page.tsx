@@ -19,13 +19,13 @@ import { RouteSkeleton } from "@/components/route-skeleton";
 
 export default function ConflictDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const state = useFetch(() => getConflictDetail(id), [id]);
+  const state = useFetch(() => getConflictDetail(id), [id], "conflict");
   const role = useRole();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [resolved, setResolved] = useState<{ at: string } | null>(null);
   // An engineering conflict opens its own MoC rather than the whole queue.
-  const mocs = useFetch(() => getMocList(), []);
+  const mocs = useFetch(() => getMocList(), [], "mocs");
   const [error, setError] = useState<string | null>(null);
 
   const back = (

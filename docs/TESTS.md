@@ -39,6 +39,7 @@ The first line of each test file says what it covers. Where to look first:
 |---|---|
 | Sign-in, roles, permissions | `test_sec_auth`, `test_sec_authz`, `test_authz_boundary`, `test_auth_cache`, `test_cognito` |
 | Who sees the showcase plant | `test_tenant_isolation`, `test_showcase_dataset` |
+| Real plants, equipment names, the real-site loader | `test_real_sites`, `test_asset_tag_filter` |
 | Upload, OCR, extraction | `test_ingestion_formats`, `test_extraction_path`, `test_ocr_review_release`, `test_ner_parse`, `test_sec_documents` |
 | P&ID drawings | `test_pid`, `test_topology_verify`, `test_ot_coverage` |
 | Search | `test_search_fusion`, `test_alias_expansion`, `test_linked_document_scope`, `test_superseded_filter` |

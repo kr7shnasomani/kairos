@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
 import { getConflictTotal, getMocList, getPendingQuarantine, getSlaReport } from "@/lib/api";
+import { useFetch } from "@/lib/use-fetch";
 import { Button, KpiCard, PageHeader } from "@/components/ui";
 import { LinkArrow } from "@/components/icon";
 
@@ -86,34 +86,28 @@ interface Overview {
 const MOC_PENDING = new Set(["draft", "pending_approval"]);
 
 export default function GovernancePage() {
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [reload, setReload] = useState(0);
-
-  useEffect(() => {
-    let alive = true;
+  const state = useFetch<Overview>(async () => {
     // Each tile counts what its own page lists: open conflicts (the Open tab), MoCs awaiting a
     // decision (the MoC page), and every overdue item (the SLA report, which applies the lists'
     // filters). Every count is a server total, never a page length.
-    Promise.all([
+    const [openConflicts, sla, moc, quarantine] = await Promise.all([
       getConflictTotal("status=open"),
       getSlaReport(),
       getMocList(),
       getPendingQuarantine(),
-    ]).then(([openConflicts, sla, moc, quarantine]) => {
-      if (!alive) return;
-      setFailed(false);
-      setOverview({
+    ]);
+    return {
+      data: {
         openConflicts,
         pendingMoc: moc.data.items.filter((m) => MOC_PENDING.has(m.status)).length,
         pendingQuarantine: quarantine.data.total ?? quarantine.data.items.length,
         overdue: (sla.data?.overdue_conflicts_total ?? 0) + (sla.data?.overdue_quarantine_total ?? 0),
-      });
-    }).catch(() => { if (alive) setFailed(true); });
-    return () => { alive = false; };
-  }, [reload]);
-
-  const loading = overview === null && !failed;
+      },
+      source: "live",
+    };
+  }, [], "governance");
+  const overview = state.status === "live" ? state.data : null;
+  const loading = state.status === "loading";
   return (
     <div data-testid="governance-workspace" className="mx-auto max-w-[1400px]">
       <PageHeader
@@ -121,13 +115,13 @@ export default function GovernancePage() {
         info="The control room for what the system is allowed to believe. Contradicting sources, unverified field inputs and changes to engineering values wait here for a person's decision, and nothing becomes canonical without one."
       />
 
-      {failed ? (
+      {state.status === "error" ? (
         <div role="alert" data-testid="governance-summary" className="mt-6 flex flex-wrap items-center justify-between gap-3 border border-line bg-surface px-4 py-3 text-caption">
           <span className="text-muted">Live counts are unavailable.</span>
-          <Button onClick={() => { setFailed(false); setReload((r) => r + 1); }}>Retry</Button>
+          <Button onClick={state.retry}>Retry</Button>
         </div>
       ) : (
-        <div data-testid="governance-summary" className="mesh stagger mt-6 grid-cols-2 lg:grid-cols-4">
+        <div data-testid="governance-summary" className="mesh mt-6 grid-cols-2 lg:grid-cols-4">
           <KpiCard href="/governance/conflicts" label="Open conflicts" value={overview?.openConflicts ?? 0} sub="Awaiting decision" tone={overview?.openConflicts ? "danger" : "neutral"} loading={loading} />
           <KpiCard href="/governance/quarantine" label="Pending quarantine" value={overview?.pendingQuarantine ?? 0} sub="Unverified inputs" tone={overview?.pendingQuarantine ? "caution" : "neutral"} loading={loading} />
           <KpiCard href="/governance/moc" label="Pending MoC" value={overview?.pendingMoc ?? 0} sub="Awaiting sign-off" tone={overview?.pendingMoc ? "caution" : "neutral"} loading={loading} />
@@ -140,11 +134,12 @@ export default function GovernancePage() {
         <p className="mt-0.5 text-caption text-muted">Open a queue to review evidence, make a decision, or inspect a safeguard.</p>
       </div>
 
-      <div data-testid="governance-surfaces" className="mesh stagger md:grid-cols-2 xl:grid-cols-4">
+      <div data-testid="governance-surfaces" className="mesh md:grid-cols-2 xl:grid-cols-4">
         {SURFACES.map((surface) => (
           <Link
             key={surface.key}
             href={surface.href}
+            prefetch
             data-testid={`governance-surface-${surface.key}`}
             className="lp-cell flex min-h-44 flex-col bg-surface p-5"
           >

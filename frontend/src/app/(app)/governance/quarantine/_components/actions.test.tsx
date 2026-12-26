@@ -57,7 +57,7 @@ describe("settle recheck", () => {
   const reported = {
     ...flag,
     input_type: "field_observation",
-    session_context: { kind: "brief_recheck", brief_id: "B-1", headline: "P-101", reports: [], sources: [{ document_id: "DOC-A", title: "Seal bulletin" }, { document_id: "DOC-B", title: "Manual" }] },
+    session_context: { rev: 2, kind: "brief_recheck", brief_id: "B-1", headline: "P-101", reports: [], sources: [{ document_id: "DOC-A", title: "Seal bulletin" }, { document_id: "DOC-B", title: "Manual" }] },
   } as unknown as QuarantineItem;
   const run = vi.fn((mutate: () => Promise<unknown>) => void mutate());
 
@@ -66,12 +66,12 @@ describe("settle recheck", () => {
     expect(screen.getByRole("button", { name: "Mark facts as disputed" })).toBeDisabled();
     fireEvent.click(screen.getByLabelText("Seal bulletin"));
     fireEvent.click(screen.getByRole("button", { name: "Mark facts as disputed" }));
-    expect(settleRecheck).toHaveBeenLastCalledWith("q-1", ["DOC-A"], undefined);
+    expect(settleRecheck).toHaveBeenLastCalledWith("q-1", ["DOC-A"], undefined, 2);
   });
 
   it("can say the brief was right", () => {
     render(<ActionModals item={reported} mode="settle-recheck" busy={false} onClose={vi.fn()} run={run} />);
     fireEvent.click(screen.getByRole("button", { name: "The brief was right" }));
-    expect(settleRecheck).toHaveBeenLastCalledWith("q-1", [], undefined);
+    expect(settleRecheck).toHaveBeenLastCalledWith("q-1", [], undefined, 2);
   });
 });

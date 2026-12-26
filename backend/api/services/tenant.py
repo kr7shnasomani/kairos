@@ -16,6 +16,11 @@ WHY THIS EXISTS
   Marker columns are listed once, below, per table. No schema change is needed: every table that
   can hold showcase data already has a text column the loader controls.
 
+  A third group shares the same switch: PUBLIC RECORDS of real plants (docs/real-data.md), marked `PUB-`
+  and a site in `PUBLIC_SITES`. They are read where the showcase is read, live in their own search
+  collection so an answer never mixes a real plant with an invented one, and nobody writes to them
+  through the API: the loader copies them from published reports.
+
   Filters are applied in the query, never after it. A Python filter on a paginated or aggregated
   result breaks `count` and `range` (same rule as `corpus.REAL_ASSET_CYPHER`).
 
@@ -42,13 +47,23 @@ PIPELINE_SUBMITTER = "extraction_pipeline"
 
 DEMO_PREFIX = "DEMO-"
 DEMO_SITES = ("SITE_DEMO", "SITE_DEMO_B")
-# Display names for the showcase sites (scripts/showcase/spec.py SITE_NAME). A site with no entry is
-# shown by its id.
-SITE_NAMES = {"SITE_DEMO": "Bharuch Complex", "SITE_DEMO_B": "Dahej Tank Farm"}
+PUBLIC_PREFIX = "PUB-"
+PUBLIC_SITES = {
+    "SITE_PUB_CINIZA": "Ciniza Refinery",
+    "SITE_PUB_ITC": "ITC Deer Park Terminal",
+    "SITE_PUB_HAMMERFEST": "Hammerfest LNG",
+    "SITE_PUB_NEYVELI": "Neyveli Power Station",
+    "SITE_PUB_PORTO": "Porto Metro Compressor",
+    "SITE_PUB_USBR": "Bureau of Reclamation Manuals",
+}
+# Display names for the showcase sites (scripts/showcase/spec.py SITE_NAME) and the public ones. A site with
+# no entry is shown by its id.
+SITE_NAMES = {"SITE_DEMO": "Bharuch Complex", "SITE_DEMO_B": "Dahej Tank Farm", **PUBLIC_SITES}
 
 # PostgREST `like` takes `*` as the wildcard.
-_LIKE = f"{DEMO_PREFIX}*"
-_SITES_IN = "(" + ",".join(DEMO_SITES) + ")"
+_LIKES = (f"{DEMO_PREFIX}*", f"{PUBLIC_PREFIX}*")
+GUEST_SITES = (*DEMO_SITES, *PUBLIC_SITES)
+_SITES_IN = "(" + ",".join(GUEST_SITES) + ")"
 
 
 def is_demo_user(user: Mapping | None) -> bool:
@@ -75,11 +90,24 @@ def is_demo_site(site_id: str | None) -> bool:
     return site_id in DEMO_SITES
 
 
+def asset_group(value: str | None) -> str | None:
+    """`demo` for a showcase id, `public` for a real plant's public record, None for the customer's own."""
+    if is_demo_id(value):
+        return "demo"
+    return "public" if value and value.startswith(PUBLIC_PREFIX) else None
+
+
+def site_group(site_id: str | None) -> str | None:
+    if is_demo_site(site_id):
+        return "demo"
+    return "public" if site_id in PUBLIC_SITES else None
+
+
 def feeds_statistics(user: Mapping | None, asset_id: str | None = None) -> bool:
     """Whether an action may feed a statistic that real mode reads (the circuit breaker's overrides,
     the model gate's validation corpus). A showcase action, by the demo role or on a showcase asset,
     must not: the action still succeeds, it just leaves the real statistics alone."""
-    return not (is_demo_user(user) or is_demo_id(asset_id))
+    return not (is_demo_user(user) or asset_group(asset_id))
 
 
 # --- what the demo role may write ------------------------------------------------------------
@@ -93,6 +121,7 @@ def feeds_statistics(user: Mapping | None, asset_id: str | None = None) -> bool:
 DEMO_ACTS_AS = frozenset({"engineer", "reliability"})
 
 DEMO_DENIED = "The demo account can only change the showcase plant."
+PUBLIC_DENIED = "This is a real plant's public record. It can be read and asked about, not changed."
 
 
 def has_role(user: Mapping | None, *roles: str) -> bool:
@@ -101,17 +130,22 @@ def has_role(user: Mapping | None, *roles: str) -> bool:
     return role in roles or (role == "demo" and bool(DEMO_ACTS_AS & set(roles)))
 
 
-def _deny() -> None:
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=DEMO_DENIED)
+def _deny(detail: str = DEMO_DENIED) -> None:
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
 def guard_asset(user: Mapping | None, asset_id: str | None) -> None:
-    """A demo write that names an asset must name a showcase one (and must name one)."""
+    """A demo write that names an asset must name a showcase one (and must name one). Nobody writes to a
+    public record: an invented work order against a real refinery would be a false statement about it."""
+    if asset_group(asset_id) == "public":
+        _deny(PUBLIC_DENIED)
     if is_demo_user(user) and not is_demo_id(asset_id):
         _deny()
 
 
 def guard_site(user: Mapping | None, site_id: str | None) -> None:
+    if site_group(site_id) == "public":
+        _deny(PUBLIC_DENIED)
     if is_demo_user(user) and not is_demo_site(site_id):
         _deny()
 
@@ -168,6 +202,8 @@ async def guard_work_order(db, user: Mapping | None, work_order_id: str | None) 
 
 
 def guard_document(user: Mapping | None, row: Mapping | None) -> None:
+    if document_group(row) == "public":
+        _deny(PUBLIC_DENIED)
     if is_demo_user(user) and not is_demo_document(row):
         _deny()
 
@@ -225,8 +261,8 @@ _ROW_MARKERS = {
 }
 
 
-async def is_showcase_row(db, table: str, key) -> bool | None:
-    """Whether the stored row is a showcase row; None when there is no such row. A row with a NULL
+async def row_group(db, table: str, key) -> str | None:
+    """The stored row's group (`asset_group`), or `missing` when there is no such row. A row with a NULL
     marker is real by definition."""
     key_col, marker = _ROW_MARKERS[table]
     columns = "access_tags" if table == "documents" else marker
@@ -240,20 +276,25 @@ async def is_showcase_row(db, table: str, key) -> bool | None:
             try:
                 item_id = str(uuid.UUID(str(key).removeprefix("PROMOTED-")))
             except ValueError:  # the column is a uuid, and would answer anything else with an error
-                return None
-            return await is_showcase_row(db, "quarantine_items", item_id)
-        return None
+                return "missing"
+            return await row_group(db, "quarantine_items", item_id)
+        return "missing"
     if table == "documents":
-        return is_demo_document(row)
+        return document_group(row)
     if marker == "site_id":
-        return is_demo_site(row.get(marker))
-    return is_demo_id(row.get(marker))
+        return site_group(row.get(marker))
+    return asset_group(row.get(marker))
 
 
-async def guard_row(db, user: Mapping | None, table: str, key) -> None:
-    """A demo action on an existing row must be on a showcase row. A missing row passes: the handler
-    answers 404 as it always did."""
-    if is_demo_user(user) and await is_showcase_row(db, table, key) is False:
+async def guard_row(db, user: Mapping | None, table: str, key, *, public_ok: bool = False) -> None:
+    """A demo action on an existing row must be on a showcase row, and nobody acts on a public record. A
+    missing row passes: the handler answers 404 as it always did.
+
+    `public_ok` is for a held scan: judging whether it was read well is part of loading it, and changes nothing."""
+    group = await row_group(db, table, key)
+    if group == "public" and not public_ok:
+        _deny(PUBLIC_DENIED)
+    if is_demo_user(user) and group not in ("demo", "missing"):
         _deny()
 
 
@@ -266,15 +307,15 @@ READ_BY_ID_TABLE = {
 
 
 async def names_showcase_record(db, path_params: Mapping) -> bool:
-    """True when any path parameter of the request names a showcase record."""
+    """True when any path parameter of the request names a showcase record or a public one."""
     for name, value in path_params.items():
-        if name == "asset_id" and is_demo_id(value):
+        if name == "asset_id" and asset_group(value):
             return True
-        if name == "site_id" and is_demo_site(value):
+        if name == "site_id" and site_group(value):
             return True
-        if name == "work_order_id" and is_demo_id(await work_order_asset(db, value)):
+        if name == "work_order_id" and asset_group(await work_order_asset(db, value)):
             return True
-        if name in READ_BY_ID_TABLE and await is_showcase_row(db, READ_BY_ID_TABLE[name], value):
+        if name in READ_BY_ID_TABLE and await row_group(db, READ_BY_ID_TABLE[name], value) in ("demo", "public"):
             return True
     return False
 
@@ -342,7 +383,7 @@ DEMO_WRITE_ALLOWED = DEMO_UNGUARDED | DEMO_GUARDED
 # --- The query builder -------------------------------------------------------------------
 
 def scope(query, user: Mapping | None, column: str, *, nullable: bool = False):
-    """Hide showcase rows from a real caller on a `DEMO-` prefixed text column.
+    """Hide showcase rows and public records from a real caller on a `DEMO-`/`PUB-` prefixed text column.
 
     `nullable=True` keeps rows whose column is NULL (a quarantine item with no asset is real by
     definition: showcase rows always carry a showcase asset). Without it PostgREST's
@@ -350,9 +391,20 @@ def scope(query, user: Mapping | None, column: str, *, nullable: bool = False):
     """
     if sees_showcase(user):
         return query
-    if nullable:
-        return query.or_(f"{column}.is.null,{column}.not.like.{_LIKE}")
-    return query.not_.like(column, _LIKE)
+    for like in _LIKES:
+        query = query.or_(f"{column}.is.null,{column}.not.like.{like}") if nullable else query.not_.like(column, like)
+    return query
+
+
+def same_group(query, asset_id: str | None, column: str = "asset_id"):
+    """Keep only rows on equipment of `asset_id`'s own group: a real asset is never reasoned about from the
+    showcase plant's pumps or from a public record, even for an account that may read all three."""
+    group = asset_group(asset_id)
+    if group:
+        return query.like(column, f"{DEMO_PREFIX if group == 'demo' else PUBLIC_PREFIX}*")
+    for like in _LIKES:
+        query = query.not_.like(column, like)
+    return query
 
 
 def scope_site(query, user: Mapping | None, column: str = "site_id", *, nullable: bool = False):
@@ -361,7 +413,7 @@ def scope_site(query, user: Mapping | None, column: str = "site_id", *, nullable
         return query
     if nullable:
         return query.or_(f"{column}.is.null,{column}.not.in.{_SITES_IN}")
-    return query.not_.in_(column, list(DEMO_SITES))
+    return query.not_.in_(column, list(GUEST_SITES))
 
 
 def scope_document_site(query, user: Mapping | None):
@@ -377,13 +429,14 @@ def scope_document_site(query, user: Mapping | None):
 # Cypher guard for a query that binds assets as `a`. Parameterised (not inlined per caller) so one
 # constant serves both audiences, and a caller that forgets to pass `hide_demo` fails loudly with
 # "expected parameter" instead of silently showing showcase assets to a real account.
-DEMO_VISIBLE_CYPHER = f"($hide_demo = false OR NOT a.asset_id STARTS WITH '{DEMO_PREFIX}')"
+_GUEST_CYPHER = f"(a.asset_id STARTS WITH '{DEMO_PREFIX}' OR a.asset_id STARTS WITH '{PUBLIC_PREFIX}')"
+DEMO_VISIBLE_CYPHER = f"($hide_demo = false OR NOT {_GUEST_CYPHER})"
 
 # The site pin for a query that binds assets as `a` and takes `$site_id` (None: every site). A caller
 # pinned to a site reads that site, plus the showcase plant when the caller may see it (`$hide_demo`
 # false); it never reads another real site.
 SITE_PIN_CYPHER = (
-    f"($site_id IS NULL OR a.site_id = $site_id OR ($hide_demo = false AND a.asset_id STARTS WITH '{DEMO_PREFIX}'))"
+    f"($site_id IS NULL OR a.site_id = $site_id OR ($hide_demo = false AND {_GUEST_CYPHER}))"
 )
 
 
@@ -393,7 +446,7 @@ def on_visible_site(user: Mapping | None, row_site: str | None, pinned: str | No
     `pinned` None means every site (admin, demo). Otherwise the caller's own site, plus showcase sites
     for a caller that sees the showcase plant.
     """
-    return pinned is None or row_site == pinned or (sees_showcase(user) and is_demo_site(row_site))
+    return pinned is None or row_site == pinned or (sees_showcase(user) and site_group(row_site) is not None)
 
 
 def pin_site(query, user: Mapping | None, pinned: str | None, column: str = "site_id"):
@@ -413,11 +466,11 @@ def present_asset(row: dict) -> dict:
     return row
 
 
-def link_allowed(document_is_showcase: bool, asset_id: str | None) -> bool:
-    """Whether the ingest pipeline may link a document to a resolved asset. A showcase document links only to
-    showcase assets, so it can never pile edges onto a real asset (the extractor does name assets a page does
-    not). An unresolved tag (None) is left to the caller, as before."""
-    return not (document_is_showcase and asset_id and not is_demo_id(asset_id))
+def link_allowed(group: str | None, asset_id: str | None) -> bool:
+    """Whether the ingest pipeline may link a document of `group` to a resolved asset: only to equipment of the
+    same group, so a showcase page can never pile edges onto a real asset (the extractor does name assets a page
+    does not). An unresolved tag (None) is left to the caller, as before."""
+    return not asset_id or asset_group(asset_id) == group
 
 
 def takes_real_tag(user: Mapping | None, tag: str, asset_id: str | None) -> bool:
@@ -425,7 +478,9 @@ def takes_real_tag(user: Mapping | None, tag: str, asset_id: str | None) -> bool
 
     The showcase plant has its own aliases ("P-1101A" for DEMO-P-1101A), and the demo role can confirm
     more, so a real event or note carrying that tag was filed on the showcase asset and lost to its own."""
-    return asset_id != tag and is_demo_id(asset_id) and not is_demo_user(user)
+    return asset_id != tag and is_demo_id(asset_id) and not is_demo_user(user) or (
+        asset_id != tag and asset_group(asset_id) == "public"
+    )
 
 
 def hides_demo(user: Mapping | None) -> bool:
@@ -440,32 +495,40 @@ def hides_demo(user: Mapping | None) -> bool:
 # loader (`scripts/load_showcase.py`) and never at startup: nothing here adds it to
 # `ensure_collections`.
 
+# Public records of real plants live the same way in `<base>_public`.
+
 DEMO_STORE_SUFFIX = "_demo"
 
 
 def demo_store(base: str) -> str:
     """Name of the showcase sibling of a collection or index."""
-    return base + DEMO_STORE_SUFFIX
+    return store_for(base, "demo")
 
 
-def store_for(base: str, *, demo: bool) -> str:
-    """Where a write goes: the sibling for showcase data, the base otherwise."""
-    return demo_store(base) if demo else base
+def store_for(base: str, group: str | None) -> str:
+    """Where a write goes: the group's own sibling, or the base for the customer's own data."""
+    return base if group is None else base + (DEMO_STORE_SUFFIX if group == "demo" else "_public")
+
+
+def every_store(base: str) -> str:
+    """The index names to look a record up in by its id, which is unique across the three."""
+    return ",".join(store_for(base, group) for group in (None, "demo", "public"))
 
 
 def is_demo_document(row: Mapping | None) -> bool:
-    """A `documents` row (or pipeline metadata) that belongs to the showcase.
+    """A `documents` row (or pipeline metadata) that belongs to the showcase."""
+    return document_group(row) == "demo"
+
+
+def document_group(row: Mapping | None) -> str | None:
+    """The group (`asset_group`) of a `documents` row or of pipeline metadata.
 
     Marked by `access_tags.site_id`, which the upload route stamps from the uploader's site; the
     pipeline metadata carries `site_id` directly, and a showcase asset is a second signal.
     """
     row = row or {}
     tags = row.get("access_tags") or {}
-    return (
-        is_demo_site(tags.get("site_id"))
-        or is_demo_site(row.get("site_id"))
-        or is_demo_id(row.get("asset_id"))
-    )
+    return site_group(tags.get("site_id")) or site_group(row.get("site_id")) or asset_group(row.get("asset_id"))
 
 
 # --- audit_log ------------------------------------------------------------------------------
@@ -507,7 +570,11 @@ async def demo_user_ids(db) -> list[str]:
 
 def audit_marker(asset_id: str | None) -> dict:
     """Extra `audit_log.details` for a system row about showcase data, so `scope_audit` can hide it."""
-    return {"tenant": "demo"} if is_demo_id(asset_id) else {}
+    return tenant_tag(asset_group(asset_id))
+
+
+def tenant_tag(group: str | None) -> dict:
+    return {"tenant": group} if group else {}
 
 
 async def scope_actor(query, user: Mapping | None, db, column: str):
@@ -523,5 +590,5 @@ async def scope_audit(query, user: Mapping | None, db):
     if sees_showcase(user):
         return query
     query = await scope_actor(query, user, db, "performed_by")
-    query = query.or_(f"entity_id.is.null,entity_id.not.like.{_LIKE}")
-    return query.or_("details->>tenant.is.null,details->>tenant.neq.demo")
+    query = scope(query, user, "entity_id", nullable=True)
+    return query.or_("details->>tenant.is.null,details->>tenant.not.in.(demo,public)")

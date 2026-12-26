@@ -1,29 +1,36 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { getMe } from "@/lib/auth";
 import type { Role, User } from "@/lib/types";
 
-/** The signed-in role, or `null` until `/auth/me` answers. It used to start as "engineer", so a
+/** The signed-in user, set by the shell once it knows them. A page used to ask again on every visit, so for a
+ *  moment it knew nobody: System Health drew nothing at all, and its tabs came and went. */
+export const ProfileContext = createContext<User | null>(null);
+
+/** The signed-in user: `undefined` until known, `null` with no session (the development bypass). */
+export function useProfile(): User | null | undefined {
+  const known = useContext(ProfileContext);
+  const [user, setUser] = useState<User | null>();
+  useEffect(() => {
+    if (!known) void getMe().then(setUser);
+  }, [known]);
+  return known ?? user;
+}
+
+/** The signed-in role, or `null` until it is known. It used to start as "engineer", so a
  *  field worker saw engineer controls flash on every page load. With no session at all (the
  *  development bypass, which the backend treats as an engineer) it settles on "engineer". */
 export function useRole(): Role | null {
-  const [role, setRole] = useState<Role | null>(null);
-  useEffect(() => {
-    getMe().then((u) => setRole(u?.role ?? "engineer"));
-  }, []);
-  return role;
+  const user = useProfile();
+  return user === undefined ? null : (user?.role ?? "engineer");
 }
 
 /** The full authenticated user. Needed where identity matters and not just role — e.g. a PTW
  *  countersignature must come from a *different* person than the one who acknowledged, so the
- *  UI has to compare user ids, not just check a role. Null until the fetch resolves. */
+ *  UI has to compare user ids, not just check a role. Null until it is known. */
 export function useMe(): User | null {
-  const [me, setMe] = useState<User | null>(null);
-  useEffect(() => {
-    getMe().then(setMe);
-  }, []);
-  return me;
+  return useProfile() ?? null;
 }
 
 /** Roles allowed to promote a quarantine item. Matches OPA (`can_promote_quarantine`):

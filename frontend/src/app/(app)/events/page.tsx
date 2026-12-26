@@ -7,12 +7,10 @@ import { Bar, BarChart, CartesianGrid, Legend, Tooltip, XAxis, YAxis } from "rec
 import type { OperationalEvent } from "@/lib/types";
 import { getEvents, getEventSummary } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { getMe } from "@/lib/auth";
-import { useRole, RESOLVE_ROLES, visibleTo } from "@/components/use-role";
+import { useMe, useRole, RESOLVE_ROLES, visibleTo } from "@/components/use-role";
 import { Button, DataTable, EmptyState, FilterTabs, PageHeader, Pager, StatusBadge, Timestamp, statusTone, type TableColumn } from "@/components/ui";
 import { Skeleton } from "@/components/skeleton";
-import { AXIS, ChartContainer, GRID, LEGEND, TONE_VAR, TOOLTIP } from "@/components/charts";
-import { useReducedMotion } from "@/lib/motion";
+import { AXIS, ChartContainer, BAR_TOOLTIP, GRID, LEGEND, TONE_VAR } from "@/components/charts";
 import { plainError, relativeTime } from "@/lib/utils";
 import { label } from "@/lib/labels";
 import { EmitPanel } from "./_components/emit-panel";
@@ -124,7 +122,6 @@ function EventsView() {
   const params = useSearchParams();
   const role = useRole();
   const canEmit = visibleTo(RESOLVE_ROLES, role);
-  const reduced = useReducedMotion();
 
   // Filters and page live in the URL, so a reload or a shared link keeps them.
   const typeFilter = params.get("type") ?? "";
@@ -154,18 +151,16 @@ function EventsView() {
 
   const [reload, setReload] = useState(0);
   const filters = { event_type: typeFilter, priority: priorityFilter, q: query };
-  const list = useFetch(() => getEvents({ ...filters, limit: PAGE_SIZE, offset: page * PAGE_SIZE }), [typeFilter, priorityFilter, query, page, reload]);
-  const summary = useFetch(() => getEventSummary(filters), [typeFilter, priorityFilter, query, reload]);
+  const list = useFetch(() => getEvents({ ...filters, limit: PAGE_SIZE, offset: page * PAGE_SIZE }), [typeFilter, priorityFilter, query, page, reload], "events");
+  const summary = useFetch(() => getEventSummary(filters), [typeFilter, priorityFilter, query, reload], "event-summary");
   const failed = list.status === "error" ? list : summary.status === "error" ? summary : null;
   const events = list.status === "live" ? list.data.items : [];
   const matched = list.status === "live" ? list.data.total : 0;
   // The tabs keep their last counts while a filter reloads, or the row would collapse on every click.
   const facets = summary.status === "live" ? summary.data : summary.status === "loading" ? summary.last ?? null : null;
 
-  const [siteId, setSiteId] = useState("SITE_001");
-  const [userId, setUserId] = useState("dev-user");
+  const me = useMe();
   const [showEmitter, setShowEmitter] = useState(false);
-  useEffect(() => { getMe().then((u) => { if (u) { setSiteId(u.site_id); setUserId(u.user_id); } }); }, []);
 
   // A selected tab stays even when the other filters leave it at zero, so it can be cleared.
   const withSelected = (counts: Record<string, number | null | undefined>, selected: string) =>
@@ -195,7 +190,7 @@ function EventsView() {
         actions={canEmit && <Button variant="primary" onClick={() => setShowEmitter((open) => !open)}>{showEmitter ? "Close emitter" : "Emit event"}</Button>}
       />
 
-      {canEmit && showEmitter && <EmitPanel siteId={siteId} userId={userId} demo={role === "demo"} onEmitted={retry} />}
+      {canEmit && showEmitter && <EmitPanel siteId={me?.site_id ?? "SITE_001"} userId={me?.user_id ?? "dev-user"} demo={role === "demo"} onEmitted={retry} />}
 
       {failed ? (
         <section role="alert" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
@@ -237,17 +232,17 @@ function EventsView() {
             loading={summary.status === "loading"}
             empty={series.length === 0 && "No events in the last 14 days"}
           >
-            <BarChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} barCategoryGap="22%" accessibilityLayer title={`Events per day by priority, last ${CHART_DAYS} days`}>
+            <BarChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} barCategoryGap="22%" accessibilityLayer aria-label={`Events per day by priority, last ${CHART_DAYS} days`}>
               <CartesianGrid {...GRID} />
               <XAxis dataKey="day" {...AXIS} interval="preserveStartEnd" minTickGap={28} />
               <YAxis {...AXIS} width={32} allowDecimals={false} tickCount={5} interval={0} />
-              <Tooltip {...TOOLTIP} cursor={{ fill: "var(--surface-2)" }} />
+              <Tooltip {...BAR_TOOLTIP} itemSorter={(item) => rankOf(String(item.dataKey))} />
               <Legend
                 {...LEGEND}
                 itemSorter={(item) => rankOf(String(item.dataKey))}
               />
               {[...series].reverse().map((p) => (
-                <Bar key={p} dataKey={p} name={label(p)} stackId="volume" fill={priorityFill(p)} isAnimationActive={!reduced} />
+                <Bar key={p} dataKey={p} name={label(p)} stackId="volume" fill={priorityFill(p)} isAnimationActive={false} />
               ))}
             </BarChart>
           </ChartContainer>

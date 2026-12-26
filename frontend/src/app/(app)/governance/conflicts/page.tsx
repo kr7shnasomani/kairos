@@ -18,7 +18,7 @@ export default function ConflictsPage() {
   const [statusFilter, setStatusFilter] = useState("open");
   const [trackFilter, setTrackFilter] = useState("all");
   // The list is filtered by the server, so a status tab is never cut short by a page limit.
-  const state = useFetch(() => getConflicts(STATUS_QUERY[statusFilter]), [statusFilter]);
+  const state = useFetch(() => getConflicts(STATUS_QUERY[statusFilter]), [statusFilter], "conflicts");
   const loading = state.status === "loading";
   const hasData = state.status === "live";
 
@@ -29,12 +29,12 @@ export default function ConflictsPage() {
       ["status=open", "status=pending_moc", "status=resolved", "overdue=true"].map((f) => getConflictTotal(f)),
     );
     return { data: { open, pendingMoc, resolved: resolvedTotal, overdue }, source: "live" as const };
-  }, [reloadCounts]);
+  }, [reloadCounts], "conflict-counts");
   const counts = totals.status === "live" ? totals.data : null;
   const none = totals.status === "loading" ? null : undefined;
 
   // Engineering conflicts link straight to their own MoC when one exists.
-  const mocs = useFetch(() => getMocList(), []);
+  const mocs = useFetch(() => getMocList(), [], "mocs");
   const mocByConflict = useMemo(() => {
     const map = new Map<string, string>();
     if (mocs.status === "live") for (const m of mocs.data.items) if (m.conflict_id) map.set(m.conflict_id, m.moc_id);

@@ -1,10 +1,9 @@
 "use client";
 
 import { Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
-import { LEGEND, SERIES, TONE_VAR, type ChartTone } from "../charts";
+import { LEGEND, SERIES, TONE_VAR, TOOLTIP, type ChartTone } from "../charts";
 import { ChartTooltip } from "./chart-tooltip";
 import { fmtCompact } from "@/lib/format";
-import { useReducedMotion } from "@/lib/motion";
 
 export interface DonutSlice {
   label: string;
@@ -28,7 +27,6 @@ export function Donut({
   /** Dims every other slice so the selected one reads as selected. */
   activeLabel?: string | null;
 }) {
-  const reduced = useReducedMotion();
   const total = data.reduce((sum, d) => sum + (Number.isFinite(d.value) ? d.value : 0), 0);
   if (data.length === 0 || total <= 0) return null;
 
@@ -49,7 +47,7 @@ export function Donut({
           outerRadius={90}
           paddingAngle={2}
           stroke="none"
-          isAnimationActive={!reduced}
+          isAnimationActive={false}
           // Recharts 3 also makes the pie layer a tab stop of its own, nameless and inert.
           rootTabIndex={-1}
         >
@@ -84,7 +82,7 @@ export function Donut({
           </text>
         )}
         <Legend {...LEGEND} />
-        <Tooltip content={<ChartTooltip />} />
+        <Tooltip {...TOOLTIP} content={<ChartTooltip />} />
       </PieChart>
     </ResponsiveContainer>
     </div>

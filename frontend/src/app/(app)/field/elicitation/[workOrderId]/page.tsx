@@ -232,7 +232,7 @@ export default function ElicitationPage() {
           <span
             key={i}
             className={cn(
-              "rounded-full transition-[width,background-color] duration-300 ease-out",
+              "transition-[width,background-color] duration-300 ease-out",
               i === step ? "size-3 bg-accent" : i < step ? "size-2 bg-verified" : "size-2 bg-line",
             )}
           />

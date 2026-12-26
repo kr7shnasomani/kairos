@@ -10,7 +10,7 @@ site boundary without the PII redaction pass free text would need (ARCHITECTURE.
 from collections import defaultdict
 from typing import Any
 
-from api.services.tenant import is_demo_site
+from api.services.tenant import site_group
 from api.utils.failure_families import failure_family
 
 WINDOW_DAYS = 180
@@ -28,11 +28,11 @@ def find_patterns(work_orders: list[dict], assets: list[dict]) -> list[dict[str,
     sites and at least one of them has reached `MIN_EVENTS`.
 
     The showcase plant and the real fleet are compared apart: a showcase site is no sister of a real
-    one, so a pattern never pairs them.
+    one, so a pattern never pairs them. Public records are left out: they are separate companies' plants.
     """
     patterns = [
-        *_patterns_within(work_orders, [a for a in assets if is_demo_site(a.get("site_id"))]),
-        *_patterns_within(work_orders, [a for a in assets if not is_demo_site(a.get("site_id"))]),
+        *_patterns_within(work_orders, [a for a in assets if site_group(a.get("site_id")) == "demo"]),
+        *_patterns_within(work_orders, [a for a in assets if site_group(a.get("site_id")) is None]),
     ]
     patterns.sort(key=lambda p: (p["kind"] != "shared", -p["total_events"], p["equipment_class"], p["failure_family"]))
     return patterns

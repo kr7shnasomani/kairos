@@ -29,7 +29,7 @@ const COLUMNS: TableColumn<BreakerRow>[] = [
 ];
 
 export default function CircuitBreakerPage() {
-  const state = useFetch(getCircuitBreaker);
+  const state = useFetch(getCircuitBreaker, [], "circuit-breaker");
   const loading = state.status === "loading";
   const cb = state.status === "live" ? state.data : null;
   const states = useMemo(() => cb?.states ?? [], [cb]);
@@ -59,7 +59,7 @@ export default function CircuitBreakerPage() {
         </section>
       ) : (
       <>
-      <div data-testid="circuit-summary" className="mt-5 mesh stagger grid-cols-2 lg:grid-cols-4">
+      <div data-testid="circuit-summary" className="mt-5 mesh grid-cols-2 lg:grid-cols-4">
         <KpiCard label="Halted" value={cb ? halted.length : null} tone={!cb ? "neutral" : halted.length > 0 ? "danger" : "verified"} sub={cb && halted.length === 0 ? "All classes clear" : undefined} loading={loading} />
         <KpiCard label="Watched classes" value={cb ? states.length : null} loading={loading} />
         <KpiCard label="Max z-score" value={cb && maxZ !== null ? `${fmtNum(maxZ, 1)}σ` : null} tone={maxZ !== null && maxZ > 2 ? "caution" : "neutral"} loading={loading} />

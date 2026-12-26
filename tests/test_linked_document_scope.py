@@ -359,3 +359,32 @@ async def test_rca_evidence_takes_the_vault_level_and_a_graph_level_survives_wit
         {"document_id": "PROMOTED-1", "authority_level": 2},  # from a graph edge: promoted knowledge has no row
     ])
     assert {e["document_id"]: e["authority_level"] for e in inv.evidence} == {"DOC-FIELD": 4, "PROMOTED-1": 2}
+
+
+async def test_a_document_whose_facts_were_rejected_cannot_clear_the_safety_gate(monkeypatch):
+    """The vault's level came back over the rejection, so a LOTO failure analysis could rest on it."""
+    from api.services import rca_agent
+    from api.services.search_service import SearchService
+
+    def fact(doc, status):
+        return {"edge": {"document_id": doc, "relationship_type": "HAS_LIMIT", "authority_level": 2, "verification_status": status}, "target": {}}
+
+    facts = [fact("DOC-WRONG", "disputed"), fact("DOC-MIXED", "disputed"), fact("DOC-MIXED", "verified")]
+
+    async def no_fixtures(_db):
+        return set()
+
+    async def known(_asset):
+        return facts
+
+    monkeypatch.setattr(rca_agent, "fixture_document_ids", no_fixtures)
+    agent = rca_agent.RcaAgent.__new__(rca_agent.RcaAgent)
+    agent.asset_id, agent.graph = "P-1", SimpleNamespace(get_asset_knowledge_at=known)
+    agent.db = _DocsTable([{"document_id": d, "file_name": f"{d}.pdf", "authority_level": 2} for d in ("DOC-WRONG", "DOC-MIXED")])
+    for found_first in ([], [{"document_id": "DOC-WRONG", "authority_level": 2}]):  # by a text search
+        inv = SimpleNamespace(evidence=[dict(e) for e in found_first])
+        await agent._tool_asset_knowledge(inv, "LOTO", None)
+        assert {e["document_id"]: e["authority_level"] for e in inv.evidence} == {"DOC-WRONG": 5, "DOC-MIXED": 2}
+
+    svc = SearchService.__new__(SearchService)
+    assert [r.authority_level for r in svc._normalize_graph(facts, "P-1")] == [5, 5, 2]

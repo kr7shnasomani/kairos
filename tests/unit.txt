@@ -21,6 +21,7 @@ tests/test_offline_flags.py
 tests/test_graph_writes.py
 tests/test_interviews.py
 tests/test_push_alerts.py
+tests/test_real_sites.py
 tests/test_recurrence.py
 tests/test_review_decisions.py
 tests/test_voice_notes.py

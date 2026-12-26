@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WaitingForYou } from "./waiting-for-you";
+import { useWaiting, WaitingForYou } from "./waiting-for-you";
 
 const api = vi.hoisted(() => ({ getWaitingForMe: vi.fn(), answerInfoRequest: vi.fn() }));
 vi.mock("@/lib/api", () => api);
@@ -13,13 +13,16 @@ vi.mock("./use-role", async (original) => ({
 const waiting = (over = {}) => ({ data: { interviews: [], info_requests: [], ...over }, source: "live" });
 const question = { item_id: "i-1", asset_id: "EQ-101", content: "Smell near the pump", submitted_at: "2026-12-01T00:00:00Z", questions: ["Which pump?"] };
 
+/** As the Briefs page uses it. */
+const Inbox = () => <WaitingForYou {...useWaiting()} />;
+
 describe("WaitingForYou", () => {
   afterEach(() => { cleanup(); vi.clearAllMocks(); role.value = "field_worker"; });
 
   it("sends the answer to a reviewer's question and then lets it go", async () => {
     api.getWaitingForMe.mockResolvedValueOnce(waiting({ info_requests: [question] })).mockResolvedValue(waiting());
     api.answerInfoRequest.mockResolvedValue({ status: "answered" });
-    render(<WaitingForYou />);
+    render(<Inbox />);
 
     fireEvent.change(await screen.findByLabelText("Which pump?"), { target: { value: "The standby one " } });
     fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
@@ -30,7 +33,7 @@ describe("WaitingForYou", () => {
   it("keeps the answer on screen when it could not be sent", async () => {
     api.getWaitingForMe.mockResolvedValue(waiting({ info_requests: [question] }));
     api.answerInfoRequest.mockRejectedValue(new Error("offline"));
-    render(<WaitingForYou />);
+    render(<Inbox />);
 
     fireEvent.change(await screen.findByLabelText("Which pump?"), { target: { value: "The standby one" } });
     fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
@@ -40,13 +43,13 @@ describe("WaitingForYou", () => {
 
   it("links to an interview that is waiting", async () => {
     api.getWaitingForMe.mockResolvedValue(waiting({ interviews: [{ work_order_id: "WO 7", asset_id: null, created_at: "", question_count: 3 }] }));
-    render(<WaitingForYou />);
+    render(<Inbox />);
     expect(await screen.findByRole("link", { name: "Answer the questions" })).toHaveAttribute("href", "/field/elicitation/WO%207");
   });
 
   it("asks nothing for a role that cannot open the field pages", () => {
     role.value = "compliance";
-    render(<WaitingForYou />);
+    render(<Inbox />);
     expect(api.getWaitingForMe).not.toHaveBeenCalled();
   });
 });

@@ -53,6 +53,13 @@ def _audio_type(content_type: str | None) -> str | None:
     return base if base in _AUDIO_TYPES else None
 
 
+async def _site_of(db, asset_id: str | None) -> str | None:
+    rows = await asyncio.to_thread(
+        lambda: db.table("assets").select("site_id").eq("asset_id", asset_id or "").limit(1).execute()
+    )
+    return rows.data[0].get("site_id") if rows.data else None
+
+
 async def _guard_site(db, user: dict, asset_id: str | None, missing: str) -> None:
     """404 when the asset sits on a site the caller cannot see; the answer does not say which.
 
@@ -62,11 +69,7 @@ async def _guard_site(db, user: dict, asset_id: str | None, missing: str) -> Non
     pinned = site_scope(user, None)
     if pinned is None:
         return
-    rows = await asyncio.to_thread(
-        lambda: db.table("assets").select("site_id").eq("asset_id", asset_id or "").limit(1).execute()
-    )
-    site = rows.data[0].get("site_id") if rows.data else None
-    if not tenant.on_visible_site(user, site, pinned):
+    if not tenant.on_visible_site(user, await _site_of(db, asset_id), pinned):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=missing)
 
 
@@ -190,13 +193,14 @@ async def trigger_elicitation(
     """
     tenant.guard_asset(current_user, payload.asset_id)
     await tenant.guard_work_order(db, current_user, payload.work_order_id)
+    await _guard_site(db, current_user, payload.asset_id, f"Asset '{payload.asset_id}' not found")
     # A new session becomes the work order's latest, so it would replace an interview still waiting
     # for its answers (the technician's questions changed under them).
     if await session_waits(db, payload.work_order_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This work order already has an open interview.")
 
     reasons, technician = await interview_reasons(
-        db, site_id=None, asset_id=payload.asset_id, work_order_id=payload.work_order_id, failure_code=payload.failure_code,
+        db, site_id=await _site_of(db, payload.asset_id), asset_id=payload.asset_id, work_order_id=payload.work_order_id, failure_code=payload.failure_code,
         hours=payload.resolution_time_hours, novel=payload.novel_troubleshooting,
     )
     if not reasons:

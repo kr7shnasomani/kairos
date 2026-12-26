@@ -6,14 +6,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TooltipContentProps } from "recharts";
 import { CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, Tooltip, XAxis, YAxis } from "recharts";
-import { AXIS, ChartContainer, GRID, LEGEND, TONE_VAR, downsample } from "@/components/charts";
+import { AXIS, ChartContainer, GRID, LEGEND, TONE_VAR, TOOLTIP, downsample } from "@/components/charts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
 import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
 import { Card, PanelTitle } from "@/components/ui-card";
 import { Skeleton } from "@/components/skeleton";
 import { getModelGateHistory, runModelGate } from "@/lib/api";
 import { fmtNum, fmtPct, fmtRelTime } from "@/lib/format";
-import { useReducedMotion } from "@/lib/motion";
 import type { ModelGateResult } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
 import { plainError } from "@/lib/utils";
@@ -63,11 +62,10 @@ const COLUMNS: TableColumn<GateRow>[] = [
 export default function ModelGatePage() {
   // reloadKey lets a completed run refresh every zone (KPIs, charts, table) via useFetch's deps.
   const [reloadKey, setReloadKey] = useState(0);
-  const state = useFetch(getModelGateHistory, [reloadKey]);
+  const state = useFetch(getModelGateHistory, [reloadKey], "model-gate");
   const loading = state.status === "loading";
   const gate = state.status === "live" ? state.data : null;
   const history = gate?.history ?? null;
-  const reduced = useReducedMotion();
   const role = useRole();
   const isAdmin = role !== null && ADMIN_VIEW_ROLES.includes(role);
   // The demo role views admin pages but cannot run the gate (`DemoGate` disables the header button).
@@ -191,7 +189,7 @@ export default function ModelGatePage() {
             </>) : <Skeleton className="h-5 w-72 max-w-full" />}
           </Card>
           {/* KPI strip — latest run quality + pass rate across history */}
-          <div data-testid="model-gate-summary" className="mt-4 mesh stagger grid-cols-2 lg:grid-cols-4">
+          <div data-testid="model-gate-summary" className="mt-4 mesh grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Precision" value={fmtPct(latest?.precision)} sub={latest ? "Latest run" : undefined} tone={latest ? "accent" : "neutral"} loading={loading} />
             <KpiCard label="Recall" value={fmtPct(latest?.recall)} sub={latest ? "Latest run" : undefined} tone={latest ? "info" : "neutral"} loading={loading} />
             <KpiCard label="F1" value={fmtPct(latest?.f1)} sub={latest ? GATE_RULE : undefined} tone="neutral" loading={loading} />
@@ -208,8 +206,8 @@ export default function ModelGatePage() {
           {rows.length > 0 && (
           <div data-testid="model-gate-layout" className="mt-5 grid items-start gap-6 lg:grid-cols-[2fr_3fr]">
             <ChartContainer title="Pass mix" sub={scope} height={240} collapsible>
-              <PieChart accessibilityLayer title="Model gate runs by result">
-                <Pie data={[{ name: "Passed", value: passedCount }, { name: "Failed", value: measured.length - passedCount }, { name: "Suspect", value: suspectCount }].filter((d) => d.value > 0)} dataKey="value" nameKey="name" cy="45%" innerRadius={60} outerRadius={90} paddingAngle={2} stroke="none" isAnimationActive={!reduced} rootTabIndex={-1}>
+              <PieChart accessibilityLayer aria-label="Model gate runs by result">
+                <Pie data={[{ name: "Passed", value: passedCount }, { name: "Failed", value: measured.length - passedCount }, { name: "Suspect", value: suspectCount }].filter((d) => d.value > 0)} dataKey="value" nameKey="name" cy="45%" innerRadius={60} outerRadius={90} paddingAngle={2} stroke="none" isAnimationActive={false} rootTabIndex={-1}>
                   {[{ name: "Passed", fill: TONE_VAR.verified, n: passedCount }, { name: "Failed", fill: TONE_VAR.danger, n: measured.length - passedCount }, { name: "Suspect", fill: TONE_VAR.caution, n: suspectCount }]
                     .filter((d) => d.n > 0)
                     .map((d) => <Cell key={d.name} fill={d.fill} />)}
@@ -217,18 +215,18 @@ export default function ModelGatePage() {
                 <text x="50%" y="45%" dy={-4} textAnchor="middle" dominantBaseline="middle" className="tabular" style={{ fill: "var(--ink)", fontSize: 22, fontWeight: 600 }}>{rows.length}</text>
                 <text x="50%" y="45%" dy={16} textAnchor="middle" dominantBaseline="middle" style={{ fill: "var(--muted)", fontSize: 11 }}>runs</text>
                 <Legend {...LEGEND} />
-                <Tooltip content={<ChartTooltip />} />
+                <Tooltip {...TOOLTIP} content={<ChartTooltip />} />
               </PieChart>
             </ChartContainer>
             <ChartContainer title="Quality trend" sub="Precision, recall and F1 per run" height={240} collapsible>
-              <LineChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} accessibilityLayer title="Precision, recall and F1 per model gate run">
+              <LineChart data={trend} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} accessibilityLayer aria-label="Precision, recall and F1 per model gate run">
                 <CartesianGrid {...GRID} />
                 <XAxis dataKey="day" {...AXIS} minTickGap={24} />
                 <YAxis {...AXIS} width={44} domain={[0, 100]} tickFormatter={(v: number) => `${v}%`} />
-                <Tooltip content={<TrendTip />} />
+                <Tooltip {...TOOLTIP} cursor={{ stroke: "var(--muted)" }} content={<TrendTip />} />
                 <Legend {...LEGEND} />
                 {TREND_SERIES.map((s) => (
-                  <Line key={s.key} type="monotone" dataKey={s.key} stroke={s.color} strokeWidth={2} dot={trend.length < 3} isAnimationActive={!reduced} />
+                  <Line key={s.key} type="monotone" dataKey={s.key} stroke={s.color} strokeWidth={2} dot={trend.length < 3} isAnimationActive={false} />
                 ))}
               </LineChart>
             </ChartContainer>

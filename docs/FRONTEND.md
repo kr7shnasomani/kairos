@@ -39,7 +39,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | `/briefs/[id]` | One brief: acknowledge it, countersign a permit, rate it, record what happened on the job |
 | `/copilot` | Ask a question, get an answer with sources, rate it |
 | `/assets` | The equipment list, with open work orders and compliance gaps |
-| `/assets/[id]` | One piece of equipment: what is known, other names, place in the plant, a search within it |
+| `/assets/[id]` | One piece of equipment (labelled "Real public record" when it is a real plant's): what is known, other names, place in the plant, a search within it |
 | `/assets/register` | Add one, or many from a CSV file |
 | `/assets/bootstrap` | Confirm equipment and names found by the system |
 | `/events` | All events, with filters and a 14-day chart, and forms to send one |
@@ -64,7 +64,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | Address | What it is for |
 |---|---|
 | `/documents` | The vault, 100 a page |
-| `/documents/[id]` | One document: its versions, what was read from it, its attachments when it is an e-mail, replace it, export it without personal data, release or reject a poor scan. An approved field note opens here too, with its words |
+| `/documents/[id]` | One document: where it was published when it is a real plant's public record, its versions, what was read from it, its attachments when it is an e-mail, replace it, export it without personal data, release or reject a poor scan. An approved field note opens here too, with its words |
 | `/documents/[id]/topology` | Check a drawing, part by part |
 | `/documents/ingest` | Upload, and follow the processing. It stops asking after 5 minutes and offers "Check again" |
 | `/documents/compare` | Two documents side by side |
@@ -102,13 +102,16 @@ The address of a page reaches the server through `src/proxy.ts`, which is how ea
 ## Reading data
 
 ```tsx
-const briefs = useFetch(() => getBriefs(), []);
+const state = useFetch(() => getAuditSummary(entityId), [entityId], "audit-summary");
 ```
 
 1. Put the call in `lib/api.ts`. If the API's shape is awkward, change it there, so pages stay simple.
 2. Return `Fetched<T>` and read it with `useFetch` (`lib/use-fetch.ts`). The page then has three states: loading, live, or an error with a retry.
 3. If it cannot load, it **throws**. Never return sample data. The app shows real data, an outline, or an error.
 
+- **The third argument is the read's name.** With one, a page opened again shows what it last showed at once, and the fresh answer replaces it when it comes. It is kept in memory only (`lib/recall.ts`), for five minutes at most, and every write and every sign-out empties it. Leave the name out for a form, a signed link, or a copy kept for reading offline.
+- A page that is one read calls `shownOrThrow(useFetch(...))`: a failure goes to the shared error screen, `(app)/error.tsx`.
+- Who is signed in comes from `useProfile`, `useMe` or `useRole`, which the shell fills before any page draws. A page never calls `getMe()` to decide what to show.
 - `synthesize()` and `getRcaPack()` return a plain value, so `useFetch` does not catch their errors. The page must.
 - Reads and writes give up after 8 seconds, AI answers after 90, uploads after 120. `NVIDIA_NIM_TIMEOUT` on the server must stay under 90.
 - The server inside Docker reaches the API at `API_INTERNAL_URL`, the browser at `NEXT_PUBLIC_API_URL`. `API_BASE` picks the right one. Never write an address in code.
@@ -184,6 +187,8 @@ few the demo cannot use.
 - **The demo video on the landing page** is set by `DEMO_YOUTUBE_URL` in `app/page.tsx`. While it is empty, the button opens `DEMO_FALLBACK_URL`.
 - **The landing page has its own tokens**, `--lp-*`. They work only inside `.landing`, and it is light only.
 - **Charts** fill their shapes with `--chart-*`, through `TONE_VAR` and `SERIES` in `components/charts.tsx`. The status colours beside them are for text. A plain count is blue; the orange is never a bar, because it means "act here" or "chosen". A legend takes `LEGEND`, so its words stay grey.
+- **A chart's hover box** is `ChartTooltip`, with `{...TOOLTIP}` or, for upright bars, `{...BAR_TOOLTIP}`, which stands it beside the bar. Name a chart with `aria-label`, never `title`: the browser draws a title as a black box over ours. Charts do not draw themselves in (`isAnimationActive={false}`).
+- **Page changes** dissolve: the old page into the new one, and a page's outline into its content, in 200 ms. Nothing slides, rises or starts from empty. The shell does it once for every page (`ViewTransition` in `app-shell.tsx`, `page` in `globals.css`), so a page adds nothing of its own; a record page the server renders wraps itself in `Reveal`. Links in the menu, `SystemTabs` and the Governance cards carry `prefetch`, so a click needs no trip to the server. Do not put it on a link to a page the server renders with data: that copy would be kept for five minutes. With reduced motion the page just changes. `components/page-change-source.test.ts` guards this.
 - **Hover** has one effect per kind of control, set in `globals.css`. `components/hover-source.test.ts` fails when a page adds its own, colours a link orange, or says a tab's count again on a tile:
   - A clickable row or list line: grey (`row-hover`; `DataTable` adds it when it has `onRowClick`, except where `rowOpens` says a row has nothing to open). A table whose rows have a page of their own opens it from anywhere in the row; a link or button inside keeps its own job.
   - A clickable tile, card, option or tag box: light orange (`lp-cell`). A `SourceChip` inside a link gets it by itself.
@@ -199,7 +204,7 @@ few the demo cannot use.
   (brief, asset, event, document, conflict, MoC) puts its title, facts and badges in one white card. [`e2e-sweep.md`](./e2e-sweep.md#on-every-page) has the browser check.
 - **Say a number once.** A count on a filter tab is not also a tile above it, and a card does not repeat the KPI row. Example text in a field takes its grey from `globals.css`; never set it on the field.
 - **Write with commas**, not with `·`.
-- **`StatusBadge` has a dot only for something live**, like a service or an overdue item. A label such as priority has none.
+- **`StatusBadge` has a dot, drawn as a small square, only for something live**, like a service or an overdue item. A label such as priority has none, and a row that has the badge has no second dot by its name.
 - **Corners are square.** All radius tokens are 0.
 - Parts that cannot run on the server, like the graph, are loaded through `components/lazy.tsx`.
 - `globals.css` sets `* { border-color }` outside any layer, so it beats Tailwind's border colours. The landing page is left out of that rule on purpose.

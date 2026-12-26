@@ -65,7 +65,7 @@ export default function MocListPage() {
   const router = useRouter();
   const [statusFilter, setStatusFilter] = useState("pending");
 
-  const state = useFetch(() => getMocList(), []);
+  const state = useFetch(() => getMocList(), [], "mocs");
   const loading = state.status === "loading";
   const hasData = state.status === "live";
   const none = state.status === "loading" ? null : undefined; // held open, then the number

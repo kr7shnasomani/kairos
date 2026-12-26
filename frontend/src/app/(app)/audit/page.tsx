@@ -242,8 +242,9 @@ function AuditTrail() {
       offset: page * PAGE_SIZE,
     }),
     [entityId, entityType, page],
+    "audit",
   );
-  const summary = useFetch(() => getAuditSummary(entityId || undefined), [entityId]);
+  const summary = useFetch(() => getAuditSummary(entityId || undefined), [entityId], "audit-summary");
 
   function navigate(next: { entity_id?: string; type?: string; page?: number }) {
     const q = new URLSearchParams();

@@ -54,7 +54,7 @@ const BLIND_SPOTS_SHOWN = 5;
 
 export default function CoveragePage() {
   const router = useRouter();
-  const state = useFetch(() => getAssetCoverage(), []);
+  const state = useFetch(() => getAssetCoverage(), [], "coverage");
   const role = useRole();
   const [query, setQuery] = useState("");
   const [allSpots, setAllSpots] = useState(false);

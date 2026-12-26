@@ -12,7 +12,7 @@ async def test_compliance_gaps_shape(admin_client):
 
 
 async def test_compliance_gaps_filter_framework(admin_client):
-    r = await admin_client.get("/compliance/gaps", params={"framework": "OISD_117"})
+    r = await admin_client.get("/compliance/gaps", params={"framework": "PNGRB_2023"})
     assert r.status_code == 200
     assert "items" in r.json()
 
@@ -77,10 +77,10 @@ async def test_compliance_audit_pack_requires_framework(admin_client):
 
 
 async def test_compliance_audit_pack_shape(admin_client):
-    r = await admin_client.get("/compliance/audit-pack", params={"framework": "OISD_117"})
+    r = await admin_client.get("/compliance/audit-pack", params={"framework": "PNGRB_2023"})
     assert r.status_code == 200
     body = r.json()
-    assert body["framework"] == "OISD_117"
+    assert body["framework"] == "PNGRB_2023"
     assert "clauses" in body
     assert "total_clauses" in body
     assert "human_review_required" in body
@@ -90,7 +90,7 @@ async def test_compliance_audit_pack_shape(admin_client):
 
 async def test_compliance_auditor_reads_site_scoped_audit_pack(compliance_client):
     """Non-admin reads are pinned to the caller's own site."""
-    r = await compliance_client.get("/compliance/audit-pack", params={"framework": "OISD_117"})
+    r = await compliance_client.get("/compliance/audit-pack", params={"framework": "PNGRB_2023"})
     assert r.status_code == 200
 
 

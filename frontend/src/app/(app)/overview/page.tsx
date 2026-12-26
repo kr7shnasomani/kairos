@@ -5,12 +5,11 @@
 // every zone: loading skeletons → live data → error + retry.
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
-import { AXIS, ChartCard, GRID, TONE_VAR, TOOLTIP } from "@/components/charts";
+import { AXIS, BAR_TOOLTIP, ChartCard, GRID, TONE_VAR } from "@/components/charts";
 import { Button, ButtonLink, KpiCard, PageHeader } from "@/components/ui";
 import type { Fetched } from "@/lib/api";
 import { getComplianceDashboard, getEventSummary, getEvents, getHealthDetailed, getPendingConflictTotal, getPendingQuarantineTotal, getPlantState, getSlaReport } from "@/lib/api";
 import { getMe } from "@/lib/auth";
-import { useReducedMotion, useScrollReveal } from "@/lib/motion";
 import type { ComplianceDashboard, EventSummary, OperationalEvent, PlantState, SlaReport } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
 import { AttentionList } from "./_components/attention-list";
@@ -94,23 +93,22 @@ const errorText = (e: Error) =>
 export default function ManagementPage() {
   // A partial failure is a live state with nulls, which has no `retry` of its own: refetch by key.
   const [reload, setReload] = useState(0);
-  const state = useFetch(fetchOverview, [reload]);
+  const state = useFetch(fetchOverview, [reload], "overview");
   const retry = () => setReload((n) => n + 1);
   const loading = state.status === "loading";
   const data = state.status === "live" ? state.data : null;
 
   // Health is a secondary strip on its own fetch — a slow/failed cloud ping shows an
   // inline "unavailable" state instead of blanking the whole overview.
-  const healthState = useFetch(getHealthDetailed);
+  const healthState = useFetch(getHealthDetailed, [], "health");
   const health = healthState.status === "live" ? healthState.data : null;
   const healthLoading = healthState.status === "loading";
   // The badge links to the plant-state page, so it shows the operating state (normal, turnaround,
   // shutdown, emergency), not system health: it read "Healthy" during a shutdown.
-  const plantFetch = useFetch(fetchPlantState);
+  const plantFetch = useFetch(fetchPlantState, [], "plant-state");
   const plantMeta = plantFetch.status === "live" && plantFetch.data ? STATE_META[plantFetch.data.state] : null;
   const plantFailed = plantFetch.status === "error";
 
-  const reduced = useReducedMotion();
   // Every date label fits a desktop axis; a phone shows every third so they never collide.
   const phone = useSyncExternalStore(subscribePhone, () => window.matchMedia(PHONE).matches, () => false);
   const trend = useMemo(
@@ -126,11 +124,6 @@ export default function ManagementPage() {
   const overdueSla = data?.sla ? data.sla.overdue_conflicts_total + data.sla.overdue_quarantine_total : null;
   const criticalGaps = data?.compliance?.total_gaps.critical ?? null;
   const missing = (v: number | null) => (v === null ? "Unavailable" : v);
-
-  const { ref: attentionRef, revealed: attentionRevealed } = useScrollReveal<HTMLDivElement>();
-  const { ref: signalsRef, revealed: signalsRevealed } = useScrollReveal<HTMLDivElement>();
-  const revealCls = (revealed: boolean) =>
-    `min-w-0 transition-[opacity,transform] duration-500 ease-out ${revealed ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"}`;
 
   return (
     <div data-testid="overview-workspace" className="mx-auto max-w-[1400px]">
@@ -164,7 +157,7 @@ export default function ManagementPage() {
       ) : (
         <>
           {/* KPI strip — deep-linked tiles; numbers count up as live data lands */}
-          <div data-testid="overview-kpis" className="mt-6 mesh stagger grid-cols-2 lg:grid-cols-4">
+          <div data-testid="overview-kpis" className="mt-6 mesh grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Unresolved conflicts" value={data && missing(data.conflictsTotal)} sub="open or pending MoC" tone={data?.conflictsTotal === null ? "neutral" : "caution"} href="/governance/conflicts" loading={loading} />
             <KpiCard label="Quarantine backlog" value={data && missing(data.quarantineTotal)} sub="items in review queue" tone={data?.quarantineTotal === null ? "neutral" : "info"} href="/governance/quarantine" loading={loading} />
             <KpiCard label="Overdue SLA items" value={data && missing(overdueSla)} sub="past deadline" tone={overdueSla === null ? "neutral" : "danger"} href="/governance/sla" loading={loading} />
@@ -184,12 +177,12 @@ export default function ManagementPage() {
             >
               {/* Daily counts are discrete, so bars: a smoothed area drew a hump of
                   fractional events between integer days. Every bar is the full brand accent. */}
-              <BarChart data={trend ?? []} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="22%" accessibilityLayer title="Operational events per day, last 14 days">
+              <BarChart data={trend ?? []} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="22%" accessibilityLayer aria-label="Operational events per day, last 14 days">
                 <CartesianGrid {...GRID} />
                 <XAxis dataKey="day" {...AXIS} interval={phone ? 2 : 0} />
                 <YAxis {...AXIS} allowDecimals={false} interval={0} width={36} />
-                <Tooltip {...TOOLTIP} cursor={{ fill: "var(--surface-2)" }} />
-                <Bar dataKey="count" name="Events" fill={TONE_VAR.info} isAnimationActive={!reduced} />
+                <Tooltip {...BAR_TOOLTIP} />
+                <Bar dataKey="count" name="Events" fill={TONE_VAR.info} isAnimationActive={false} />
               </BarChart>
             </ChartCard>
           </div>
@@ -197,7 +190,7 @@ export default function ManagementPage() {
           {/* Triage (wider) + signals feed — two independent column stacks so a
               short attention card never strands blank space beside the feed. */}
           <div data-testid="overview-priority-layout" className="mt-4 grid items-stretch gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-            <div ref={attentionRef} className={revealCls(attentionRevealed)}>
+            <div className="min-w-0">
               <AttentionList
                 sla={data?.sla ?? null}
                 compliance={data?.compliance ?? null}
@@ -210,7 +203,7 @@ export default function ManagementPage() {
             {/* The left column sets the row height; on lg the feed fills that height and scrolls
                 inside it (absolute inset-0). A grid row otherwise grows to the tallest child, so the
                 30-row feed ran 1,300 px past the left column. Below lg it stacks at natural height. */}
-            <div ref={signalsRef} className={`${revealCls(signalsRevealed)} lg:relative`} style={{ transitionDelay: "100ms" }}>
+            <div className="min-w-0 lg:relative">
               <div className="lg:absolute lg:inset-0">
                 <SignalsFeed
                   events={data?.events ?? []}

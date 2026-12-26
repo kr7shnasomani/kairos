@@ -243,8 +243,8 @@ class RcaAgent:
         query = self.db.table("assets").select("asset_id, site_id").eq("equipment_class", self.asset_class).neq("asset_id", self.asset_id)
         query = tenant.pin_site(tenant.scope(query, self.user, "asset_id"), self.user, self.site_pin)
         # Sister equipment comes from the same plant: a real asset's investigation never reasons from the
-        # showcase plant's pumps, even for an account that may read both.
-        query = query.like("asset_id", f"{tenant.DEMO_PREFIX}*") if tenant.is_demo_id(self.asset_id) else query.not_.like("asset_id", f"{tenant.DEMO_PREFIX}*")
+        # showcase plant's pumps or a public record, even for an account that may read them all.
+        query = tenant.same_group(query, self.asset_id)
         sisters = (await asyncio.to_thread(lambda: query.limit(50).execute())).data or []
         ids = [s["asset_id"] for s in sisters]
         if not ids:
@@ -274,13 +274,17 @@ class RcaAgent:
             label = target.get("name") or target.get("value") or target.get("asset_id") or ""
             status = edge.get("verification_status") or "unverified"
             by_doc.setdefault(doc, []).append(f"{edge.get('relationship_type', 'fact')} {label} ({status})")
-            level = UNVERIFIED_AUTHORITY if status == "disputed" else edge.get("authority_level") or 5  # a rejected fact vouches for nothing
-            authority[doc] = min(authority.get(doc, 5), level)
+            if status != "disputed":
+                authority[doc] = min(authority.get(doc, 5), edge.get("authority_level") or 5)
         await self._add_documents(inv, [
             {"document_id": d, "text": f"Knowledge graph facts for {self.asset_id}: " + "; ".join(lines[:12]),
-             "authority_level": authority[d], "confidence": None}
+             "authority_level": authority.get(d, UNVERIFIED_AUTHORITY), "confidence": None}
             for d, lines in by_doc.items()
         ])
+        # A document whose every fact here a reviewer rejected vouches for nothing, whatever level the vault gives it.
+        for e in inv.evidence:
+            if e.get("document_id") in by_doc.keys() - authority.keys():
+                e["authority_level"] = UNVERIFIED_AUTHORITY
         return f"{len(facts)} graph fact(s) from {len(by_doc)} document(s)"
 
     async def _tool_pending_changes(self, inv: Investigation, failure_code: str, incident_date: datetime) -> str:

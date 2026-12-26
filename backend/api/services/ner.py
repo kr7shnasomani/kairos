@@ -16,6 +16,7 @@ import structlog
 
 from api.services.http import shared_client
 from api.services.model_providers import nim_no_thinking
+from api.services.tags import names_in, shaped_tags
 
 log = structlog.get_logger(__name__)
 
@@ -75,8 +76,6 @@ def _nim_slot() -> asyncio.Semaphore:
         entry = (loop, asyncio.Semaphore(_NIM_NER_CONCURRENCY))
         _nim_slots[id(loop)] = entry
     return entry[1]
-
-_ASSET_TAG_RE = re.compile(r'\b([A-Z]{1,4}-\d{2,4}[A-Z]?)\b')
 
 # Tag-shaped strings that name no equipment. The model labels them ASSET_TAG because they share the
 # PREFIX-NUMBER shape: dates ("JAN-2025"), year-stamped references ("SB-2025"), record and document
@@ -453,16 +452,7 @@ class NERService:
         return result
 
     def _regex_fallback(self, text: str) -> dict[str, Any]:
-        entities = []
-        for match in _ASSET_TAG_RE.finditer(text.upper()):
-            entities.append({
-                "text": match.group(1),
-                "entity_type": "ASSET_TAG",
-                "confidence": 0.9,
-                "start": match.start(),
-                "end": match.end(),
-                "requires_review": False,
-            })
+        entities = [self._tag_entity(tag, start, 0.9) for tag, start in shaped_tags(text)]
         log.info("ner.regex_fallback", entity_count=len(entities))
         return {
             "entities": entities,
@@ -472,6 +462,30 @@ class NERService:
             "model": "regex",
         }
 
+    @staticmethod
+    def _tag_entity(tag: str, start: int, confidence: float) -> dict[str, Any]:
+        return {
+            "text": tag, "entity_type": "ASSET_TAG", "confidence": confidence,
+            "start": start, "end": start + len(tag), "requires_review": False,
+        }
+
+    def registered_tags(self, text: str, alias_map: dict[str, str], entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Equipment of the register that `text` names and `entities` does not hold yet, one entity each.
+
+        The model reads the first `NER_TEXT_BUDGET` characters only, so a pump first named on page 9 of a
+        report was never linked to it. An exact match with the register needs no model.
+        """
+        seen = {
+            self.resolve_asset_tag(e.get("text", ""), alias_map)
+            for e in entities if e.get("entity_type") == "ASSET_TAG" and e.get("confidence", 0.0) >= 0.7
+        }
+        found = []
+        for name, start in names_in(text, alias_map):
+            if alias_map[name] not in seen:
+                seen.add(alias_map[name])
+                found.append(self._tag_entity(name, start, 0.95))
+        return found
+
     def resolve_asset_tag(self, raw_tag: str, alias_map: dict[str, str]) -> str | None:
         normalized = raw_tag.strip().upper().replace(" ", "")
         hit = alias_map.get(normalized) or alias_map.get(raw_tag.strip())
@@ -479,10 +493,8 @@ class NERService:
             return hit
         # "HE-301 Shell and Tube Heat Exchanger": the model labels the tag together with its
         # description. The whole span never resolves; the leading tag does.
-        lead = _ASSET_TAG_RE.match(raw_tag.strip().upper())
-        if lead and lead.group(1) != normalized:
-            return alias_map.get(lead.group(1))
-        return None
+        lead = (*names_in(raw_tag.strip(), alias_map), *shaped_tags(raw_tag.strip()))
+        return next((alias_map.get(tag) for tag, start in lead if start == 0), None)
 
     @staticmethod
     def is_reference_identifier(raw_tag: str) -> bool:

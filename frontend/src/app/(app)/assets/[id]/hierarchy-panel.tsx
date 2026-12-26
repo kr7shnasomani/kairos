@@ -19,7 +19,7 @@ function AssetLink({ asset }: { asset: HierarchyAsset }) {
 }
 
 export function HierarchyPanel({ assetId }: { assetId: string }) {
-  const state = useFetch(() => getAssetHierarchy(assetId), [assetId]);
+  const state = useFetch(() => getAssetHierarchy(assetId), [assetId], "hierarchy");
 
   return (
     <section data-testid="asset-hierarchy" className="overflow-hidden rounded-xl border border-line bg-surface shadow-sm">

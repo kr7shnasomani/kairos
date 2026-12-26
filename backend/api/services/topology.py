@@ -100,7 +100,7 @@ async def trusted_topology(db, asset_tag: str, rows: list[dict]) -> list[dict] |
     sites = {}
     for d in docs.data or []:
         site = (d.get("access_tags") or {}).get("site_id")
-        if d.get("status") == "superseded" or tenant.is_demo_document(d) != tenant.is_demo_id(asset_tag):
+        if d.get("status") == "superseded" or tenant.document_group(d) != tenant.asset_group(asset_tag):
             continue
         # A drawing filed by an account with no site of its own carries none, so only a known mismatch counts.
         if not tenant.is_demo_id(asset_tag) and site and asset_site and site != asset_site:

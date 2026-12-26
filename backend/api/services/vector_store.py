@@ -42,7 +42,8 @@ class VectorStoreService:
         self.client = client
         self.settings = settings
         # True only for the demo role (and for work on a showcase asset): the documents search then
-        # also covers the `_demo` sibling collection. Real callers never see showcase chunks.
+        # also covers the `_demo` sibling collection, and may cover public records. Real callers never
+        # see either.
         self.include_demo = include_demo
 
     async def ensure_collections(self) -> None:
@@ -138,19 +139,29 @@ class VectorStoreService:
         points.sort(key=lambda p: (p.payload or {}).get("chunk_index", 0))
         return "\n".join((p.payload or {}).get("text") or (p.payload or {}).get("content") or "" for p in points)[:max_chars]
 
-    async def search(self, collection: str, query_vector: list[float], limit: int = 10, **kwargs: Any) -> list[dict[str, Any]]:
+    async def search(
+        self, collection: str, query_vector: list[float], limit: int = 10, public: bool | None = False, **kwargs: Any
+    ) -> list[dict[str, Any]]:
         """Semantic search; for the demo role also the showcase sibling of the documents collection.
 
-        The sibling is queried separately and merged by score. A missing sibling (the showcase has
-        not been loaded) is skipped, so the demo role degrades to the real data, never to an error.
+        `public`: False leaves real plants' public records out, True searches only them, None both. A search
+        about one asset always uses that asset's own group.
+        A sibling is queried separately and merged by score. A missing one (not loaded yet) is skipped, so
+        the demo role degrades to the real data, never to an error.
         """
-        hits = await self._search_one(collection, query_vector, limit=limit, **kwargs)
+        if asset_id := kwargs.get("asset_id"):
+            public = tenant.asset_group(asset_id) == "public"
+        siblings: list[str] = []
         if self.include_demo and collection == self.settings.QDRANT_COLLECTION_DOCUMENTS:
+            siblings = [g for g, wanted in (("demo", not public), ("public", public is not False)) if wanted]
+        only_public = siblings == ["public"]
+        hits = [] if only_public else await self._search_one(collection, query_vector, limit=limit, **kwargs)
+        for group in siblings:
             try:
-                hits += await self._search_one(tenant.demo_store(collection), query_vector, limit=limit, **kwargs)
-            except Exception as exc:  # noqa: BLE001 — absent until the showcase is loaded
-                log.info("qdrant.demo_collection_unavailable", error=str(exc)[:120])
-            hits.sort(key=lambda h: h["score"], reverse=True)
+                hits += await self._search_one(tenant.store_for(collection, group), query_vector, limit=limit, **kwargs)
+            except Exception as exc:  # noqa: BLE001 — absent until its loader has run
+                log.info("qdrant.sibling_collection_unavailable", group=group, error=str(exc)[:120])
+        hits.sort(key=lambda h: h["score"], reverse=True)
         return hits[:limit]
 
     async def _search_one(

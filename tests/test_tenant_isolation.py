@@ -44,24 +44,25 @@ class _Q:
 
 
 def test_a_real_caller_hides_showcase_rows_and_the_demo_role_does_not():
-    assert tenant.scope(_Q(), REAL, "asset_id").ops == [("not_",), ("like", "asset_id", "DEMO-*")]
-    assert tenant.scope(_Q(), ADMIN, "asset_id").ops == [("not_",), ("like", "asset_id", "DEMO-*")]
-    assert tenant.scope(_Q(), None, "asset_id").ops == [("not_",), ("like", "asset_id", "DEMO-*")]
+    hidden = [("not_",), ("like", "asset_id", "DEMO-*"), ("not_",), ("like", "asset_id", "PUB-*")]
+    for caller in (REAL, ADMIN, None):
+        assert tenant.scope(_Q(), caller, "asset_id").ops == hidden
     assert tenant.scope(_Q(), DEMO, "asset_id").ops == []
 
 
 def test_a_nullable_column_keeps_its_null_rows():
     """PostgREST's `not.like` drops NULLs; a quarantine item with no asset is real by definition."""
     assert tenant.scope(_Q(), REAL, "asset_id", nullable=True).ops == [
-        ("or_", "asset_id.is.null,asset_id.not.like.DEMO-*")
+        ("or_", "asset_id.is.null,asset_id.not.like.DEMO-*"), ("or_", "asset_id.is.null,asset_id.not.like.PUB-*"),
     ]
 
 
 def test_site_and_document_scopes():
-    assert tenant.scope_site(_Q(), REAL).ops == [("not_",), ("in_", "site_id", ["SITE_DEMO", "SITE_DEMO_B"])]
+    guests = ["SITE_DEMO", "SITE_DEMO_B", *tenant.PUBLIC_SITES]
+    assert tenant.scope_site(_Q(), REAL).ops == [("not_",), ("in_", "site_id", guests)]
     assert tenant.scope_site(_Q(), DEMO).ops == []
     assert tenant.scope_document_site(_Q(), REAL).ops == [
-        ("or_", "access_tags->>site_id.is.null,access_tags->>site_id.not.in.(SITE_DEMO,SITE_DEMO_B)")
+        ("or_", f"access_tags->>site_id.is.null,access_tags->>site_id.not.in.({','.join(guests)})")
     ]
     assert tenant.scope_document_site(_Q(), DEMO).ops == []
 
@@ -101,7 +102,7 @@ async def test_real_callers_hide_the_demo_identitys_audit_rows():
     q = await tenant.scope_audit(_Q(), REAL, sb)
     assert ("not_",) in q.ops and ("in_", "performed_by", ["d-1"]) in q.ops
     assert ("or_", "entity_id.is.null,entity_id.not.like.DEMO-*") in q.ops
-    assert ("or_", "details->>tenant.is.null,details->>tenant.neq.demo") in q.ops
+    assert ("or_", "details->>tenant.is.null,details->>tenant.not.in.(demo,public)") in q.ops
     assert (await tenant.scope_audit(_Q(), DEMO, sb)).ops == []
 
 
@@ -249,8 +250,10 @@ def test_list_and_aggregate_reads_are_scoped(relpath, name):
 
 def test_store_naming_and_document_marking():
     assert tenant.demo_store("kairos_documents") == "kairos_documents_demo"
-    assert tenant.store_for("kairos_documents", demo=False) == "kairos_documents"
-    assert tenant.store_for("kairos_documents", demo=True) == "kairos_documents_demo"
+    assert tenant.store_for("kairos_documents", None) == "kairos_documents"
+    assert tenant.store_for("kairos_documents", "public") == "kairos_documents_public"
+    assert tenant.document_group({"access_tags": {"site_id": "SITE_PUB_CINIZA"}}) == "public"
+    assert not tenant.is_demo_document({"asset_id": "PUB-CINIZA-P-5A"})
     assert tenant.is_demo_document({"access_tags": {"site_id": "SITE_DEMO_B"}})
     assert tenant.is_demo_document({"site_id": "SITE_DEMO"})
     assert tenant.is_demo_document({"asset_id": "DEMO-P-101"})
@@ -795,6 +798,7 @@ def test_every_upload_and_promote_route_carries_its_demo_cap():
         demo_bulk_cap,
         demo_export_cap,
         demo_promote_cap,
+        demo_record_cap,
         demo_search_cap,
         demo_upload_cap,
     )
@@ -811,9 +815,26 @@ def test_every_upload_and_promote_route_carries_its_demo_cap():
     assert carrying(demo_promote_cap) == {("POST", "/governance/quarantine/{item_id}/promote")}
     assert carrying(demo_answer_cap) == {("POST", "/elicitation/offboarding/{session_id}/responses")}
     assert carrying(demo_bulk_cap) == {("POST", "/assets/bulk")}
+    assert carrying(demo_record_cap) == {("POST", "/assets/"), ("POST", "/events/deviation-flag")}
     assert carrying(demo_alerts_cap) == {("POST", "/alerts/device")}
     assert carrying(demo_search_cap, {"GET"}) == {("GET", "/search/"), ("GET", "/search/assets/{asset_id}")}
     assert carrying(demo_export_cap) == {("POST", "/documents/{document_id}/redacted")}
+
+
+async def test_a_demo_report_without_an_asset_is_refused():
+    """No asset means the real plant, so an empty tag put a visitor's flag among the real ones."""
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+
+    from api.models.event import DeviationFlagEvent
+    from api.routers.events import _canonical_asset
+
+    with pytest.raises(ValidationError):
+        DeviationFlagEvent(asset_id="", description="Bolt missing")
+    with pytest.raises(HTTPException) as exc:
+        await _canonical_asset("", None, None, DEMO)
+    assert exc.value.status_code == 403
+    assert await _canonical_asset(None, None, None, REAL) is None
 
 
 # --- by-id reads: a real account asking for a showcase record by its id ----------------------------
@@ -1092,7 +1113,8 @@ def test_pipeline_audit_rows_about_a_showcase_document_carry_the_marker():
     from workflows import document_pipeline
 
     src = inspect.getsource(document_pipeline.link_to_graph)
-    assert src.count('**({"tenant": "demo"} if showcase_doc else {})') == src.count("_audit_once(db, {") == 2
+    assert src.count("**tenant.tenant_tag(group)") == src.count("_audit_once(db, {") == 2
+    assert tenant.tenant_tag("demo") == {"tenant": "demo"} and tenant.tenant_tag(None) == {}
     assert '"audit_log").insert(' not in src
 
 

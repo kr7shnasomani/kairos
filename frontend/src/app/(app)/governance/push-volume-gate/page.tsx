@@ -65,7 +65,7 @@ function PushVolumeGateView() {
   const days = (WINDOWS as readonly number[]).includes(asked) ? asked : DEFAULT_DAYS;
   const setDays = (d: number) => router.replace(d === DEFAULT_DAYS ? pathname : `${pathname}?days=${d}`, { scroll: false });
 
-  const state = useFetch(() => getPushVolumeGate(days), [days]);
+  const state = useFetch(() => getPushVolumeGate(days), [days], "push-volume");
   const gate = state.status === "live" ? state.data : null;
   const loading = state.status === "loading";
 
@@ -103,7 +103,7 @@ function PushVolumeGateView() {
             )}
             <span>Advisory: the ceiling is reported, not enforced</span>
           </Card>
-          <div className="mt-4 mesh stagger grid-cols-2 lg:grid-cols-4">
+          <div className="mt-4 mesh grid-cols-2 lg:grid-cols-4">
             <KpiCard
               label="Briefs assembled"
               value={gate?.briefs_delivered}

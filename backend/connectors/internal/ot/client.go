@@ -11,6 +11,8 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -71,10 +73,11 @@ func NewPIWebAPIClient(baseURL, username, password string) *PIWebAPIClient {
 	}
 }
 
-// piSearchResult is the shape of a PI Web API search response
-type piSearchResult struct {
+// piItems is a PI Web API list of data servers or points
+type piItems struct {
 	Items []struct {
 		WebID string `json:"WebId"`
+		Name  string `json:"Name"`
 	} `json:"Items"`
 }
 
@@ -90,65 +93,76 @@ type piStreamRecorded struct {
 	Items []piStreamValue `json:"Items"`
 }
 
+// get reads one PI Web API address into out. step names it in the error, which never carries the address.
+func (c *PIWebAPIClient) get(ctx context.Context, step, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+	if err != nil {
+		return fmt.Errorf("PI %s request build: %w", step, scrubURL(err))
+	}
+	req.SetBasicAuth(c.Username, c.Password)
+	req.Header.Set("X-Requested-With", "kairos")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("PI %s request: %w", step, scrubURL(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("PI %s failed: HTTP %d", step, resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(out); err != nil {
+		return fmt.Errorf("PI %s decode: %w", step, err)
+	}
+	return nil
+}
+
+// findPoint returns the WebID of the point with exactly this name, on the first data server that has it.
+func (c *PIWebAPIClient) findPoint(ctx context.Context, tag string) (string, error) {
+	var servers piItems
+	if err := c.get(ctx, "server list", "/dataservers?selectedFields=Items.WebId", &servers); err != nil {
+		return "", err
+	}
+	var failed error
+	for _, server := range servers.Items {
+		var points piItems
+		path := fmt.Sprintf("/dataservers/%s/points?nameFilter=%s&selectedFields=Items.WebId;Items.Name",
+			url.PathEscape(server.WebID), url.QueryEscape(tag))
+		if err := c.get(ctx, "point search", path, &points); err != nil {
+			failed = err // a server can be listed that this account may not read
+			continue
+		}
+		for _, point := range points.Items {
+			if strings.EqualFold(point.Name, tag) { // a * in the tag is a wildcard to PI
+				return point.WebID, nil
+			}
+		}
+	}
+	if failed != nil {
+		return "", failed
+	}
+	return "", fmt.Errorf("PI tag not found: %q", tag)
+}
+
 func (c *PIWebAPIClient) Query(ctx context.Context, q TimeSeriesQuery) ([]TimeSeriesPoint, error) {
 	if c.BaseURL == "" {
 		return nil, fmt.Errorf("PI Web API not configured: set PI_WEBAPI_BASE_URL in .env")
 	}
-
-	// Step 1: resolve WebID from tag name
-	searchURL := fmt.Sprintf("%s/search?q=%s&scope=*&fields=WebId", c.BaseURL, url.QueryEscape(q.Tag))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, searchURL, nil)
+	webID, err := c.findPoint(ctx, q.Tag)
 	if err != nil {
-		return nil, fmt.Errorf("PI search request build: %w", err)
-	}
-	req.SetBasicAuth(c.Username, c.Password)
-	req.Header.Set("X-Requested-With", "kairos")
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("PI search request: %w", scrubURL(err))
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("PI search failed: HTTP %d", resp.StatusCode)
+		return nil, err
 	}
 
-	var searchResp piSearchResult
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(&searchResp); err != nil {
-		return nil, fmt.Errorf("PI search decode: %w", err)
-	}
-	if len(searchResp.Items) == 0 {
-		return nil, fmt.Errorf("PI tag not found: %q", q.Tag)
-	}
-	webID := searchResp.Items[0].WebID
-
-	// Step 2: query stream/recorded
-	streamURL := fmt.Sprintf("%s/streams/%s/recorded?startTime=%s&endTime=%s&maxCount=%d",
-		c.BaseURL, url.PathEscape(webID),
-		url.QueryEscape(q.From.UTC().Format(time.RFC3339)),
+	// Start after end: PI answers newest first, so a full window keeps its latest readings, not its oldest.
+	var streamResp piStreamRecorded
+	path := fmt.Sprintf("/streams/%s/recorded?startTime=%s&endTime=%s&maxCount=%d",
+		url.PathEscape(webID),
 		url.QueryEscape(q.To.UTC().Format(time.RFC3339)),
+		url.QueryEscape(q.From.UTC().Format(time.RFC3339)),
 		max(q.MaxPoints, 50),
 	)
-	req2, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("PI stream request build: %w", err)
+	if err := c.get(ctx, "stream", path, &streamResp); err != nil {
+		return nil, err
 	}
-	req2.SetBasicAuth(c.Username, c.Password)
-	req2.Header.Set("X-Requested-With", "kairos")
-
-	resp2, err := c.HTTPClient.Do(req2)
-	if err != nil {
-		return nil, fmt.Errorf("PI stream request: %w", scrubURL(err))
-	}
-	defer func() { _ = resp2.Body.Close() }()
-	if resp2.StatusCode >= 400 {
-		return nil, fmt.Errorf("PI stream failed: HTTP %d", resp2.StatusCode)
-	}
-
-	var streamResp piStreamRecorded
-	if err := json.NewDecoder(io.LimitReader(resp2.Body, maxBodyBytes)).Decode(&streamResp); err != nil {
-		return nil, fmt.Errorf("PI stream decode: %w", err)
-	}
+	slices.Reverse(streamResp.Items)
 
 	points := make([]TimeSeriesPoint, 0, len(streamResp.Items))
 	for _, item := range streamResp.Items {

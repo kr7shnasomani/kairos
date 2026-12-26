@@ -5,7 +5,7 @@
 // must not wrap themselves (bar-list.tsx/donut.tsx are the standalone,
 // self-wrapping variants and cannot sit in the ChartContainer plot slot).
 import { Bar, BarChart, Cell, LabelList, Legend, Pie, PieChart, Tooltip, XAxis, YAxis } from "recharts";
-import { AXIS, LEGEND, SERIES, TONE_VAR, type ChartTone } from "@/components/charts";
+import { AXIS, LEGEND, SERIES, TONE_VAR, TOOLTIP, type ChartTone } from "@/components/charts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
 import { fmtCompact, fmtNum } from "@/lib/format";
 
@@ -17,9 +17,10 @@ export interface CountRow {
 
 /** Horizontal bars — used for both the category ranking and the fixed
  *  days-overdue buckets (rows render in the order given, never re-sorted). */
-export function rankedBars(data: CountRow[], animate: boolean, title: string) {
+export function rankedBars(data: CountRow[], title: string) {
+  const rows = data.map((d) => ({ ...d, fill: d.tone ? TONE_VAR[d.tone] : SERIES[0] }));
   return (
-    <BarChart data={data} layout="vertical" margin={{ top: 0, right: 32, bottom: 0, left: 0 }} barCategoryGap="24%" accessibilityLayer title={title}>
+    <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 32, bottom: 0, left: 0 }} barCategoryGap="24%" accessibilityLayer aria-label={title}>
       <XAxis type="number" hide />
       <YAxis
         type="category"
@@ -28,11 +29,8 @@ export function rankedBars(data: CountRow[], animate: boolean, title: string) {
         {...AXIS}
         tickFormatter={(v: string) => (v.length > 24 ? `${v.slice(0, 23)}…` : v)}
       />
-      <Tooltip content={<ChartTooltip valueFormat={(v) => fmtNum(v)} />} cursor={{ fill: "var(--surface-2)" }} />
-      <Bar dataKey="value" name="Items" isAnimationActive={animate}>
-        {data.map((d) => (
-          <Cell key={d.label} fill={d.tone ? TONE_VAR[d.tone] : SERIES[0]} />
-        ))}
+      <Tooltip {...TOOLTIP} content={<ChartTooltip valueFormat={(v) => fmtNum(v)} />} />
+      <Bar dataKey="value" name="Items" isAnimationActive={false}>
         {/* The value axis is hidden, so each bar carries its count. */}
         <LabelList dataKey="value" position="right" className="tabular" style={{ fill: "var(--ink)", fontSize: 11, fontWeight: 600 }} />
       </Bar>
@@ -41,10 +39,10 @@ export function rankedBars(data: CountRow[], animate: boolean, title: string) {
 }
 
 /** Conflicts-vs-quarantine composition donut, grand total in the center. */
-export function mixDonut(data: CountRow[], animate: boolean, title: string) {
+export function mixDonut(data: CountRow[], title: string) {
   const total = data.reduce((s, d) => s + d.value, 0);
   return (
-    <PieChart accessibilityLayer title={title}>
+    <PieChart accessibilityLayer aria-label={title}>
       <Pie
         data={data}
         dataKey="value"
@@ -54,7 +52,7 @@ export function mixDonut(data: CountRow[], animate: boolean, title: string) {
         outerRadius={90}
         paddingAngle={2}
         stroke="none"
-        isAnimationActive={animate}
+        isAnimationActive={false}
         rootTabIndex={-1}
       >
         {data.map((d, i) => (
@@ -68,7 +66,7 @@ export function mixDonut(data: CountRow[], animate: boolean, title: string) {
         overdue
       </text>
       <Legend {...LEGEND} />
-      <Tooltip content={<ChartTooltip />} />
+      <Tooltip {...TOOLTIP} content={<ChartTooltip />} />
     </PieChart>
   );
 }

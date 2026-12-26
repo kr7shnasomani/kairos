@@ -69,3 +69,14 @@ describe("tables in the workspace", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+// The owner's rule: a status mark matches the square chrome. A radio button and the recording light stay round.
+describe("status marks", () => {
+  it("are square", () => {
+    const round = new Set(["/app/(app)/field/elicitation/[workOrderId]/page.tsx", "/components/voice-recorder.tsx"]);
+    const offenders = sources.flatMap(([f, src]) =>
+      [...src.matchAll(/["'`][^"'`\n]*(?<![\w-])size-(?:1|1\.5|2|2\.5|3)(?![\w.])[^"'`\n]*["'`]/g)].filter((m) => m[0].includes("rounded-full")).map((m) => `${f}: ${m[0]}`),
+    ).filter((o) => !round.has(o.slice(0, o.indexOf(": "))));
+    expect(offenders).toEqual([]);
+  });
+});

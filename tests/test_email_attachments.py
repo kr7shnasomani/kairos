@@ -260,6 +260,24 @@ async def test_the_document_page_gets_the_attachments_and_the_way_back_to_the_em
 
 async def test_a_broken_message_does_not_lose_the_rest_of_the_archive(monkeypatch):
     real = email_archive.message_from_bytes
-    monkeypatch.setattr(email_archive, "message_from_bytes", lambda raw: 1 / 0 if b"broken" in raw else real(raw))
+    monkeypatch.setattr(email_archive, "message_from_bytes", lambda raw, **k: 1 / 0 if b"broken" in raw else real(raw, **k))
     raw = b"From a 1\nSubject: broken\n\nx\n" + b"\nFrom b 2\n" + _mail("Still here.").as_bytes()
     assert "Still here." in (await OCRService().extract_text(raw, "application/mbox"))["text"]
+
+
+@pytest.mark.timeout(20)
+@pytest.mark.parametrize("raw", [
+    b"Content-Type: text/plain; charset=PunyCode_\n\n" + b"abc9" * 250_000,
+    b"Content-Type: text/plain; charset*=punycode''" + b"abc9" * 250_000 + b"\n\nx",
+    b"Content-Disposition: attachment; filename*=punycode''" + b"abc9" * 250_000 + b"\n\nx",
+    b"".join(b"H%d: \xc3\xa9\n" % i for i in range(80_000)) + b"\nx",
+], ids=["body charset", "coded charset", "coded file name", "many headers"])
+def test_a_crafted_email_cannot_hold_the_worker(raw):
+    """Each of these took minutes or hours, on a thread nothing can stop."""
+    read_email(b"Subject: Seal\n" + raw, str)
+
+
+def test_a_name_written_straight_in_utf8_is_readable():
+    raw = "Subject: Dichtung für P-101\nContent-Disposition: attachment; filename=\"Prüfung.pdf\"\n\nx".encode()
+    content = read_email(raw, str)
+    assert "Dichtung für P-101" in content.text and content.attachments[0].name == "Prüfung.pdf"

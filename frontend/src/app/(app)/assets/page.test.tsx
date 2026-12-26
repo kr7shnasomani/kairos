@@ -31,6 +31,12 @@ function respond(items: AssetSummary[]) {
   mocks.getAssets.mockResolvedValue({ data: { items, total: items.length, limit: 100, offset: 0 }, source: "live" });
 }
 
+/** The page, once its read has answered. */
+async function open() {
+  render(<AssetsPage />);
+  await screen.findByTestId("assets-workspace");
+}
+
 describe("AssetsPage", () => {
   afterEach(() => {
     cleanup();
@@ -40,7 +46,7 @@ describe("AssetsPage", () => {
   it("paginates a 10k registry to at most 25 rendered rows with class pills", async () => {
     respond(Array.from({ length: 10_000 }, (_, i) => asset(i)));
 
-    render(await AssetsPage());
+    await open();
 
     expect(document.querySelectorAll("tbody tr").length).toBeLessThanOrEqual(25);
     expect(screen.getByText(/Showing 1–25 of 10,000/)).toBeInTheDocument();
@@ -50,7 +56,7 @@ describe("AssetsPage", () => {
   it("shows open work orders and compliance gaps per asset, muting zeroes", async () => {
     respond([asset(1, { asset_id: "P-101", open_work_orders_count: 3, compliance_gap_count: 2 }), asset(2, { asset_id: "V-247" })]);
 
-    render(await AssetsPage());
+    await open();
 
     expect(screen.getByRole("columnheader", { name: /Open WOs/ })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /Compliance gaps/ })).toBeInTheDocument();
@@ -67,7 +73,7 @@ describe("AssetsPage", () => {
       asset(2, { asset_id: "V-247", name: "Isolation valve", equipment_class: "Valve" }),
     ]);
 
-    render(await AssetsPage());
+    await open();
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search assets" }), { target: { value: "valve" } });
     await waitFor(() => expect(screen.queryByText("Feed pump")).not.toBeInTheDocument());
@@ -81,7 +87,7 @@ describe("AssetsPage", () => {
   it("humanises equipment class rather than printing the raw key", async () => {
     respond([asset(1, { equipment_class: "he-3xx_series" })]);
 
-    render(await AssetsPage());
+    await open();
 
     expect(screen.queryByText(/he-3xx_series/)).not.toBeInTheDocument();
     expect(screen.getAllByText("HE-3xx series").length).toBeGreaterThan(0);
@@ -90,7 +96,7 @@ describe("AssetsPage", () => {
   it("renders the asset id as a link colour, not the brand accent", async () => {
     respond([asset(1, { asset_id: "HE-301" })]);
 
-    render(await AssetsPage());
+    await open();
 
     expect(screen.getByText("HE-301")).toHaveClass("text-link");
     expect(screen.getByText("HE-301")).not.toHaveClass("text-accent");
@@ -99,7 +105,7 @@ describe("AssetsPage", () => {
   it("separates the registered total from the per-class breakdown", async () => {
     respond([asset(1), asset(2, { equipment_class: "Valve" })]);
 
-    render(await AssetsPage());
+    await open();
 
     expect(screen.getByTestId("kpi-total")).toHaveTextContent("Registered assets");
     expect(screen.getByTestId("kpi-total")).toHaveTextContent("2");
@@ -109,14 +115,14 @@ describe("AssetsPage", () => {
   it("does not render a single-value Site column", async () => {
     respond([asset(1)]);
 
-    render(await AssetsPage());
+    await open();
 
     expect(screen.queryByRole("columnheader", { name: /^site$/i })).not.toBeInTheDocument();
   });
 
   it("shows the tailored empty state", async () => {
     respond([]);
-    render(await AssetsPage());
+    await open();
     expect(screen.getByText("No assets registered yet")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Register assets" })).toHaveAttribute("href", "/assets/register");
     // Register and identity confirmation are separate pages; register must not land on the review queues.
@@ -126,7 +132,7 @@ describe("AssetsPage", () => {
   // The only way out of a no-match search used to be a small "Clear" in the toolbar.
   it("offers Clear filters when nothing matches", async () => {
     respond([asset(1, { asset_id: "P-101" })]);
-    render(await AssetsPage());
+    await open();
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search assets" }), { target: { value: "zzz" } });
     expect(await screen.findByText("No assets match these filters.")).toBeInTheDocument();
@@ -140,7 +146,7 @@ describe("AssetsPage", () => {
       asset(1, { asset_id: "V-1", equipment_class: "pressure_vessel" }),
       asset(2, { asset_id: "P-1", equipment_class: "pump", criticality: "safety_critical" }),
     ]);
-    render(await AssetsPage());
+    await open();
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search assets" }), { target: { value: "pressure vessel" } });
     await waitFor(() => expect(screen.getByText("1 of 2 assets")).toBeInTheDocument());

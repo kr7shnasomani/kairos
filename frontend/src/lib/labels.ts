@@ -49,10 +49,9 @@ export function plural(count: number, singular: string, pluralForm?: string): st
 }
 
 
-/** A regulatory framework as people write it: `OISD_117` → "OISD-117", `ISO_45001` → "ISO 45001".
+/** A regulatory framework as people write it: `PNGRB_2023` → "PNGRB 2023", `OISD_117` → "OISD-117".
  *  One map for every compliance page; the hub said "ISO-45001" and the audit pack "ISO 45001". */
 export function frameworkLabel(fw: string | null | undefined): string {
   if (!fw) return "—";
-  const [body, num] = fw.split("_");
-  return num ? `${body}${body === "ISO" ? " " : "-"}${num}` : fw;
+  return fw.startsWith("OISD_") ? fw.replace("_", "-") : fw.replace(/_/g, " ");
 }

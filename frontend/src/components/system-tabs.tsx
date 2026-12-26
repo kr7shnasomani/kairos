@@ -37,6 +37,7 @@ export function SystemTabs() {
             <li key={t.href}>
               <Link
                 href={t.href}
+                prefetch
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "inline-flex min-h-11 items-center whitespace-nowrap border-b-2 px-3 text-body transition-colors",

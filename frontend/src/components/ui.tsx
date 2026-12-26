@@ -122,7 +122,7 @@ const TONE_STYLE: Record<Tone, string> = {
 };
 
 /** Status pill. A category (criticality, priority, severity, verification) is a tinted box with
- *  coloured text; its words carry the meaning, so it needs no dot. Pass `dot` only for live state
+ *  coloured text; its words carry the meaning, so it needs no dot. Pass `dot` (a small square) only for live state
  *  that can change while you look (service health, a breaker, an overdue item): a
  *  dot on every label made the dots mean nothing. */
 export function StatusBadge({
@@ -146,7 +146,7 @@ export function StatusBadge({
         TONE_STYLE[tone],
       )}
     >
-      {dot && <span className={cn("size-1.5 shrink-0 rounded-full bg-current", pulse && "animate-pulse")} aria-hidden="true" />}
+      {dot && <span className={cn("size-1.5 shrink-0 bg-current", pulse && "animate-pulse")} aria-hidden="true" />}
       {children}
     </span>
   );

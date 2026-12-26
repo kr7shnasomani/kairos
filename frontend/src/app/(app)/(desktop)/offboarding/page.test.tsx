@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getOffboardingList } from "@/lib/api";
 import OffboardingPage from "./page";
@@ -28,7 +28,8 @@ describe("OffboardingPage", () => {
   });
 
   it("renders a data-driven expert handover overview", async () => {
-    render(await OffboardingPage());
+    render(<OffboardingPage />);
+    await act(async () => {}); // its read answers
 
     expect(screen.getByTestId("offboarding-workspace")).toHaveClass("max-w-[1400px]");
     expect(screen.getByTestId("offboarding-summary")).toHaveTextContent(/2\s*programmes still capturing/);
@@ -52,7 +53,8 @@ describe("OffboardingPage", () => {
       source: "live",
     });
 
-    render(await OffboardingPage());
+    render(<OffboardingPage />);
+    await act(async () => {}); // its read answers
 
     expect(screen.getByTestId("offboarding-programme-P-email")).toHaveTextContent("resp_F001AE52@kairos.local");
     expect(screen.getByTestId("offboarding-programme-P-email")).toHaveTextContent(/Retires 21 Sept 2026, in 11 days/);

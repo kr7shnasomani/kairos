@@ -46,6 +46,7 @@ export function ActionModals({
   run: Run;
 }) {
   const id = item.item_id;
+  const rev = item.session_context?.rev as number | undefined;
   if (mode === "promote") {
     return (
       <Modal title="Promote to canonical graph" onClose={onClose}>
@@ -63,6 +64,7 @@ export function ActionModals({
                   // §4.1.1 ("documented maintenance procedures") in the audit pack.
                   document_type: "field_observation",
                   notes: notes || undefined,
+                  rev,
                 }),
               promoted,
               "Could not promote this input.",
@@ -115,7 +117,7 @@ export function ActionModals({
           onCancel={onClose}
           onSubmit={(wrong, note) =>
             run(
-              () => settleRecheck(id, wrong, note || undefined),
+              () => settleRecheck(id, wrong, note || undefined, rev),
               (reply) =>
                 !wrong.length
                   ? "Recheck settled. The brief was right."
