@@ -88,6 +88,8 @@ class CoverageService:
           AND coalesce(a.equipment_class, '') <> 'process_unit'
         OPTIONAL MATCH (a)-[k:KNOWLEDGE_EDGE]->(t)
           WHERE datetime(k.valid_from) <= datetime()
+            // Ten limits read from one manual do not make an asset better documented.
+            AND k.value IS NULL
             AND (k.valid_to IS NULL OR datetime(k.valid_to) > datetime())
         WITH a, collect(CASE WHEN k IS NULL THEN null ELSE {{
             edge_id: coalesce(k.edge_id, elementId(k)), rel: k.relationship_type, auth: k.authority_level,

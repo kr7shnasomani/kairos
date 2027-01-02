@@ -165,6 +165,7 @@ async def test_elasticsearch_document_indexed(admin_client):
     doc_id = await _ingest_and_wait(admin_client)
 
     es = Elasticsearch(_ES_URL)
+    es.indices.refresh(index=_ES_INDEX)  # a new document is findable a second later
     result = es.search(
         index=_ES_INDEX,
         query={"term": {"document_id": doc_id}},

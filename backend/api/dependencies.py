@@ -6,6 +6,7 @@ Provides shared clients as FastAPI dependencies (injected per-request or applica
 import asyncio
 import hashlib
 import hmac
+import math
 import os
 import time
 import uuid
@@ -530,6 +531,87 @@ async def showcase_read_fence(request: Request, settings: SettingsDep, db: DbDep
         return
     if await tenant.names_showcase_record(db, request.path_params):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+
+async def site_fence(request: Request, settings: SettingsDep, db: DbDep) -> None:
+    """Answer 404, for a read or a write, when the record named in the path belongs to another plant.
+
+    Conflicts, changes, review items and documents carry no site column, and none of their routes looked: an engineer of
+    one plant could read and decide another's. One check for all of them, so a new route is covered too.
+    """
+    named = [(table, request.path_params[p]) for p, table in tenant.SITED_BY_LINK.items() if p in request.path_params]
+    token = bearer_token(request) if named else None
+    user = await resolve_token(token, settings) if token else None
+    for table, key in named if user else []:
+        await same_plant(db, user, table, key)
+
+
+async def same_plant(db, user: dict, table: str, key: str) -> None:
+    """404 when this record belongs to another plant than the caller's. For a record that the body or the query names;
+    `site_fence` does it for every one in the path."""
+    if (pinned := site_scope(user, None)) is None:
+        return
+    site = await tenant.record_site(db, table, key)
+    if site and not tenant.on_visible_site(user, site, pinned):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+
+async def same_site_recipient(db, user: dict, recipient_id: str | None, site_id: str) -> None:
+    """Refuses an event that sends its brief to someone at another plant: it landed in their inbox, took one of their
+    six an hour, and a permit could be signed there. The connector and administrators may address anyone."""
+    tenant.guard_recipient(user, recipient_id)
+    if not recipient_id or recipient_id == user.get("user_id") or site_scope(user, None) is None:
+        return
+    elsewhere = HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The person this is for works at another site.")
+    # The event's own site, and no showcase site either: every plant reads what is sent there.
+    if recipient_id.startswith("site-"):  # the address everyone of a site reads
+        if recipient_id != f"site-{site_id}":
+            raise elsewhere
+        return
+    try:
+        uuid.UUID(recipient_id)
+        person = await asyncio.to_thread(lambda: db.auth.get_user_by_id(recipient_id).user)
+    except (ValueError, AuthApiError):  # a name from the source system, or an account that is gone: nobody to disturb
+        return
+    works_at = auth_metadata(person).get("site_id")
+    if works_at and works_at != site_id:
+        raise elsewhere
+
+
+def refuse_unstorable(value) -> None:
+    """422 for text no table can hold: a NUL, half a surrogate pair, or a number that is not one. Stored last, in the
+    audit row, it failed after the decision had taken effect. So for lists in lists in lists: stored, they could not be
+    read again, and the audit log answered with an error from then on."""
+    waiting = [(value, 0)]
+    while waiting:
+        item, depth = waiting.pop()
+        if depth > 20:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="The request is nested too deep.")
+        if isinstance(item, dict):
+            waiting += [(v, depth + 1) for pair in item.items() for v in pair]
+        elif isinstance(item, list):
+            waiting += [(v, depth + 1) for v in item]
+        elif (isinstance(item, str) and ("\x00" in item or any("\ud800" <= c <= "\udfff" for c in item))) or (
+            isinstance(item, float) and not math.isfinite(item)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="The request holds a character or a number that cannot be stored.",
+            )
+
+
+async def storable_text(request: Request) -> None:
+    """`refuse_unstorable` for the address and the body of every request, before the handler writes anything."""
+    refuse_unstorable([*request.path_params.values(), *(v for pair in request.query_params.multi_items() for v in pair)])
+    kind = request.headers.get("content-type", "").lower()
+    if "json" in kind and await request.body():
+        try:
+            body = await request.json()
+        except (ValueError, RecursionError):
+            return  # not JSON, or nested too deep to read: the handler says so
+        refuse_unstorable(body)
+    elif kind.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+        # A file's name is stored too.
+        refuse_unstorable([v if isinstance(v, str) else v.filename for v in (await request.form()).values()])
 
 
 # Actions a route spends from the demo budget, where one request makes several model calls. An RCA

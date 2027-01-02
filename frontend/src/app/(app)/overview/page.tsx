@@ -6,7 +6,7 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 import { AXIS, BAR_TOOLTIP, ChartCard, GRID, TONE_VAR } from "@/components/charts";
-import { Button, ButtonLink, KpiCard, PageHeader } from "@/components/ui";
+import { ButtonLink, KpiCard, PageHeader, ErrorState } from "@/components/ui";
 import type { Fetched } from "@/lib/api";
 import { getComplianceDashboard, getEventSummary, getEvents, getHealthDetailed, getPendingConflictTotal, getPendingQuarantineTotal, getPlantState, getSlaReport } from "@/lib/api";
 import { getMe } from "@/lib/auth";
@@ -87,9 +87,6 @@ const subscribePhone = (cb: () => void) => {
 
 /** A dropped request surfaces as a bare `TypeError` (Chrome "Failed to fetch", Firefox
  *  "NetworkError…", Safari "Load failed"); say what it means. Any other TypeError is a bug, shown as is. */
-const errorText = (e: Error) =>
-  e instanceof TypeError && /fetch|network|load failed/i.test(e.message) ? "Can't reach the server." : e.message;
-
 export default function ManagementPage() {
   // A partial failure is a live state with nulls, which has no `retry` of its own: refetch by key.
   const [reload, setReload] = useState(0);
@@ -149,11 +146,7 @@ export default function ManagementPage() {
       />
 
       {state.status === "error" ? (
-        <section data-testid="overview-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load the overview.</p>
-          <p className="mt-1 text-caption text-muted">{errorText(state.error)}</p>
-          <Button onClick={retry} className="mt-4">Retry</Button>
-        </section>
+        <ErrorState data-testid="overview-error" className="mt-6" title="Could not load the overview" error={state.error} onRetry={retry} />
       ) : (
         <>
           {/* KPI strip — deep-linked tiles; numbers count up as live data lands */}
@@ -171,7 +164,7 @@ export default function ManagementPage() {
               sub="Daily volume, last 14 days"
               height={180}
               loading={loading}
-              error={data !== null && trend === null && "Couldn't load the event counts."}
+              error={data !== null && trend === null && "Could not load the event counts"}
               onRetry={retry}
               empty={trend !== null && trend.every((b) => b.count === 0) && "No events in this window."}
             >

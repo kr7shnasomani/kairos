@@ -2,7 +2,7 @@
 
 import { Suspense, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Button, PageHeader, RefusalCard } from "@/components/ui";
+import { Button, PageHeader, RefusalCard, ErrorState } from "@/components/ui";
 import { errorStatus, getRcaPack } from "@/lib/api";
 import { nowMs } from "@/lib/utils";
 import { RCA_PRESETS } from "@/lib/rca";
@@ -182,11 +182,7 @@ function RcaWorkspace() {
 
       {/* The error pattern used across pages: a title, the detail, then the primary action. */}
       {failure && (
-        <section role="alert" className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t assemble the RCA pack.</p>
-          <p className="text-caption text-muted">{failure.message}</p>
-          {failure.retry && <Button variant="primary" onClick={() => assemble()}>Retry</Button>}
-        </section>
+        <ErrorState className="mt-6" title="Could not assemble the RCA pack" error={failure.message} onRetry={failure.retry ? () => assemble() : undefined} />
       )}
 
       {pack && <RcaResult pack={pack} />}

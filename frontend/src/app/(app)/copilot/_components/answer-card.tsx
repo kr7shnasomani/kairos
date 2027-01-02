@@ -4,8 +4,8 @@ import { useState } from "react";
 import { submitAnswerFeedback } from "@/lib/api";
 import { label } from "@/lib/labels";
 import { ViewFileLink } from "@/components/view-file-link";
-import { META_MODEL, disputedValues, type CopilotAnswer } from "@/lib/copilot";
-import { AuthorityBadge, ConfidenceMeter, RefusalCard, SourceChip, StatusBadge, Button, choiceClass } from "@/components/ui";
+import { META_MODEL, disputedValues, insteadOf, type CopilotAnswer } from "@/lib/copilot";
+import { AuthorityBadge, ConfidenceMeter, RefusalCard, SourceChip, StatusBadge, ErrorState, RetryButton, choiceClass } from "@/components/ui";
 import { cn, isFieldNote, providerName } from "@/lib/utils";
 
 import { Icon } from "@/components/icon";
@@ -32,9 +32,8 @@ export function provisionalText(raw: string): string {
 }
 
 export function Thinking({ reason }: { reason?: string | null } = {}) {
-  // py-3.5: the same first-line centre as an answer card's p-4 text, so the avatar lines up with it.
   return (
-    <div className="flex w-fit items-center gap-2 border border-line bg-surface px-4 py-3.5 text-body text-muted">
+    <div className="flex items-center gap-2 text-body text-muted">
       <Spinner className="size-4" />
       {reason ?? "Assembling evidence…"}
     </div>
@@ -46,14 +45,9 @@ export function Thinking({ reason }: { reason?: string | null } = {}) {
 /** No `onRetry` while another question is being answered: the button waits, as Send does. */
 export function AnswerError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div data-testid="copilot-answer-error" role="alert" className="rounded-xl border border-line bg-surface p-4">
-      <p className="flex items-center gap-2 text-body font-medium text-ink">
-        <Icon name="warning-circle" className="size-4 shrink-0 text-caution" />
-        No governed answer available.
-      </p>
-      <p className="mt-1 text-caption text-muted">{message}</p>
-      <Button variant="primary" onClick={onRetry} disabled={!onRetry} className="mt-3">Retry</Button>
-    </div>
+    <ErrorState data-testid="copilot-answer-error" size="row" title="No governed answer available" error={message}>
+      <RetryButton onClick={onRetry} disabled={!onRetry} />
+    </ErrorState>
   );
 }
 
@@ -61,6 +55,41 @@ const RATING_LABEL = { accurate: "Accurate", missing_context: "Missing context",
 
 /** Leftover Markdown the prompt forbids: headings and bold markers read as stray characters in plain text. */
 const plainAnswer = (text: string) => text.replace(/^#{1,6}\s+/gm, "").replace(/\*\*(.+?)\*\*/g, "$1");
+
+const ACTION = "inline-flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-label font-medium transition-colors sm:min-h-8";
+
+/** The answer as text to paste elsewhere, never without its warnings and the documents it rests on. */
+export function answerAsText(data: CopilotAnswer): string {
+  const low = data.confidence !== null && data.confidence < 0.7;
+  return [
+    ...(data.pending_moc?.length ? [disputedValues(data.pending_moc, "in this answer")] : []),
+    ...(data.old_values ?? []).map((v) => `${v.title} is out of date: ${label(v.parameter)} on ${v.asset_id} ${insteadOf(v)}.`),
+    ...(data.sources.some((s) => s.is_quarantine) ? ["Draws on unverified field input."] : []),
+    ...(low ? [`Low confidence (${Math.round(data.confidence! * 100)}%). Verify against the sources before acting.`] : []),
+    plainAnswer(data.answer ?? ""),
+    ...(data.uncertainty ? [`Caveat: ${data.uncertainty}`] : []),
+    ["Sources:", ...data.sources.map((s, i) => `${i + 1}. ${s.title && s.title !== s.document_id ? `${s.title} (${s.document_id})` : s.document_id}`)].join("\n"),
+  ].join("\n\n");
+}
+
+function CopyAnswer({ data }: { data: CopilotAnswer }) {
+  const [said, setSaid] = useState<"Copy" | "Copied" | "Not copied">("Copy");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(answerAsText(data));
+      setSaid("Copied");
+    } catch {
+      setSaid("Not copied"); // the browser blocks the clipboard on an insecure page or without permission
+    }
+    setTimeout(() => setSaid("Copy"), 2000);
+  }
+  return (
+    <button type="button" onClick={() => void copy()} className={cn(ACTION, choiceClass(false))}>
+      <Icon name={said === "Copied" ? "check" : "copy"} className="size-3.5" />
+      <span aria-live="polite">{said}</span>
+    </button>
+  );
+}
 
 export function Answer({ data, query = "", streaming, onRetry }: {
   data: CopilotAnswer;
@@ -119,12 +148,12 @@ export function Answer({ data, query = "", streaming, onRetry }: {
 
   if (isMeta) {
     return (
-      <div className="space-y-3 rounded-2xl rounded-bl-sm border border-line bg-surface-2 p-4">
+      <div className="space-y-3">
         <div className="flex items-center gap-2">
           <StatusBadge tone="neutral">About Kairos</StatusBadge>
           <span className="text-caption text-muted">Not a knowledge answer, no sources cited</span>
         </div>
-        <div className="space-y-2 text-sm leading-relaxed text-ink">
+        <div className="space-y-2 text-subtitle leading-relaxed text-ink">
           {(data.answer ?? "").split("\n").map((line, i) =>
             line.trim() === "" ? null : (
               <p key={i} className={line.startsWith("**") ? "font-semibold text-ink" : "text-pretty"}>
@@ -138,8 +167,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
   }
 
   return (
-    // A refusal is its own card: wrapped in the answer card it was a card in a card.
-    <div className={cn("space-y-3.5", !refused && "rounded-2xl rounded-bl-sm border border-line bg-surface p-4")}>
+    <div className="space-y-4">
       {/* Pending-MoC banner. Architecture Layer 7 / Flow C: while an engineering conflict is in
           the MoC queue the canonical graph is deliberately NOT updated, so this answer may be
           reporting a value that is under formal dispute. Rendered ABOVE the answer — after it,
@@ -160,6 +188,25 @@ export function Answer({ data, query = "", streaming, onRetry }: {
             ))}
           </ul>
         </div>
+      )}
+
+      {/* The change is decided, but a paper this answer rests on still prints the old value. Above the answer, like the banner above. */}
+      {data.old_values && data.old_values.length > 0 && (
+        <div role="alert" data-testid="old-values-banner" className="rounded-lg border border-[color-mix(in_srgb,var(--caution)_45%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_10%,var(--surface))] px-3 py-2.5 text-caption text-caution">
+          <p className="font-semibold">A source of this answer still gives a value that has been {data.old_values.some((v) => v.refused) ? "replaced or refused" : "replaced"}.</p>
+          <ul className="mt-1.5 space-y-0.5">
+            {data.old_values.map((v) => (
+              <li key={`${v.document_id}-${v.asset_id}-${v.parameter}-${v.old_value}`} className="[overflow-wrap:anywhere]">
+                {v.title}: {label(v.parameter)} on <span className="tabular">{v.asset_id}</span> {insteadOf(v)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {data.old_values === null && (
+        <p data-testid="old-values-unchecked" className="text-caption text-muted">
+          Could not check whether these sources still give a value that has been replaced.
+        </p>
       )}
 
       {/* Quarantine dependency banner */}
@@ -186,7 +233,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
            claim would be most dangerous. */
         streaming ? (
           <div aria-live="polite" aria-busy="true">
-            <p className="whitespace-pre-wrap text-body text-ink/85">
+            <p className="whitespace-pre-wrap text-subtitle leading-relaxed text-ink/85">
               {provisionalText(streaming)}
               <span className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-accent align-baseline" aria-hidden="true" />
             </p>
@@ -209,7 +256,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
            the score in its own colour; a second amber score badge said it twice in two tones). */
         <div className="rounded-lg border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_6%,var(--surface))] p-3.5">
           {SYNTHESIS_ENABLED && data.answer && (
-            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink text-pretty">{plainAnswer(data.answer)}</p>
+            <p className="whitespace-pre-wrap break-words text-subtitle leading-relaxed text-ink text-pretty">{plainAnswer(data.answer)}</p>
           )}
           {data.uncertainty && <p className="mt-2 text-caption leading-relaxed text-muted"><span className="font-semibold text-ink">Caveat:</span> {data.uncertainty}</p>}
           <p className="mt-2 border-t border-[color-mix(in_srgb,var(--caution)_20%,var(--line))] pt-2 text-caption leading-relaxed text-muted">
@@ -223,11 +270,11 @@ export function Answer({ data, query = "", streaming, onRetry }: {
           <p className="mt-1 text-caption text-muted">
             {data.message || "The model returned nothing for this question. The retrieved sources are listed below."}
           </p>
-          {data.rate_limited && <Button variant="primary" onClick={onRetry} disabled={!onRetry} className="mt-3">Retry</Button>}
+          {data.rate_limited && <RetryButton onClick={onRetry} disabled={!onRetry} className="mt-3" />}
         </div>
       ) : SYNTHESIS_ENABLED ? (
         <div className="space-y-2">
-          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-ink text-pretty">{plainAnswer(data.answer ?? "")}</p>
+          <p className="whitespace-pre-wrap break-words text-subtitle leading-relaxed text-ink text-pretty">{plainAnswer(data.answer ?? "")}</p>
           {/* The model's caveat sits with the answer it qualifies, not below the sources. */}
           {data.uncertainty && <p className="text-caption leading-relaxed text-muted"><span className="font-semibold text-ink">Caveat:</span> {data.uncertainty}</p>}
         </div>
@@ -245,8 +292,7 @@ export function Answer({ data, query = "", streaming, onRetry }: {
           without this gate the source cards appeared first and the answer visibly caught up
           to them afterward. */}
       {!data.is_synthesizing && data.sources.length > 0 && (
-        // Under a refusal there is no answer card around it, so it brings its own.
-        <div className={cn(refused && (sourcesOpen ? "border border-line bg-surface px-4 pb-4 pt-1" : "border border-line bg-surface px-4 py-1"))}>
+        <div className="border-t border-line pt-1">
           <button
             type="button"
             onClick={() => setSourcesChoice(!sourcesOpen)}
@@ -298,32 +344,28 @@ export function Answer({ data, query = "", streaming, onRetry }: {
       {/* Footer: confidence meter + model + feedback. Not shown when no answer was written:
           there is no confidence to report and nothing to rate. */}
       {!refused && !unsourced && !data.is_synthesizing && !!data.answer && (
-        <div className="space-y-2.5 border-t border-line pt-3">
-          <ConfidenceMeter value={data.confidence} />
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-label text-muted">
-            {data.model && (
-              <span className="min-w-0 basis-full sm:basis-auto" title={`Answered by ${providerName(data.model)}`}>{providerName(data.model)}</span>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <CopyAnswer data={data} />
+            {(["accurate", "missing_context", "incorrect"] as const).map((r) => (
+              <button
+                key={r}
+                onClick={() => void rate(r)}
+                aria-pressed={feedback === r}
+                className={cn(ACTION, choiceClass(feedback === r))}
+              >
+                {RATING_LABEL[r]}
+              </button>
+            ))}
+            {feedbackFailed && (
+              <span role="status" className="text-label text-caution">
+                Rating not saved
+              </span>
             )}
-            <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
-              {feedbackFailed && (
-                <span role="status" className="text-label text-caution">
-                  Rating not saved
-                </span>
-              )}
-              {(["accurate", "missing_context", "incorrect"] as const).map((r) => (
-                <button
-                  key={r}
-                  onClick={() => void rate(r)}
-                  aria-pressed={feedback === r}
-                  className={cn(
-                    "min-h-11 whitespace-nowrap rounded-md border px-2.5 py-1 text-label font-medium transition-colors sm:min-h-8",
-                    choiceClass(feedback === r),
-                  )}
-                >
-                  {RATING_LABEL[r]}
-                </button>
-              ))}
-            </div>
+          </div>
+          <div className="space-y-1 text-label text-muted sm:w-60">
+            <ConfidenceMeter value={data.confidence} />
+            {data.model && <p title={`Answered by ${providerName(data.model)}`}>{providerName(data.model)}</p>}
           </div>
         </div>
       )}

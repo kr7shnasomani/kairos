@@ -4,11 +4,11 @@
 // The report never writes: with TIMESTAMP_DRIFT_ENFORCE on, conflicts are opened at ingest only.
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
+import { DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink, ErrorState } from "@/components/ui";
 import { getTimestampDrift, type DriftItem } from "@/lib/api";
 import { fmtRelTime } from "@/lib/format";
 import { useFetch } from "@/lib/use-fetch";
-import { plainError, triggerLabel } from "@/lib/utils";
+import { triggerLabel } from "@/lib/utils";
 
 type Row = DriftItem & Record<string, unknown>;
 
@@ -65,11 +65,7 @@ export default function TimestampDriftPage() {
       />
 
       {state.status === "error" ? (
-        <section className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load the drift report.</p>
-          <p className="mt-1 text-caption text-muted">{plainError(state.error)}</p>
-          <Button className="mt-4" onClick={state.retry}>Retry</Button>
-        </section>
+        <ErrorState className="mt-6" title="Could not load the drift report" error={state.error} onRetry={state.retry} />
       ) : (
         <>
           <div className="mt-5 mesh grid-cols-2 lg:grid-cols-4">

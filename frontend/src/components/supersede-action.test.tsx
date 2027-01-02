@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ingestDocument, supersedeDocument } from "@/lib/api";
+import { getDocumentStatus, ingestDocument, supersedeDocument } from "@/lib/api";
+import type { DocumentPipelineStage } from "@/lib/types";
 import { SupersedeAction } from "./supersede-action";
 
-vi.mock("@/lib/api", () => ({ ingestDocument: vi.fn(), supersedeDocument: vi.fn() }));
+vi.mock("@/lib/api", () => ({ getDocumentStatus: vi.fn(), ingestDocument: vi.fn(), supersedeDocument: vi.fn() }));
 vi.mock("@/components/use-role", () => ({
   useIsDemo: () => false,
   visibleTo: (roles: string[], role: string) => role === "demo" || roles.includes(role),
@@ -23,7 +24,11 @@ function submitReplacement() {
 }
 
 describe("SupersedeAction", () => {
-  beforeEach(() => vi.mocked(supersedeDocument).mockResolvedValue({ status: "superseded", old_document_id: "DOC-OLD", new_document_id: "DOC-NEW", moc_required: false, moc_id: null }));
+  const read = (stage: DocumentPipelineStage) => ({ data: { document_id: "DOC-NEW", stage, updated_at: "" }, source: "live" as const });
+  beforeEach(() => {
+    vi.mocked(supersedeDocument).mockResolvedValue({ status: "superseded", old_document_id: "DOC-OLD", new_document_id: "DOC-NEW", moc_required: false, moc_id: null });
+    vi.mocked(getDocumentStatus).mockResolvedValue(read("complete"));
+  });
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
@@ -41,6 +46,29 @@ describe("SupersedeAction", () => {
     const fd = vi.mocked(ingestDocument).mock.calls[0][0];
     expect(fd.get("asset_id")).toBe("HE-301");
     expect(await screen.findByText("DOC-NEW")).toBeInTheDocument();
+  });
+
+  it("waits until the replacement is read, and closing the dialog stops it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(ingestDocument).mockResolvedValue({ status: "accepted", document_id: "DOC-NEW", sha256: "x", message: "" });
+    vi.mocked(getDocumentStatus).mockResolvedValueOnce(read("ner")).mockRejectedValueOnce(new Error("HTTP 500"));
+    render(<SupersedeAction documentId="DOC-OLD" />);
+    submitReplacement();
+    expect(await screen.findByRole("button", { name: "Reading the replacement…" })).toBeDisabled();
+    expect(supersedeDocument).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(supersedeDocument).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    vi.mocked(getDocumentStatus).mockResolvedValue(read("ner"));
+    render(<SupersedeAction documentId="DOC-OLD" />);
+    submitReplacement();
+    await screen.findByRole("button", { name: "Reading the replacement…" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    vi.mocked(getDocumentStatus).mockResolvedValue(read("complete"));
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(supersedeDocument).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 
   it("refuses an identical file instead of superseding a document with itself", async () => {
@@ -64,7 +92,7 @@ describe("SupersedeAction", () => {
 
     expect(await screen.findByText(/Awaiting MoC approval/)).toBeInTheDocument();
     // Who the API lets approve: a reliability engineer was named here and refused there.
-    expect(screen.getByText(/must be approved by an engineer or admin/)).toBeInTheDocument();
+    expect(screen.getByText(/by an engineer or admin who neither asked for it nor uploaded the replacement/)).toBeInTheDocument();
     expect(screen.getByText("MOC-AB12CD34")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "the MoC page" })).toHaveAttribute("href", "/governance/moc/MOC-AB12CD34");
     expect(screen.queryByText(/superseded\.$/)).not.toBeInTheDocument();

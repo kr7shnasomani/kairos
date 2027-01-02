@@ -5,9 +5,10 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { MocItem } from "@/lib/types";
 import { getMocList } from "@/lib/api";
+import { label } from "@/lib/labels";
 import { useFetch } from "@/lib/use-fetch";
 import { capitalize, relativeTime } from "@/lib/utils";
-import { Button, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
+import { DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink, ErrorState } from "@/components/ui";
 import { MOC_STATUS } from "../_components/moc-status";
 
 /** MocItem re-mapped so it satisfies DataTable's Record constraint. */
@@ -34,7 +35,7 @@ const COLUMNS: TableColumn<MocRow>[] = [
       return (
         <span className="block min-w-0">
           <span className="block truncate font-medium text-ink" title={r.description ?? undefined}>
-            {r.parameter ? capitalize(r.parameter.replace(/_/g, " ")) : (r.description ?? "No description recorded")}
+            {r.parameter ? label(r.parameter) : (r.description ?? "No description recorded")}
           </span>
           {a != null && b != null && <span className="tabular block truncate text-label text-muted">{String(a)} vs {String(b)}</span>}
         </span>
@@ -117,10 +118,7 @@ export default function MocListPage() {
 
       <section data-testid="moc-register" className="mt-4">
         {state.status === "error" ? (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-10 text-center">
-            <p className="text-body text-muted">Could not load the change register.</p>
-            <Button variant="primary" onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState title="Could not load the change register" error={state.error} onRetry={state.retry} />
         ) : (
           <DataTable<MocRow>
             key={statusFilter}

@@ -88,14 +88,14 @@ describe("OffboardingSessionPage", () => {
 
     vi.mocked(getOffboarding).mockRejectedValueOnce(new TypeError("Failed to fetch"));
     render(<OffboardingSessionPage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the programme");
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   it("says when the questions fail to load instead of showing an empty ready session", async () => {
     vi.mocked(getOffboardingQuestions).mockRejectedValueOnce(new TypeError("Failed to fetch"));
     render(<OffboardingSessionPage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("questions for session 2 could not be loaded");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the questions for session 2");
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 

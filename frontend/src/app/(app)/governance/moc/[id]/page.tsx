@@ -7,14 +7,16 @@ import { useState } from "react";
 import { useParams } from "next/navigation";
 import type { MocItem } from "@/lib/types";
 import { getMoc, isNotFound, approveMoc, rejectMoc } from "@/lib/api";
+import { label } from "@/lib/labels";
 import { useFetch } from "@/lib/use-fetch";
 import { capitalize, plainError, relativeTime } from "@/lib/utils";
-import { Button, ButtonLink, Modal, NotFoundState, PageHeader, StatusBadge, BackLink } from "@/components/ui";
+import { Button, ButtonLink, Modal, NotFoundState, PageHeader, StatusBadge, BackLink, ErrorState } from "@/components/ui";
 import { Panel } from "@/components/ui-card";
 import { useIsDemo, useRole, visibleTo } from "@/components/use-role";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { BlastRadiusPanel } from "@/components/lazy";
 import { SourceCard } from "../../_components/source-card";
+import { StillStatedPanel } from "../../_components/still-stated-panel";
 import { MOC_STATUS } from "../../_components/moc-status";
 import { DraftedChange } from "./_components/drafted-change";
 
@@ -80,11 +82,7 @@ export default function MocDetailPage() {
         {state.status !== "error" || isNotFound(state.error) ? (
           <div className="mt-6"><NotFoundState as="h1" what="MoC case" id={id} back={{ label: "Back to the MoC queue", href: "/governance/moc" }} /></div>
         ) : (
-          <div className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-              <p className="text-body font-medium text-ink">Couldn&apos;t load this MoC case.</p>
-              <p className="mt-1 text-caption text-muted">Live data is unavailable.</p>
-              <Button className="mt-4" onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState as="h1" className="mt-6" title="Could not load this MoC case" error={state.error} onRetry={state.retry} />
         )}
       </div>
     );
@@ -104,7 +102,7 @@ export default function MocDetailPage() {
   const canReject = canDecide || mine;
   const rejectLabel = mine && !isDemo ? "Withdraw" : "Reject";
   const status = MOC_STATUS[moc.status] ?? { tone: "caution" as const, label: capitalize(moc.status) };
-  const subject = moc.parameter ? capitalize(moc.parameter.replace(/_/g, " ")) : moc.description;
+  const subject = moc.parameter ? label(moc.parameter) : moc.description;
   const supersession = moc.kind === "supersession";
   const hasSources = Boolean(moc.source_a?.document_id || moc.source_a?.value || moc.source_b?.document_id || moc.source_b?.value);
 
@@ -134,9 +132,11 @@ export default function MocDetailPage() {
         <div data-testid="moc-evidence" className="min-w-0 space-y-4">
           {hasSources && (
             <Panel title={supersession ? "Documents" : "Conflicting sources"}>
-              <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-                <SourceCard label={supersession ? "Old document" : "Source A"} source={moc.source_a ?? {}} authority={moc.authority_a} />
-                <SourceCard label={supersession ? "New document" : "Source B"} source={moc.source_b ?? {}} authority={moc.authority_b} />
+              <div className="@container">
+                <div className="grid divide-y divide-line @md:grid-cols-2 @md:divide-x @md:divide-y-0">
+                  <SourceCard label={supersession ? "Old document" : "Source A"} source={moc.source_a ?? {}} authority={moc.authority_a} />
+                  <SourceCard label={supersession ? "New document" : "Source B"} source={moc.source_b ?? {}} authority={moc.authority_b} />
+                </div>
               </div>
             </Panel>
           )}
@@ -147,6 +147,8 @@ export default function MocDetailPage() {
               <p className="p-4 text-body leading-relaxed text-ink sm:px-5">{moc.draft_content}</p>
             </Panel>
           )}
+
+          {moc.still_stated && moc.status !== "rejected" && <StillStatedPanel stated={moc.still_stated} />}
 
           <DraftedChange mocId={moc.moc_id} draft={moc.draft} generatedAt={moc.draft_generated_at} canDraft={isPending} />
 
@@ -232,7 +234,7 @@ export default function MocDetailPage() {
             </p>
             <div className="flex items-center gap-2">
               <Button variant="primary" onClick={handleApprove}>Approve</Button>
-              <Button variant="ghost" onClick={() => setConfirming(false)}>Cancel</Button>
+              <Button variant="cancel" onClick={() => setConfirming(false)}>Cancel</Button>
             </div>
           </div>
         </Modal>
@@ -257,7 +259,7 @@ export default function MocDetailPage() {
             </label>
             <div className="flex items-center gap-2">
               <Button variant="danger" type="submit" disabled={busy || !reason.trim()}>{busy ? "Saving…" : `${rejectLabel} change`}</Button>
-              <Button variant="ghost" type="button" onClick={() => setRejecting(false)}>Cancel</Button>
+              <Button variant="cancel" type="button" onClick={() => setRejecting(false)}>Cancel</Button>
             </div>
           </form>
         </Modal>

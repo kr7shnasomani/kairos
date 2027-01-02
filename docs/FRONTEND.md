@@ -36,11 +36,11 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 |---|---|
 | `/briefs` | A person's briefs, grouped by priority. "Waiting for You" above them lists a reviewer's questions and interviews about finished jobs |
 | `/briefs/saved`, `/assets/saved` | The brief or asset kept on this device, for reading without a signal. The service worker opens them; nothing links to them |
-| `/briefs/[id]` | One brief: acknowledge it, countersign a permit, rate it, record what happened on the job |
+| `/briefs/[id]` | One brief: acknowledge it, countersign a permit, rate it, record what happened on the job. When the permit was changed since, it cannot be signed and a notice opens the newer brief |
 | `/copilot` | Ask a question, get an answer with sources, rate it |
 | `/assets` | The equipment list, with open work orders and compliance gaps |
 | `/assets/[id]` | One piece of equipment (labelled "Real public record" when it is a real plant's): what is known, other names, place in the plant, a search within it |
-| `/assets/register` | Add one, or many from a CSV file |
+| `/assets/register` | Add one, or many from a CSV file, in any style Excel saves. Every row that was not stored is named with its line and the reason, and so is a parent that is not registered, a name that was taken and an asset written almost like another |
 | `/assets/bootstrap` | Confirm equipment and names found by the system |
 | `/events` | All events, with filters and a 14-day chart, and forms to send one |
 | `/events/[id]` | One event: its brief, related events, acknowledge it |
@@ -64,7 +64,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | Address | What it is for |
 |---|---|
 | `/documents` | The vault, 100 a page |
-| `/documents/[id]` | One document: where it was published when it is a real plant's public record, its versions, what was read from it, its attachments when it is an e-mail, replace it, export it without personal data, release or reject a poor scan. An approved field note opens here too, with its words |
+| `/documents/[id]` | One document: where it was published when it is a real plant's public record, its versions, what was read from it, its attachments when it is an e-mail, replace it, export it without personal data, release or reject a poor scan. It says when the document still gives a value that has been replaced. An approved field note opens here too, with its words |
 | `/documents/[id]/topology` | Check a drawing, part by part |
 | `/documents/ingest` | Upload, and follow the processing. It stops asking after 5 minutes and offers "Check again" |
 | `/documents/compare` | Two documents side by side |
@@ -80,7 +80,7 @@ Next.js 16 (App Router), React 19, Tailwind CSS 4, strict TypeScript.
 | `/compliance/nonconformance` | Conflicts, failed inspections and disputes in one list |
 | `/audit` | Who did what, with export |
 | `/governance` | Links to the pages below |
-| `/governance/conflicts`, `/governance/conflicts/[id]` | Documents that disagree, and settling them |
+| `/governance/conflicts`, `/governance/conflicts/[id]` | Documents that disagree, settling them, and the documents that still give the old value |
 | `/governance/quarantine` | Facts waiting for a person. `?type=` opens one kind |
 | `/governance/moc`, `/governance/moc/[id]` | Changes waiting for approval, with the drafted wording. Approve one, or reject it with a reason |
 | `/governance/sla` | What is past its due date |
@@ -136,6 +136,7 @@ const state = useFetch(() => getAuditSummary(entityId), [entityId], "audit-summa
 
 A few more choices that look odd without the reason:
 
+- **What could not load is drawn by `ErrorState`** (`components/ui.tsx`), never by a page itself: what failed ("Could not load the …"), why, the error code apart, and one Retry. `size` is `page`, `panel` or `row`. A `403` shows a lock and no Retry, because trying again cannot help. A missing record is `NotFoundState`. `ui-error-state.test.tsx` fails when a page writes its own.
 - **When a write fails, show the reason the API gave** (`plainError` in `lib/utils.ts`). "Check your connection" is only for a lost connection.
 - **On `restart`, throw away the text so far.** Another model is answering, and the two must not be joined.
 - **`submitAnswerFeedback()` returns `false` and does not throw.** A rating that fails must not cover the answer.
@@ -196,13 +197,14 @@ few the demo cannot use.
   - A button: its fill colour (`Button`, `fill-hover`). A choice among boxes: `choiceClass`, which previews the chosen fill.
   - An icon control, menu item, tab or column sorter: `hover:bg-surface-2`, `hover:text-ink` or both.
   - Something that does nothing when clicked: no hover. Nothing scales, slides or changes only its border; `lp-card` is the landing page's.
-- **Buttons** are `Button` or `ButtonLink`. Never build one by hand, and never give one its own height: they are 36 px, and smaller beside a page title (32 px, 28 px on a phone, 24 px on a record page), so the title stays the largest thing in its row. On a touch screen the tap area reaches 44 px past the box; the box itself does not grow. On hover they only change colour; nothing slides.
+- **Buttons** are `Button` or `ButtonLink`. Cancel and Close are the `cancel` variant, grey, so they stand out on a white dialog. Never build one by hand, and never give one its own height: they are 36 px, and smaller beside a page title (32 px, 28 px on a phone, 24 px on a record page), so the title stays the largest thing in its row. On a touch screen the tap area reaches 44 px past the box; the box itself does not grow. On hover they only change colour; nothing slides.
 - **Page titles** are short names in Title Case. Its sidebar section's icon sits left of it. An "i" at the top right opens two sentences that say what the page is for; a record's own facts and any warning stay on the page.
 - **Everything scales together.** Text, padding, controls and column widths are multiples of one CSS length, `--u`: 1 px on a phone (13 px body text, the smallest that stays readable) up to 1.125 px on a window of 1600 px or more. Page titles and KPI numbers run from 28 to 44 px. The sidebar keeps its size. A table with too little room hides its least important columns or scrolls inside its box; it never cuts a cell.
 - **Nothing but a top-level page title sits on the page grey**, together with its buttons, filters, the back link and the Health and Settings tabs. All other text is on a white surface:
   a section with a heading is a `Panel` (`components/ui-card.tsx`), a lone note is a `Card`, a table's title goes in its `toolbar`, its count only in the footer of a paged table, and a record's own page
   (brief, asset, event, document, conflict, MoC) puts its title, facts and badges in one white card. [`e2e-sweep.md`](./e2e-sweep.md#on-every-page) has the browser check.
 - **Say a number once.** A count on a filter tab is not also a tile above it, and a card does not repeat the KPI row. Example text in a field takes its grey from `globals.css`; never set it on the field.
+- **The Copilot reads like a page, not like a messenger.** A question is a small box on the right, a reply is one white card across the column, and neither has a picture: the side says who is speaking, and a hidden heading says it to a screen reader. In the card, under the reply, come its sources, then one row: Copy (with the warnings and the sources), the ratings, the confidence and the model.
 - **Write with commas**, not with `·`.
 - **`StatusBadge` has a dot, drawn as a small square, only for something live**, like a service or an overdue item. A label such as priority has none, and a row that has the badge has no second dot by its name.
 - **Corners are square.** All radius tokens are 0.

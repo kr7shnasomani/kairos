@@ -6,11 +6,11 @@
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { ChartContainer } from "@/components/charts";
-import { Button, DataTable, EmptyState, FilterTabs, KpiCard, PageHeader, BackLink } from "@/components/ui";
+import { DataTable, EmptyState, FilterTabs, KpiCard, PageHeader, BackLink, ErrorState } from "@/components/ui";
 import { getSlaReport } from "@/lib/api";
 import { fmtRelTime } from "@/lib/format";
 import { useFetch } from "@/lib/use-fetch";
-import { nowMs, plainError } from "@/lib/utils";
+import { nowMs } from "@/lib/utils";
 import { buildRows, COLUMNS, type SlaRow } from "./_components/columns";
 import { mixDonut, rankedBars, type CountRow } from "./_components/plots";
 
@@ -91,11 +91,7 @@ export default function SlaPage() {
       />
 
       {state.status === "error" ? (
-        <section data-testid="sla-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load the SLA report.</p>
-          <p className="mt-1 text-caption text-muted">{plainError(state.error)}</p>
-          <Button className="mt-4" onClick={state.retry}>Retry</Button>
-        </section>
+        <ErrorState data-testid="sla-error" className="mt-6" title="Could not load the SLA report" error={state.error} onRetry={state.retry} />
       ) : (
       <>
       {/* KPI strip — overdue tones flip to verified at zero */}

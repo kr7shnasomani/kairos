@@ -2,12 +2,12 @@
 
 // Voice-note capture for one work order, linked from the work order's event and its brief.
 import { useParams } from "next/navigation";
-import { Button, ButtonLink, NotFoundState, PageHeader } from "@/components/ui";
+import { ButtonLink, NotFoundState, PageHeader, ErrorState } from "@/components/ui";
 import { VoiceNoteCapture } from "@/components/voice-note-capture";
 import { useIsDemo } from "@/components/use-role";
 import { errorStatus, getVoiceTarget, isNotFound } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { decodeSegment, plainError } from "@/lib/utils";
+import { decodeSegment } from "@/lib/utils";
 import { Skeleton } from "@/components/skeleton";
 
 export default function VoicePage() {
@@ -38,10 +38,7 @@ export default function VoicePage() {
     );
   } else if (state.status === "error") {
     body = (
-      <div className="flex flex-col items-center gap-3 py-8 text-center">
-        <p role="alert" className="text-body text-muted">{plainError(state.error)}</p>
-        <Button onClick={state.retry}>Retry</Button>
-      </div>
+      <ErrorState size="panel" title="Could not load this work order" error={state.error} onRetry={state.retry} />
     );
   } else if (isDemo && !state.data.asset_id.startsWith("DEMO-")) {
     // The API fences demo writes to the showcase plant; say so instead of offering a recorder it refuses.

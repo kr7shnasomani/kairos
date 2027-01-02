@@ -3,6 +3,8 @@
 Pure logic: _fuse/_better/_edge_snippet take plain lists, no services required.
 """
 
+import pytest
+
 from api.models.document import SearchResult
 from api.services.search_service import SearchService
 
@@ -102,3 +104,34 @@ def test_a_long_document_counts_once_per_source():
     # Third document, third rank: ten chunks of one document do not push the next one down either.
     alone = svc._fuse([[_r("A", method="semantic"), _r("B", method="semantic"), _r("DOC-THIRD", method="semantic")]], limit=10)
     assert out[2].relevance_score == alone[2].relevance_score
+
+
+@pytest.mark.parametrize(("es_down", "qdrant_down", "answer"), [(True, True, 503), (True, False, 503), (False, True, 503), (False, False, [])])
+async def test_nothing_found_is_only_said_when_both_searches_looked(es_down, qdrant_down, answer):
+    """With the store down the search said "nothing on file"."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from api.services.search_service import SearchService
+
+    def source(down):
+        async def search(*_a, **_k):
+            if down:
+                raise ConnectionError("down")
+            return []
+        return SimpleNamespace(search=search, include_demo=False)
+
+    async def nothing(*_a, **_k):
+        return []
+
+    svc = object.__new__(SearchService)
+    svc.engine, svc.vector, svc.db = source(es_down), source(qdrant_down), None
+    svc.llm, svc.confirmed_aliases = SimpleNamespace(embed=nothing), nothing
+    svc.settings = SimpleNamespace(QDRANT_COLLECTION_DOCUMENTS="d", QDRANT_COLLECTION_KNOWLEDGE="k", QDRANT_COLLECTION_QUARANTINE="q")
+    if answer == []:
+        assert await svc.hybrid_search("seal leak", "d", None, 5, False, None, 10) == []
+        return
+    with pytest.raises(HTTPException) as said:
+        await svc.hybrid_search("seal leak", "d", None, 5, False, None, 10)
+    assert said.value.status_code == answer

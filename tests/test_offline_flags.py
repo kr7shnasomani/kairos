@@ -40,6 +40,10 @@ class Store:
         self.tests.append(lambda row: str((row.get(base) or {}).get(key)) == value if key else row.get(column) == value)
         return self
 
+    def in_(self, column, values):
+        self.tests.append(lambda row: row.get(column) in values)
+        return self
+
     def neq(self, column, value):
         self.tests.append(lambda row: row.get(column) != value)
         return self
@@ -97,6 +101,7 @@ def db(monkeypatch):
     monkeypatch.setattr(events, "_canonical_asset", canonical)
     monkeypatch.setattr(events, "EventBusService", Bus)
     store = Store()
+    monkeypatch.setattr(events, "briefs_about", lambda db, asset, *_c: [b for b in db.tables["briefs"] if b["asset_id"] == asset and not b["acknowledged_at"]])
     store.tables["briefs"] = [{"brief_id": "b-1", "asset_id": "P-1", "acknowledged_at": None, "delivery_frozen": False}]
     return store
 
@@ -182,6 +187,7 @@ def test_what_is_not_a_photo_is_refused_by_its_bytes(raw):
 
 def test_a_picture_too_large_to_open_safely_is_refused(monkeypatch):
     monkeypatch.setattr("api.services.ocr.MAX_RASTER_PIXELS", 100)
+    monkeypatch.setattr("api.services.image_utils.MAX_DECODED_PIXELS", 100)
     assert clean_photo(_photo()) is None
 
 

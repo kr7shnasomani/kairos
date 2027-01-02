@@ -8,10 +8,10 @@ import type { OperationalEvent } from "@/lib/types";
 import { getEvents, getEventSummary } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { useMe, useRole, RESOLVE_ROLES, visibleTo } from "@/components/use-role";
-import { Button, DataTable, EmptyState, FilterTabs, PageHeader, Pager, StatusBadge, Timestamp, statusTone, type TableColumn } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, PageHeader, Pager, StatusBadge, Timestamp, statusTone, type TableColumn, ErrorState } from "@/components/ui";
 import { Skeleton } from "@/components/skeleton";
 import { AXIS, ChartContainer, BAR_TOOLTIP, GRID, LEGEND, TONE_VAR } from "@/components/charts";
-import { plainError, relativeTime } from "@/lib/utils";
+import { relativeTime } from "@/lib/utils";
 import { label } from "@/lib/labels";
 import { EmitPanel } from "./_components/emit-panel";
 
@@ -193,11 +193,7 @@ function EventsView() {
       {canEmit && showEmitter && <EmitPanel siteId={me?.site_id ?? "SITE_001"} userId={me?.user_id ?? "dev-user"} demo={role === "demo"} onEmitted={retry} />}
 
       {failed ? (
-        <section role="alert" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load operational events.</p>
-          <p className="mt-1 text-caption text-muted">{plainError(failed.error)}</p>
-          <Button className="mt-4" onClick={retry}>Retry</Button>
-        </section>
+        <ErrorState className="mt-6" title="Could not load the operational events" error={failed.error} onRetry={retry} />
       ) : (
         <>
           <section data-testid="events-filter-toolbar" className="mt-5 flex flex-wrap items-center gap-3">

@@ -11,7 +11,7 @@ import {
 import type { OffboardingProgramme, OffboardingSessionItem } from "@/lib/types";
 import { cn, decodeSegment, plainError } from "@/lib/utils";
 import { useFetch } from "@/lib/use-fetch";
-import { Button, ButtonLink, EmptyState, NotFoundState, PageHeader, StatusBadge, BackLink } from "@/components/ui";
+import { Button, ButtonLink, EmptyState, NotFoundState, PageHeader, StatusBadge, BackLink, ErrorState } from "@/components/ui";
 import { CardSkeleton } from "@/components/skeleton";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { DemoGate } from "@/components/demo-gate";
@@ -253,10 +253,7 @@ export default function OffboardingSessionPage() {
         {notFound ? (
           <NotFoundState what="handover programme" id={programmeId} back={{ label: "All handovers", href: "/offboarding" }} />
         ) : (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-5 py-10 text-center shadow-sm">
-            <p role="alert" className="text-body text-muted">The programme could not be loaded. {plainError(state.error)}</p>
-            <Button variant="ghost" onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState title="Could not load the programme" error={state.error} onRetry={state.retry} />
         )}
       </div>
     );
@@ -283,10 +280,7 @@ export default function OffboardingSessionPage() {
     panel = <CardSkeleton lines={6} label="Loading the questions" />;
   } else if (questionsState.status === "error") {
     panel = (
-      <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-5 py-10 text-center shadow-sm">
-        <p role="alert" className="text-body text-muted">The questions for session {active.session_number} could not be loaded. {plainError(questionsState.error)}</p>
-        <Button variant="ghost" onClick={questionsState.retry}>Retry</Button>
-      </div>
+      <ErrorState title={`Could not load the questions for session ${active.session_number}`} error={questionsState.error} onRetry={questionsState.retry} />
     );
   } else if (activeQuestions.length === 0) {
     panel = <SessionSummary item={{ ...active, status: "pending" }} canReview={false} />;

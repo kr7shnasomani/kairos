@@ -8,10 +8,9 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { BarList } from "@/components/charts/bar-list";
 import { Donut } from "@/components/charts/donut";
 import { ChartSkeleton, Skeleton } from "@/components/skeleton";
-import { Button, DataTable, EmptyState, FilterTabs, KpiCard, PageHeader, StatusBadge, type TableColumn } from "@/components/ui";
+import { DataTable, EmptyState, FilterTabs, KpiCard, PageHeader, StatusBadge, type TableColumn, ErrorState } from "@/components/ui";
 import { Card } from "@/components/ui-card";
 import { getComplianceDashboard, getComplianceGaps, type Fetched } from "@/lib/api";
-import { plainError } from "@/lib/utils";
 import { fmtRelTime } from "@/lib/format";
 import { frameworkLabel, label } from "@/lib/labels";
 import type { ComplianceDashboard, ComplianceGap, GapSeverity } from "@/lib/types";
@@ -188,11 +187,7 @@ function ComplianceHub() {
       />
 
       {state.status === "error" ? (
-        <section data-testid="compliance-error" className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load compliance posture.</p>
-          <p className="text-caption text-muted">{plainError(state.error)}</p>
-          <Button variant="primary" onClick={state.retry}>Retry</Button>
-        </section>
+        <ErrorState data-testid="compliance-error" className="mt-6" title="Could not load the compliance posture" error={state.error} onRetry={state.retry} />
       ) : (
         <>
           {/* KPI strip: no evidence at all, by severity; unverified evidence is counted alongside. */}

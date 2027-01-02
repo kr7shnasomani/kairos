@@ -161,7 +161,7 @@ describe("KnowledgeGraph", () => {
     mocks.getKnowledgeGraph.mockRejectedValue(new Error("backend unreachable"));
     render(<KnowledgeGraph assetId="EQ-101" />);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the graph for EQ-101.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the graph for EQ-101");
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   });
 });

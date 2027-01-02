@@ -84,6 +84,18 @@ QDRANT_URL=http://kairos-qdrant:6333
 QDRANT_API_KEY=
 ```
 
+## Open the code in VS Code
+
+Nothing is installed on the laptop, so VS Code underlines every import it cannot read. Run this once, and again after a package changes, then choose **Developer: Reload Window**:
+
+```bash
+make editor-types
+```
+
+It copies the package files out of the two images to `~/.cache/kairos-editor`, outside the project, for VS Code to read. Nothing there is installed or run. It also adds a link `frontend/node_modules` and a `.vscode/settings.json` if there is none (git ignores both). Go files are not covered. Run the code and the tests through Docker as usual.
+
+To run and debug with the VS Code buttons as well, use **Dev Containers: Reopen in Container**. `.devcontainer/` holds the Python, Node and Go packages in one container, because a window can only join one. It starts from `kairos-backend:local`, so build that first. VS Code treats it as another computer, so extensions and chats from the ordinary window are not in it. `.env` looks empty there and there is no AWS sign-in, so no Run or Test button can reach a live store.
+
 ## Two Compose files
 
 | File | Used by | What it sets |
@@ -145,6 +157,7 @@ The two dashboards are in `infra/grafana/dashboards-import/`. To load one, use *
 | Command | Does | Writes |
 |---|---|---|
 | `make verify` | Checks every layer | No |
+| `make copy-up`, `test-copy`, `copy-down` | Starts, tests and deletes a throwaway copy of Kairos ([Tests](./TESTS.md#the-throwaway-copy)) | Only in the copy |
 | `make graph-perf` | Checks that graph queries use their indexes. Run it after a schema change | No |
 | `make model-gate MODEL=<id>` | Scores an extraction model | A result row |
 | `make init-dsql` | Creates the tables on Aurora DSQL ([DATABASE.md](./DATABASE.md#aurora-dsql)) | Empty tables only |

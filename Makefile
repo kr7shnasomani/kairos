@@ -9,7 +9,7 @@
         init-neo4j init-qdrant init-dsql init-all \
         seed load-dataset redate-demo generate-showcase load-showcase redate-showcase reset-showcase load-real-site \
         purge-test-data restore-superseded wipe-local reset-local \
-        test test-unit test-api test-connectors test-frontend \
+        copy-up copy-down test-copy test test-unit test-api test-connectors test-frontend \
         verify benchmark model-gate \
         lint format check build-images api-docs
 
@@ -35,6 +35,7 @@ help:
 	@echo "  Quality (Runs inside containers)"
 	@echo "    make check        Lint and every test that needs no stack: run before a push"
 	@echo "    make test-unit    Backend tests that need no stack"
+	@echo "    make copy-up      Start a throwaway copy of Kairos; make test-copy runs the tests that write on it"
 	@echo "    make test         Full suite. WRITES to the stores in .env: never run it on cloud stores"
 	@echo "    make lint         ruff, golangci-lint, tsc, eslint"
 	@echo "    make format       Apply ruff fixes and gofmt"
@@ -237,6 +238,24 @@ test-unit:
 test-api:
 	docker compose exec kairos-backend-api pytest tests/ -v --tb=short
 
+# A throwaway copy of Kairos for tests that write: tests/copy/compose.yml says what is real in it. It cannot reach a
+# live store. Pause the normal stack first when Docker has 8 GB or less.
+COPY = docker compose -f tests/copy/compose.yml
+
+copy-up:
+	@test -f tests/copy/.keys || { umask 077; { grep -E '^(NVIDIA_NIM_API_KEY|JINA_API_KEY)=' .env; echo "MOC_WEBHOOK_SECRET=$$(openssl rand -hex 16)"; \
+		for role in ADMIN ENGINEER FIELD_WORKER RELIABILITY COMPLIANCE DEMO; do \
+		echo "KAIROS_SEED_PASSWORD_$$role=Copy-$$(openssl rand -hex 8)-1A"; done; } > tests/copy/.keys; }
+	$(COPY) up -d
+	$(COPY) exec -T api python scripts/load_demo_dataset.py
+
+copy-down:
+	$(COPY) down --volumes
+
+# The test files that are not in tests/unit.txt: they write, so they run on the copy only.
+test-copy:
+	$(COPY) exec -T api pytest -q -W ignore $$(ls tests/test_*.py | grep -vxFf tests/unit.txt) tests/copy/test_proof.py
+
 test-connectors:
 	docker run --rm -v "$(CURDIR)/backend/connectors:/src" -w /src golang:1.26-alpine go test ./...
 
@@ -265,7 +284,17 @@ model-gate:
 # regression this catches is `asset_id_unique` going missing and the Layer 4 hot path
 # silently degrading to a NodeByLabelScan, which returns correct rows and fails nothing.
 # Run it after any change to db/neo4j/init_schema.cypher or a hot-path query.
-.PHONY: graph-perf
+.PHONY: graph-perf editor-types
+# Lets an ordinary VS Code window read the packages: copies them out of the images to ~/.cache, outside the project.
+# Nothing there is installed or run. Run it again after a package changes, then reload the window.
+EDITOR_TYPES = $(HOME)/.cache/kairos-editor
+editor-types:
+	mkdir -p $(EDITOR_TYPES)/python $(EDITOR_TYPES)/node_modules .vscode
+	docker run --rm --entrypoint tar kairos-backend:local -C /opt/venv/lib/python3.12/site-packages -cf - . | tar -xf - -C $(EDITOR_TYPES)/python
+	docker run --rm --entrypoint sh kairos-frontend:local -c 'cd /app/node_modules && find . -type f \( -name "*.d.ts" -o -name "*.d.mts" -o -name "*.d.cts" -o -name package.json \) | tar -cf - -T -' | tar -xf - -C $(EDITOR_TYPES)/node_modules
+	ln -sfn $(EDITOR_TYPES)/node_modules frontend/node_modules
+	@test -f .vscode/settings.json || printf '{\n  "python.analysis.extraPaths": ["backend", "benchmark", "$(EDITOR_TYPES)/python"]\n}\n' > .vscode/settings.json
+
 graph-perf:
 	docker compose run --rm --no-deps kairos-backend-api python scripts/verify_graph_perf.py
 

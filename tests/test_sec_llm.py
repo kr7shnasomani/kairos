@@ -78,7 +78,7 @@ def _fake_search(monkeypatch, hits, aliases=()):
         def __init__(self, *a, **k):
             pass
 
-        async def get_verified_topology_for_asset(self, _tag, aliases=()):
+        async def get_verified_topology_for_asset(self, _tag, aliases=(), documents=()):
             return []
 
     monkeypatch.setattr(search_router, "GraphService", _Graph)
@@ -151,6 +151,7 @@ async def test_stream_writes_the_audit_row_and_pending_moc(monkeypatch):
     _fake_search(monkeypatch, [_hit("D1", "EQ-101", 3)])
     warning = [{"conflict_id": "C-1", "asset_id": "EQ-101"}]
     monkeypatch.setattr(search_router, "pending_moc_warnings", lambda sb, sources: _async(warning))
+    monkeypatch.setattr(search_router, "quoted_old_values", lambda *_a: _async([{"title": "sop.pdf"}]))
 
     async def _stream(self, query, context, category, **_):
         yield "done", {"answer": "ANSWER: seal FSL-2240B\nCONFIDENCE: 0.9\nSOURCES_USED: 1", "sources": context}
@@ -164,7 +165,7 @@ async def test_stream_writes_the_audit_row_and_pending_moc(monkeypatch):
     body = "".join([c if isinstance(c, str) else c.decode() async for c in response.body_iterator])
     done = json.loads([ln for ln in body.splitlines() if ln.startswith("data:")][-1][5:])
 
-    assert done["pending_moc"] == warning
+    assert done["pending_moc"] == warning and done["old_values"] == [{"title": "sop.pdf"}]
     assert done["sources_used"] == [1]
     audits = [row for table, row in sb.inserts if table == "audit_log"]
     assert len(audits) == 1
@@ -489,6 +490,15 @@ async def test_rca_pack_serves_the_callers_own_site_and_admin(monkeypatch):
     assert own.asset_id == "EQ-101"
     admin = await _rca({"user_id": "a", "role": "admin", "site_id": ""}, sb)
     assert admin.asset_id == "EQ-101"
+
+
+async def test_rca_pack_says_so_when_the_embedding_service_does_not_answer(monkeypatch):
+    """The free service limited us, the empty vector went on to the search, and the page got a bare 500."""
+    sb = _rca_fakes(monkeypatch, [{"equipment_class": "pump", "site_id": "SITE-A"}])
+    monkeypatch.setattr(search_router.LLMService, "embed", lambda *_a, **_k: _async([]))
+    with pytest.raises(HTTPException) as exc:
+        await _rca({"user_id": "u", "role": "engineer", "site_id": "SITE-A"}, sb)
+    assert exc.value.status_code == 503
 
 
 async def test_rca_pack_never_reasons_from_a_test_artifact(monkeypatch):

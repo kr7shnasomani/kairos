@@ -9,6 +9,7 @@ import hashlib
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
+from typing import Literal
 
 import shortuuid
 import structlog
@@ -35,18 +36,23 @@ from api.dependencies import (
 )
 from api.models.document import DocumentStatus, ExtractionResult, VaultDocument
 from api.services import tenant
+from api.services.conflicts import replaced, replacing
 from api.services.corpus import UNVERIFIED_AUTHORITY, is_test_artifact
 from api.services.field_notes import as_row, is_note, note_text, promoted_items
 from api.services.graph import GraphService, entities_from_edges, person_names_from_edges
 from api.services.identity import display_name
+from api.services.limits import LIMITS_UNREAD
+from api.services.limits import label as limit_label
 from api.services.metrics import ingestion_duration
 from api.services.ner import NER_TEXT_BUDGET, NERService
+from api.services.old_values import old_values_in
 from api.services.pid import sheet_count
 from api.services.pii import PIIService
+from api.services.search_engine import SearchEngineService
 from api.services.topology import TopologyGraphUnavailable, TopologyVerificationService, as_fixture, is_fixture
 from api.services.uploads import ReceivedFileDep, UploadLinkRequest, upload_link
 from api.services.vector_store import VectorStoreService
-from api.utils.files import ALLOWED_MIME_TYPES, safe_filename
+from api.utils.files import is_locked, real_type, safe_filename, why_not_read
 from workflows.document_pipeline import DocumentIngestionWorkflow
 
 log = structlog.get_logger(__name__)
@@ -64,10 +70,15 @@ DOCUMENT_TYPES = frozenset({
 OCCURRED_AT_MAX_AGE = timedelta(days=30 * 365)
 
 
-def normalise_mime(content_type: str | None) -> str:
-    """The upload's content type if it is a known document format, else an opaque download type."""
-    base = (content_type or "").split(";", 1)[0].strip().lower()
-    return base if base in ALLOWED_MIME_TYPES else "application/octet-stream"
+async def _checked_type(data: bytes, name: str, declared: str | None) -> str:
+    """What the file really is. The browser's word for it was stored before, so a PDF sent as text became noise, and a
+    file nobody can read was accepted and failed later in the reader's own code words."""
+    mime = await asyncio.to_thread(real_type, data, name, (declared or "").split(";", 1)[0].strip().lower())
+    if mime is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=why_not_read(data, name))
+    if mime == "application/pdf" and await asyncio.to_thread(is_locked, data):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="This PDF is locked with a password. Save a copy without the password and upload that.")
+    return mime
 
 
 def parse_occurred_at(value: str | None, now: datetime) -> str | None:
@@ -84,7 +95,7 @@ def parse_occurred_at(value: str | None, now: datetime) -> str | None:
     return parsed.isoformat()
 
 
-def _access_tags(current_user: dict, authority_level: int) -> dict:
+def _access_tags(current_user: dict, authority_level: int, filed_for: str | None = None) -> dict:
     """Permission tags stamped onto a vault artifact at ingestion (Layer 2).
 
     ARCHITECTURE.md L2 specifies six things each artifact receives; this was the missing one.
@@ -99,12 +110,14 @@ def _access_tags(current_user: dict, authority_level: int) -> dict:
     (`read_documents`), so the tag records the rule the API really enforces rather than a
     parallel scheme that could silently drift from it.
 
-    `site_id` comes from the verified token, never from the request — same rule as `site_scope`.
+    `site_id` is `filed_for`, the registered site of the equipment the file is for: a paper that an administrator files
+    for another plant is that plant's, and under the uploader's site, or none, others could replace it. Without
+    equipment it comes from the verified token, never from the request, the same rule as `site_scope`.
     """
     return {
         # A showcase upload (demo role) is stamped with the showcase site, which is what routes it to
         # the `_demo` stores and hides it from real accounts (`services/tenant.py`).
-        "site_id": tenant.DEMO_SITES[0] if tenant.is_demo_user(current_user) else (current_user.get("site_id") or None),
+        "site_id": tenant.DEMO_SITES[0] if tenant.is_demo_user(current_user) else (filed_for or current_user.get("site_id") or None),
         "required_action": "read_documents",
         # Authority 1–2 are regulatory/engineering standards, 3–4 controlled operational
         # documents, 5 informational field material. This mirrors the authority hierarchy that
@@ -131,7 +144,8 @@ class TopologyElementDecision(BaseModel):
     """One engineer verdict on one extracted P&ID element."""
 
     element_id: str
-    decision: str = Field(description="confirmed | corrected | rejected")
+    # No "corrected": nothing stores the corrected reading, so it verified the wrong one.
+    decision: Literal["confirmed", "rejected"]
     note: str | None = None
 
 
@@ -181,12 +195,15 @@ async def ingest_document(
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid occurred_at: {exc}") from exc
     tenant.guard_asset(current_user, asset_id)  # a demo upload must be filed against a showcase asset
+    filed_for = None
     if asset_id:
         known_asset = await asyncio.to_thread(
-            lambda: db.table("assets").select("asset_id").eq("asset_id", asset_id).limit(1).execute()
+            lambda: db.table("assets").select("asset_id, site_id").eq("asset_id", asset_id).limit(1).execute()
         )
-        if not known_asset.data:
+        # Another plant's equipment gets the same answer: the limits in the file would go in force there.
+        if not known_asset.data or not tenant.on_visible_site(current_user, known_asset.data[0].get("site_id"), site_scope(current_user, None)):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown asset_id '{asset_id}'.")
+        filed_for = known_asset.data[0].get("site_id")
 
     # Authority 1-3 may only be asserted by a designated role; everyone else is capped, and the
     # request records both the level asked for and who asserted the level that stuck.
@@ -208,11 +225,12 @@ async def ingest_document(
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                             detail=f"File exceeds the {settings.MAX_UPLOAD_MB} MB limit.")
     sha256 = hashlib.sha256(file_bytes).hexdigest()
+    mime_type = await _checked_type(file_bytes, file.filename or "", file.content_type)
 
     # The extractor reads one sheet. A longer file was accepted and its other sheets left out, so the
     # reviewer verified, and permits then listed, only part of the isolation points.
     if document_type == "pid_drawing":
-        sheets = await asyncio.to_thread(sheet_count, file_bytes, normalise_mime(file.content_type))
+        sheets = await asyncio.to_thread(sheet_count, file_bytes, mime_type)
         if sheets is not None and sheets != 1:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -242,7 +260,7 @@ async def ingest_document(
                 "job_id": job_id,
                 "sha256": sha256,
                 "workflow": "triggered",
-                "message": "This file is already in the vault. Its extraction had failed, so it is running again.",
+                "message": "This file is already in the vault. Its extraction had not finished, so it is running again.",
             }
         return {
             "status": "duplicate",
@@ -255,7 +273,6 @@ async def ingest_document(
     # The API may write anywhere in the bucket, so the path is built only from vetted parts.
     storage_path = f"{document_type}/{document_id}/{safe_filename(file.filename)}"
     display_name = PurePosixPath((file.filename or "").replace("\\", "/")).name[:255] or "upload"
-    mime_type = normalise_mime(file.content_type)
     now = now_dt.isoformat()
 
     # Upload raw bytes — no transformation, no preprocessing (Layer 2 immutability)
@@ -291,7 +308,7 @@ async def ingest_document(
                 "ingested_at": now,
                 "ingested_by": uploader,
                 "occurred_at": occurred_at,
-                "access_tags": _access_tags(current_user, authority_level),
+                "access_tags": _access_tags(current_user, authority_level, filed_for),
             }).execute()
         )
     except Exception as exc:
@@ -426,7 +443,7 @@ async def list_documents(
     doc_status: str | None = None,
     # Bounded: limit=-1 and offsets past the end answered 500, and limit had no ceiling at all.
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
 ) -> dict:
     """Documents in the vault, filtered by asset, type or status. Files left by tests are hidden and counted in
     `excluded_test_documents`.
@@ -435,10 +452,11 @@ async def list_documents(
     `total` wrong. The ids come from a `file_name` scan with `is_test_artifact()` (`services/corpus.py`),
     so the rule for a test file stays in one place.
     """
+    pinned = site_scope(current_user, None)
     base_filters_query = tenant.scope_document_site(
-        db.table("documents").select("document_id, file_name"), current_user
+        db.table("documents").select("document_id, file_name"), current_user, pinned
     )
-    query = tenant.scope_document_site(db.table("documents").select("*", count="exact"), current_user)
+    query = tenant.scope_document_site(db.table("documents").select("*", count="exact"), current_user, pinned)
 
     if document_type:
         query = query.eq("document_type", document_type)
@@ -552,6 +570,23 @@ async def get_extraction_status(
     )
 
 
+@router.get("/{document_id}/old-values", summary="Get replaced values the document still gives")
+async def get_old_values(
+    document_id: str,
+    current_user: CurrentUserDep,
+    db: DbDep,
+    driver: Neo4jDep,
+    es: ElasticsearchDep,
+    settings_dep: SettingsDep,
+) -> dict:
+    """
+    Values this document still gives that a later source replaces, each with the conflict it belongs to. Such a
+    document needs review until a new version supersedes it. Empty for a document that is already superseded, and
+    null when the search index holds no text of it to check.
+    """
+    return {"items": await old_values_in(db, GraphService(driver), SearchEngineService(es, settings_dep), document_id)}
+
+
 @router.get("/{document_id}/extraction", summary="Get extraction results (entities, facts)")
 async def get_extraction_results(
     document_id: str,
@@ -605,7 +640,7 @@ async def get_extraction_results(
 
     job_result = await asyncio.to_thread(
         lambda: db.table("extraction_jobs")
-        .select("entity_count, graph_edges")
+        .select("entity_count, graph_edges, pipeline_stage, error")
         .eq("document_id", document_id)
         .order("created_at", desc=True)
         .limit(1)
@@ -636,6 +671,8 @@ async def get_extraction_results(
         document_id=document_id,
         characters_read=min(characters, NER_TEXT_BUDGET) if characters is not None else None,
         characters_total=characters,
+        limits_unread=_limits_unread(job),
+        not_read=_not_read(job),
         extraction_model=f"{settings.NVIDIA_NIM_NER_MODEL} + {settings.NVIDIA_NIM_OCR_MODEL}",
         entities=entities,
         graph_edges_created=job.get("graph_edges") or 0,
@@ -714,6 +751,16 @@ async def _release_stranded(db, document_id: str, latest):
     return latest
 
 
+def _limits_unread(job: dict) -> bool:
+    return job.get("pipeline_stage") == "complete" and any(s in (job.get("error") or "") for s in (LIMITS_UNREAD, "not registered at this plant"))
+
+
+def _not_read(job: dict) -> str | None:
+    """What the reader saw in the file and did not read, in words."""
+    said = (job.get("error") or "").replace(LIMITS_UNREAD, "").strip() if job.get("pipeline_stage") == "complete" else ""
+    return said or None
+
+
 async def _retry_failed_extraction(db, temporal, doc: dict) -> str | None:
     """Re-run a current document whose last extraction failed; the job id, or None when there is nothing to retry."""
     document_id = doc["document_id"]
@@ -725,7 +772,8 @@ async def _retry_failed_extraction(db, temporal, doc: dict) -> str | None:
     )
     if doc.get("source_system") == "email_attachment":
         latest = await _release_stranded(db, document_id, latest)
-    if not latest.data or latest.data[0].get("pipeline_stage") != "failed":
+    # A finished run whose limits the model did not answer about may be sent again too.
+    if not latest.data or not (latest.data[0].get("pipeline_stage") == "failed" or _limits_unread(latest.data[0])):
         return None
     job = latest.data[0]
     link = await asyncio.to_thread(
@@ -741,7 +789,7 @@ async def _retry_failed_extraction(db, temporal, doc: dict) -> str | None:
     # Conditional, so two uploads of the file at once start one run.
     claim = await asyncio.to_thread(
         lambda: db.table("extraction_jobs").update({"pipeline_stage": "queued", "progress_pct": 0, "error": None})
-        .eq("job_id", job["job_id"]).eq("pipeline_stage", "failed").execute()
+        .eq("job_id", job["job_id"]).eq("pipeline_stage", job["pipeline_stage"]).execute()
     )
     if not claim.data:
         return None
@@ -753,7 +801,7 @@ async def _retry_failed_extraction(db, temporal, doc: dict) -> str | None:
     except Exception as exc:
         log.error("document.retry_workflow_failed", document_id=document_id, error=str(exc))
         await asyncio.to_thread(
-            lambda: db.table("extraction_jobs").update({"pipeline_stage": "failed", "error": job.get("error")})
+            lambda: db.table("extraction_jobs").update({"pipeline_stage": job["pipeline_stage"], "error": job.get("error")})
             .eq("job_id", job["job_id"]).execute()
         )
         raise HTTPException(
@@ -1347,17 +1395,53 @@ def supersede_moc_id(document_id: str, new_document_id: str, attempt: int = 1) -
     return f"MOC-SUP-{digest[:10].upper()}" + (f"-{attempt}" if attempt > 1 else "")
 
 
-async def _supersede_moc(db, document_id: str, new_document_id: str) -> tuple[str, str | None]:
+async def _refuse_while_read(db, document_id: str) -> None:
+    """409 while the pipeline still reads this document: what it sets is not known yet."""
+    latest = await asyncio.to_thread(
+        lambda: db.table("extraction_jobs").select("pipeline_stage").eq("document_id", document_id)
+        .order("created_at", desc=True).limit(1).execute()
+    )
+    if latest.data and latest.data[0]["pipeline_stage"] not in ("complete", "pid_topology_queued", "failed", "review_required", "rejected"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=f"Document '{document_id}' is still being read. Try again in a minute.",
+        )
+
+
+async def _refuse_for_another_plant(db, graph: GraphService, user: dict, document_id: str) -> None:
+    """403 when replacing this paper would take a fact out of force at a plant the caller does not belong to, or one that
+    still waits there for its check."""
+    if (pinned := site_scope(user, None)) is None:
+        return
+    linked, waiting = await asyncio.gather(
+        asyncio.to_thread(lambda: db.table("document_asset_links").select("asset_id").eq("document_id", document_id).execute()),
+        asyncio.to_thread(lambda: db.table("quarantine_items").select("asset_id").eq("session_context->>document_id", document_id).eq("review_status", "pending").execute()),
+    )
+    assets = {*await graph.assets_of(document_id), *(r["asset_id"] for r in [*(linked.data or []), *(waiting.data or [])] if r["asset_id"])}
+    rows = await asyncio.to_thread(lambda: db.table("assets").select("site_id").in_("asset_id", sorted(assets)).execute())
+    if any(not tenant.on_visible_site(user, r["site_id"], pinned) for r in rows.data or []):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="This document is also about equipment at another plant. An administrator has to replace it.",
+        )
+
+
+async def _supersede_moc(db, document_id: str, new_document_id: str, mark: str) -> tuple[str, str | None]:
     """The MoC that decides this supersession and its status (None when it is not opened yet): the first
-    one not rejected. A rejection used to refuse every later request for the same two documents."""
+    one not rejected. A rejection used to refuse every later request for the same two documents.
+
+    `mark` stands for the limits that would be lost now (`conflicts.replaced`). An approval given while they were
+    others is spent: it was used after the new value had been refused, and left no limit at all."""
     attempt = 1
     while True:
         moc_id = supersede_moc_id(document_id, new_document_id, attempt)
         found = await asyncio.to_thread(
-            lambda mid=moc_id: db.table("moc_items").select("moc_id, status").eq("moc_id", mid).execute()
+            lambda mid=moc_id: db.table("moc_items").select("moc_id, status, conflicting_sources").eq("moc_id", mid).execute()
         )
-        if not found.data or found.data[0]["status"] != "rejected":
-            return moc_id, found.data[0]["status"] if found.data else None
+        if not found.data:
+            return moc_id, None
+        moc = found.data[0]
+        spent = moc["status"] == "approved" and mark and (moc.get("conflicting_sources") or [{}])[0].get("limits") != mark
+        if moc["status"] != "rejected" and not spent:
+            return moc_id, moc["status"]
         attempt += 1
 
 
@@ -1371,7 +1455,7 @@ async def supersede_document(
     es: ElasticsearchDep,
     qdrant: QdrantDep,
     settings_dep: SettingsDep,
-    new_document_id: str = Body(..., embed=True, description="document_id of the replacement document"),
+    new_document_id: str = Body(..., embed=True, max_length=100, description="document_id of the replacement document"),
 ) -> dict:
     """
     Closes the validity window on the old document and links it to the new version.
@@ -1380,7 +1464,10 @@ async def supersede_document(
     Authority 1-3 documents (regulatory, engineering, OEM) are gated: only reliability/admin may
     request it, and the request only creates a MoC in `pending_approval` (202). Nothing is closed
     or flagged until that MoC is approved (`POST /governance/moc/{id}/approve`); repeating the same
-    request afterwards applies it. After a rejection, repeating it opens a new MoC. Lower-authority documents supersede immediately.
+    request afterwards applies it. After a rejection, repeating it opens a new MoC. The same holds at any level when a limit
+    the old document sets, or that still waits for its check, would have no document left behind it, and for a drawing with confirmed
+    isolation points; an engineer may ask for those. Other documents supersede immediately.
+    A document that is still being read cannot be replaced (409), and neither can one with such a limit by one still being read.
 
     Side effects once applied:
     - All Neo4j edges referencing this document have their valid_to window closed.
@@ -1426,7 +1513,10 @@ async def supersede_document(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Document '{document_id}' is already superseded.",
         )
-    if not new_result.data:
+    pinned = site_scope(current_user, None)
+    if not new_result.data or (pinned and not tenant.on_visible_site(
+        current_user, await tenant.record_site(db, "documents", new_document_id) or pinned, pinned,
+    )):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Replacement document '{new_document_id}' not found in vault. Ingest it first.",
@@ -1439,20 +1529,34 @@ async def supersede_document(
 
     actor = current_user.get("user_id", "unknown")
     approved_moc_id: str | None = None
-    if (old_result.data[0].get("authority_level") or 5) <= GATED_SUPERSEDE_AUTHORITY:
-        role = current_user.get("role", "")
-        if not tenant.has_role(current_user, *SUPERSEDE_GATED_ROLES):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Role '{role}' cannot supersede a document of authority "
-                       f"{old_result.data[0]['authority_level']}. Required: {sorted(SUPERSEDE_GATED_ROLES)}",
-            )
-        moc_id, moc_status = await _supersede_moc(db, document_id, new_document_id)
+    graph = GraphService(driver)
+    by_level = (old_result.data[0].get("authority_level") or 5) <= GATED_SUPERSEDE_AUTHORITY
+    if by_level and not tenant.has_role(current_user, *SUPERSEDE_GATED_ROLES):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{current_user.get('role', '')}' cannot supersede a document of authority "
+                   f"{old_result.data[0]['authority_level']}. Required: {sorted(SUPERSEDE_GATED_ROLES)}",
+        )
+    lost, mark = [], ""
+    if not reapply:
+        # Replacing a paper closes its limits. That is a change of the limit, so it takes the same second person.
+        await _refuse_while_read(db, document_id)
+        lost, mark = await replacing(db, graph, document_id)
+        if lost:
+            await _refuse_while_read(db, new_document_id)
+        # A paper that names no plant can be about equipment at several.
+        await _refuse_for_another_plant(db, graph, current_user, document_id)
+    # Permits take their isolation points from a confirmed drawing, so removing one is a safety decision too.
+    isolates = [] if reapply else await graph.isolates(document_id)
+    if isolates:  # an approval given before more of the drawing was confirmed is spent
+        mark += "." + hashlib.sha256("|".join(isolates).encode()).hexdigest()
+    if by_level or lost or isolates:
+        moc_id, moc_status = await _supersede_moc(db, document_id, new_document_id, mark)
         if moc_status == "approved":
             approved_moc_id = moc_id
         else:
             if moc_status is None:
-                moc_blast = await GraphService(driver).get_blast_radius(document_id)
+                moc_blast = await graph.get_blast_radius(document_id)
                 new_row = new_result.data[0]
                 # Before the MoC: approval reads the requester from this row, so a MoC must never exist without it.
                 await asyncio.to_thread(
@@ -1472,9 +1576,13 @@ async def supersede_document(
                             f"Supersede '{document_id}' (authority {old_result.data[0]['authority_level']}) with "
                             f"'{new_document_id}' (authority {new_row.get('authority_level')}, "
                             f"uploaded by {new_row.get('ingested_by')}). Requested by {actor}. "
-                            f"{moc_blast['affected_count']} downstream facts require review."
+                            f"{moc_blast['affected_count']} downstream items require review."
+                            # Without the values, as in a conflict's own MoC: nobody has checked them yet.
+                            + (f" No other document gives the same value for: {', '.join(sorted({limit_label(f['relationship_type']).lower() + ' of ' + f['asset_id'] for f in lost})[:10])}."
+                               if lost else "")
+                            + (" It is a confirmed drawing: permits stop taking isolation points from it." if isolates else "")
                         ),
-                        "conflicting_sources": [{"old": document_id, "new": new_document_id}],
+                        "conflicting_sources": [{"old": document_id, "new": new_document_id, "limits": mark}],
                         "blast_radius": moc_blast.get("affected", [])[:50],  # cap payload size
                         "status": "pending_approval",
                     }).execute()
@@ -1494,8 +1602,15 @@ async def supersede_document(
 
     # Graph first, vault status last: superseded first, a graph failure left the old edges open and
     # the retry refused. Closing only touches open edges, so a repeat is safe.
-    graph = GraphService(driver)
-    closed_count = await graph.close_validity_windows_for_document(document_id, now)
+    def may(own: list[dict], in_force: dict[str, list[dict]]) -> list[str] | None:
+        gone, confirmed, still = replaced(document_id, own, in_force)
+        return None if gone and (approved_moc_id is None or not mark.startswith(still)) else confirmed
+
+    closed_count = await (graph.close_validity_windows_for_document(document_id, now) if reapply else graph.replace_document(document_id, now, may))
+    if closed_count is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="The limits of this equipment changed a moment ago. Look at them and ask again.",
+        )
     await asyncio.to_thread(
         lambda: db.table("documents").update({
             "version_chain": document_id,
@@ -1580,7 +1695,7 @@ async def supersede_document(
                 "description": (
                     f"Document '{document_id}' superseded by '{new_document_id}'. "
                     f"{closed_count} graph edges closed. "
-                    f"{blast['affected_count']} downstream facts require review."
+                    f"{blast['affected_count']} downstream items require review."
                 ),
                 "conflicting_sources": [{"old": document_id, "new": new_document_id}],
                 "blast_radius": blast.get("affected", [])[:50],  # cap payload size

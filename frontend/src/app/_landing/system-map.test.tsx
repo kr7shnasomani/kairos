@@ -19,7 +19,7 @@ describe("system map figures match the backend", () => {
   });
 
   it("deadlines of a conflict", () => {
-    expect(repo("backend", "api", "services", "graph.py")).toContain('sla_hours = 24 if track == "engineering" else 5 * 24');
+    expect(repo("backend", "api", "services", "conflicts.py")).toContain("timedelta(hours=24 if engineering else 5 * 24)");
     expect(text("conf")).toContain("Small: 5 days");
     expect(text("conf")).toContain("Safety value: 24 h");
   });

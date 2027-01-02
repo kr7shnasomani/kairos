@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getConflictTotal, getConflicts, getMocList, resolveConflict } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { plainError } from "@/lib/utils";
-import { Button, DataTable, EmptyState, FilterTabs, Modal, PageHeader, BackLink } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, Modal, PageHeader, BackLink, ErrorState } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
 import { buildColumns, winningLabel, type ConflictRow } from "./_components/columns";
 
@@ -142,10 +142,7 @@ export default function ConflictsPage() {
 
       <section data-testid="conflicts-queue" className="mt-4">
         {state.status === "error" ? (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-10 text-center">
-            <p className="text-body text-muted">Could not load the conflict queue.</p>
-            <Button variant="primary" onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState title="Could not load the conflict queue" error={state.error} onRetry={state.retry} />
         ) : (
           <DataTable<ConflictRow>
             key={`${statusFilter}:${trackFilter}`}
@@ -171,7 +168,7 @@ export default function ConflictsPage() {
             </p>
             <div className="flex items-center gap-2">
               <Button variant="primary" onClick={() => resolve(confirm)}>Keep {winningLabel(confirm)}</Button>
-              <Button variant="ghost" onClick={() => setConfirm(null)}>Cancel</Button>
+              <Button variant="cancel" onClick={() => setConfirm(null)}>Cancel</Button>
             </div>
           </div>
         </Modal>

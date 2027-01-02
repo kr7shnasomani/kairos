@@ -7,7 +7,7 @@ import { getAllEvents, getPendingConflicts, getQuarantine } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { label } from "@/lib/labels";
 import { relativeTime } from "@/lib/utils";
-import { Button, ButtonLink, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
+import { ButtonLink, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink, ErrorState } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
 import { routeAllowed, useRole } from "@/components/use-role";
 import type { Role } from "@/lib/types";
@@ -215,10 +215,7 @@ export default function NonConformancePage() {
 
       <section data-testid="nonconformance-queue" className="mt-4">
         {failedAll ? (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-10 text-center">
-            <p className="text-body text-muted">Could not load non-conformances.</p>
-            <Button variant="primary" onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState title="Could not load the non-conformances" error={state.error} onRetry={state.retry} />
         ) : (
           <DataTable<Nc>
             key={filter}

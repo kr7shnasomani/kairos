@@ -109,7 +109,7 @@ def upload(name="note.txt", data=b"hello", content_type="text/plain"):
 
 
 def user(role, user_id="u-1"):
-    return {"user_id": user_id, "role": role}
+    return {"user_id": user_id, "role": role, "site_id": "SITE_001"}
 
 
 async def ingest(db, current_user, **form):
@@ -228,22 +228,22 @@ def test_a_plausible_occurred_at_is_normalised_to_utc():
 # L10 / L6: content type, signed URL, error text
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("sent,stored", [
-    ("text/html", "application/octet-stream"),
-    ("image/svg+xml", "application/octet-stream"),
-    (None, "application/octet-stream"),
-    ("application/pdf", "application/pdf"),
-    ("Text/Plain; charset=utf-8", "text/plain"),
+@pytest.mark.parametrize("name,data,sent", [
+    ("page.html", b"<script>1</script>", "text/html"), ("x.svg", b"<svg onload=x>", "image/svg+xml"), ("r.pdf", b"<html>", "application/pdf"),
+    ("empty.txt", b"", "text/plain"), ("report.docx", b"PK\x03\x04", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
 ])
-def test_only_known_document_types_are_stored(sent, stored):
-    assert docs.normalise_mime(sent) == stored
-
-
-async def test_the_stored_content_type_is_the_normalised_one():
+async def test_a_file_that_is_not_read_is_refused_and_nothing_is_stored(name, data, sent):
     db = FakeDb()
-    await ingest(db, user("admin"), file=upload("page.html", b"<script>1</script>", "text/html"))
-    assert db.uploads[0][1] == {"content-type": "application/octet-stream"}
-    assert db.inserted("documents")[0]["mime_type"] == "application/octet-stream"
+    with pytest.raises(HTTPException) as refused:
+        await ingest(db, user("admin"), file=upload(name, data, sent))
+    assert refused.value.status_code == 422 and refused.value.detail.endswith(".") and not db.uploads and not db.inserted("documents")
+
+
+async def test_the_stored_content_type_is_what_the_file_is_and_not_what_the_browser_says():
+    """A PDF sent as text was read as text, and its noise went into search."""
+    db = FakeDb()
+    await ingest(db, user("admin"), file=upload("scan.txt", b"%PDF-1.7 x", "text/plain"))
+    assert db.uploads[0][1] == {"content-type": "application/pdf"} and db.inserted("documents")[0]["mime_type"] == "application/pdf"
 
 
 async def test_signed_urls_force_a_download():
@@ -354,12 +354,28 @@ class FakeGraph:
     def __init__(self, driver):
         pass
 
+    async def limits_of_document(self, _document_id):
+        return []
+
+    async def limits_on(self, _assets):
+        return {}
+
+    async def isolates(self, _document_id):
+        return []
+
+    async def assets_of(self, _document_id):
+        return []
+
     async def get_blast_radius(self, document_id):
         return {"affected": [], "affected_count": 0}
 
     async def close_validity_windows_for_document(self, document_id, when):
         FakeGraph.closed.append(document_id)
         return 3
+
+    async def replace_document(self, document_id, when, may):
+        assert may([], {}) == []
+        return await self.close_validity_windows_for_document(document_id, when)
 
 
 class OkIndex:
@@ -582,7 +598,7 @@ async def test_a_showcase_alias_captures_a_tag_only_in_a_showcase_document(monke
 
         async def create_knowledge_edge(self, **kw):
             edges.append(kw["source_id"])
-            return {"edge_id": "e", "conflict": None, "written": True}
+            return {"edge_id": "e", "written": True}
 
     monkeypatch.setattr(pipeline, "_get_db", lambda: db)
     monkeypatch.setattr(pipeline, "_get_neo4j_driver", lambda: None)
@@ -640,15 +656,12 @@ def test_voice_note_content_type_is_allow_listed():
 
 
 def test_event_free_text_is_bounded():
-    import pytest
-    from pydantic import ValidationError
-
     from api.models.event import WorkOrderEvent
 
     base = dict(source_system="SAP_PM", site_id="SITE_001", work_order_id="WO-1", asset_id="EQ-101", failure_code="SEAL")
-    WorkOrderEvent(**base, description="x" * 4000)
-    with pytest.raises(ValidationError):
-        WorkOrderEvent(**base, description="x" * 4001)
+    assert WorkOrderEvent(**base, description="x" * 4000).description == "x" * 4000
+    cut = WorkOrderEvent(**base, description="x" * 90_000).description  # a source system's long text is cut and says so, never refused
+    assert len(cut) <= 4000 and "cut here, 90000 letters" in cut
 
 
 async def test_a_duplicate_upload_does_not_name_another_sites_document():
@@ -749,10 +762,25 @@ class _SupersedeGraph:
     def __init__(self, *_a):
         pass
 
+    async def limits_of_document(self, _document_id):
+        return []
+
+    async def limits_on(self, _assets):
+        return {}
+
+    async def isolates(self, _document_id):
+        return []
+
+    async def assets_of(self, _document_id):
+        return []
+
     async def close_validity_windows_for_document(self, *_a):
         if self.fail:
             raise RuntimeError("neo4j unreachable")
         return 2
+
+    async def replace_document(self, document_id, when, _may):
+        return await self.close_validity_windows_for_document(document_id, when)
 
     async def get_blast_radius(self, document_id):
         return {"document_id": document_id, "affected_count": 0, "affected": []}
@@ -941,7 +969,7 @@ def test_a_hostile_html_mail_body_is_read_in_linear_time():
 def test_a_text_file_saved_by_a_windows_tool_keeps_its_characters(data):
     from api.services.ocr import _decode_text
 
-    assert _decode_text(data) == "85 °C ± 2"
+    assert _decode_text(data) == ("85 °C ± 2", True)
 
 
 async def test_supersede_closes_the_graph_again_after_the_status_changes(monkeypatch):
@@ -1030,7 +1058,7 @@ def test_a_held_file_is_filed_exactly_like_an_attached_one_and_leaves_the_holdin
     assert out.json()["sha256"] == hashlib.sha256(b"step 1: isolate").hexdigest()
     path, options = db.uploads[0]
     assert path.startswith("procedure/DOC-") and path.endswith("/big_report.pdf")
-    assert options == {"content-type": "application/octet-stream"}  # the caller's text/html is not kept
+    assert options == {"content-type": "text/plain"}  # the caller's text/html is not kept
     assert files == {} and len(temporal.started) == 1
     assert _ingest_held(client).status_code == 422  # used once
 
@@ -1093,7 +1121,7 @@ async def test_a_failed_graph_link_fails_the_step_after_the_rest_is_written(monk
             if kw["source_id"] in down:
                 raise RuntimeError("graph busy")
             linked.append(kw["source_id"])
-            return {"edge_id": "e", "conflict": None, "written": kw["source_id"] != "P-2"}
+            return {"edge_id": "e", "written": kw["source_id"] != "P-2"}
 
     monkeypatch.setattr(pipeline, "_get_db", lambda: db)
     monkeypatch.setattr(pipeline, "_get_neo4j_driver", lambda: None)

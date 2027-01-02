@@ -72,6 +72,13 @@ def test_a_read_binds_every_value_and_caps_the_page(table, db):
     assert args == ["x'; DROP TABLE briefs; --"]
 
 
+def test_a_list_of_any_length_reaches_the_database(table, db):
+    """An address holds 64 kB: a brief lost its similar failures, and a list answered 500, at about 2,000 ids."""
+    ids = [f"HE-{n:036}" for n in range(5000)]
+    table("briefs").select("*").in_("asset_id", ids).execute()
+    assert db.calls[-1][1] == [ids]
+
+
 @pytest.mark.parametrize(("asked", "got"), [(5, 5), (5000, 1000)])
 def test_a_page_is_never_longer_than_1000_rows(table, db, asked, got):
     table("briefs").select("*").limit(asked).execute()
@@ -94,6 +101,20 @@ def test_a_page_is_never_longer_than_1000_rows(table, db, asked, got):
 def test_filters(table, db, build, sql, args):
     build(table("briefs").select("*")).execute()
     assert (_where(db), db.calls[-1][1]) == (sql, args)
+
+
+def test_another_plants_records_are_left_out_in_the_database(table, db, monkeypatch):
+    """The other plants' ids travelled in the query, and with 4,000 of them every list answered 500."""
+    monkeypatch.setattr(tenant, "VISIBLE_TO_ALL", True)
+    monkeypatch.setitem(T, "moc_items", dsql.Table({"moc_id": "text", "asset_id": "text", "conflicting_sources": "jsonb"}, ["moc_id"]))
+    tenant.pin_records(table("moc_items").select("*"), {"role": "engineer"}, 'S"1', "moc_items").execute()
+    assert _where(db) == (
+        'NOT (EXISTS (SELECT 1 FROM "assets" o WHERE o."asset_id" = t."asset_id" AND o."site_id" <> ALL($1::text[])))'
+        ' AND (NOT (t."asset_id" IS NULL) OR NOT (EXISTS (SELECT 1 FROM "documents" o WHERE o."document_id" ='
+        " ((t.\"conflicting_sources\" -> $2::text::integer) ->> $3::text) AND o.\"access_tags\" ->> 'site_id' <> ALL($4::text[]))))"
+    )
+    sites = ['S"1', *tenant.GUEST_SITES]
+    assert db.calls[-1][1] == [sites, "0", "old", sites]
 
 
 def test_the_showcase_filters_keep_rows_that_have_no_asset(table, db, monkeypatch):
@@ -188,7 +209,7 @@ def test_a_write_without_a_filter_is_refused(table, db, build):
     lambda t: t("briefs").select("*, assets(name)"),
     lambda t: t("briefs").select("created_at::date"),
     lambda t: t("briefs").select("*").filter("asset_id", "fts", "x"),
-    lambda t: t("briefs").select("*").filter("payload->0", "eq", "x"),
+    lambda t: t("briefs").select("*").filter("payload->", "eq", "x"),
     lambda t: t("briefs").select("*", head=True),
 ])
 def test_what_the_layer_does_not_know_is_an_error_not_a_guess(table, db, build):

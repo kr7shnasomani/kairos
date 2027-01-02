@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import type { DocumentPipelineStage, DocumentStatus } from "@/lib/types";
+import { TERMINAL_STAGES, type DocumentPipelineStage, type DocumentStatus } from "@/lib/types";
 import { ingestDocument, getDocumentStatus, type DocumentIngestResponse } from "@/lib/api";
 import { useRole, RESOLVE_ROLES, AUTHORITY_ASSERT_ROLES, visibleTo } from "@/components/use-role";
 import { Button, StatusBadge, Timeline, PageHeader, BackLink } from "@/components/ui";
 
 import { Icon, LinkArrow } from "@/components/icon";
+import { ACCEPTED_FILES, localDateString } from "@/lib/utils";
+
 // Default authority follows the dataset canon (regulation L1 … field shift log L5); the uploader can
 // still override it. A flat L3 default filed SOPs and shift logs as OEM-grade evidence.
 const DOC_TYPES = [
@@ -21,7 +23,6 @@ const DOC_TYPES = [
   { value: "incident_report", label: "Incident report", authority: "4" },
 ] as const;
 
-const TERMINAL_STAGES: DocumentPipelineStage[] = ["complete", "review_required", "rejected", "failed"];
 
 // Asked every 2 seconds for 5 minutes. A read that stalled used to be asked about for as long as the tab was open.
 const POLL_MS = 2000;
@@ -34,9 +35,7 @@ const STAGE_LABEL: Record<DocumentPipelineStage, string> = {
   complete: "Complete", review_required: "Review required", rejected: "Rejected at review", failed: "Failed",
 };
 
-// Mirrors ALLOWED_MIME_TYPES and the 25 MB limit in backend/api/routers/documents.py. Anything
-// else is stored as an opaque download and never extracted, so the picker offers only these.
-const ACCEPT = ".pdf,.png,.jpg,.jpeg,.tif,.tiff,.webp,.txt,.md,.csv,.xlsx,.xls,.ods,.eml,.mbox";
+// The 25 MB limit of backend/api/routers/documents.py.
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 function fmtBytes(n: number): string {
@@ -54,6 +53,7 @@ export default function IngestPage() {
   // Empty means a manual upload: the field showed the stored code "manual_upload" as its value.
   const [sourceSystem, setSourceSystem] = useState("");
   const [authority, setAuthority] = useState("4");
+  const [documentDate, setDocumentDate] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DocumentIngestResponse | null>(null);
@@ -110,6 +110,7 @@ export default function IngestPage() {
       fd.append("source_system", sourceSystem.trim() || "manual_upload");
       fd.append("authority_level", level);
       if (assetId.trim()) fd.append("asset_id", assetId.trim());
+      if (documentDate) fd.append("occurred_at", documentDate);
       const res = await ingestDocument(fd);
       setResult(res);
     } catch (err) {
@@ -188,7 +189,7 @@ export default function IngestPage() {
                   : "PDF, image, spreadsheet, text or email, up to 25 MB"}
               </span>
             </button>
-            <input ref={fileRef} type="file" accept={ACCEPT} className="hidden" aria-label="Document file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            <input ref={fileRef} type="file" accept={ACCEPTED_FILES} className="hidden" aria-label="Document file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
 
             <div data-testid="ingest-metadata" className="mt-5 border-t border-line pt-5">
               <p className="mb-3 text-label font-semibold uppercase tracking-[0.1em] text-muted">Evidence metadata</p>
@@ -225,6 +226,13 @@ export default function IngestPage() {
                   <span className="font-semibold text-ink">Source system</span>
                   <input value={sourceSystem} onChange={(e) => setSourceSystem(e.target.value)} placeholder="Manual upload" className="mt-1 min-h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-body" />
                 </label>
+                <div>
+                  <label className="block text-caption">
+                    <span className="font-semibold text-ink">Document date <span className="font-normal text-muted">(optional)</span></span>
+                    <input type="date" value={documentDate} max={localDateString()} onChange={(e) => setDocumentDate(e.target.value)} aria-describedby="document-date-hint" className="mt-1 min-h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-body" />
+                  </label>
+                  <p id="document-date-hint" className="mt-1 text-label text-muted">The date printed on it. It tells which of two documents is newer.</p>
+                </div>
               </div>
             </div>
 

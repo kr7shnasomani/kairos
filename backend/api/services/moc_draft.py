@@ -82,15 +82,25 @@ def parse_draft(text: str | None, sources: set[str], affected: set[str]) -> dict
     }
 
 
-async def draft_moc_change(moc: dict, *, llm, vector_store, db, settings) -> dict[str, Any] | None:
-    """Draft the redline for `moc`. None when the documents cannot be read or the reply is unusable."""
+_MOST_DRAFTED = 20  # documents one prompt can hold, at 2,000 characters each
+
+
+async def draft_moc_change(moc: dict, stating: dict[str, str], *, llm, vector_store, db, settings) -> dict[str, Any] | None:
+    """Draft the redline for `moc`. None when the documents cannot be read or the reply is unusable.
+
+    `stating`: the documents that still give the old value, and where they say it (`old_values.still_stated`).
+    """
     sources, affected = moc_documents(moc)
+    affected = list(dict.fromkeys([*sources, *stating, *affected]))[:_MOST_DRAFTED]
     if not sources:
         return None
     rows = await document_rows(db, affected, columns="document_id, file_name, document_type, authority_level")
     meta = {r["document_id"]: r for r in rows}
     collection = tenant.store_for(settings.QDRANT_COLLECTION_DOCUMENTS, tenant.asset_group(moc.get("asset_id")))
     texts = {d: await vector_store.document_text(collection, d) for d in affected}
+    for d, quote in stating.items():
+        if d in texts:  # only the opening is read, and the value may stand further on
+            texts[d] += f"\n...\n{quote}"
 
     def block(tag: str, doc: str) -> str:
         m = meta.get(doc, {})

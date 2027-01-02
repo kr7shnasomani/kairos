@@ -6,13 +6,14 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { BlastRadiusPanel } from "@/components/lazy";
-import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, statusTone, BackLink } from "@/components/ui";
+import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, statusTone, BackLink, ErrorState } from "@/components/ui";
 import { Panel } from "@/components/ui-card";
 import { RESOLVE_ROLES, useRole, visibleTo } from "@/components/use-role";
 import { getConflictDetail, getMocList, resolveConflict } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { capitalize, nowMs, relativeTime, slaCountdown, triggerLabel } from "@/lib/utils";
 import { SourceCard } from "../../_components/source-card";
+import { StillStatedPanel } from "../../_components/still-stated-panel";
 import { SEV_TONE, winningLabel } from "../_components/columns";
 
 import { RouteSkeleton } from "@/components/route-skeleton";
@@ -43,11 +44,7 @@ export default function ConflictDetailPage() {
         {missing ? (
           <div className="mt-6"><NotFoundState as="h1" what="conflict" id={id} back={{ label: "Back to conflicts", href: "/governance/conflicts" }} /></div>
         ) : (
-          <section role="alert" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-            <p className="text-body font-medium text-ink">Couldn&apos;t load this conflict.</p>
-              <p className="mt-1 text-caption text-muted">{state.error.message}</p>
-              <Button className="mt-4" onClick={state.retry}>Retry</Button>
-          </section>
+          <ErrorState as="h1" className="mt-6" title="Could not load this conflict" error={state.error} onRetry={state.retry} />
         )}
       </div>
     );
@@ -65,6 +62,8 @@ export default function ConflictDetailPage() {
   const mocId = changes[0]?.moc_id;
   // No approval is coming once every change was rejected, so the conflict is closed here (the API agrees).
   const changeRejected = c.track === "engineering" && changes.length > 0 && changes.every((m) => m.status === "rejected");
+
+  const stands = c.both_can_stand ? "both limits stand" : "the old value stands";
 
   async function resolve() {
     setBusy(true);
@@ -102,11 +101,14 @@ export default function ConflictDetailPage() {
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <main className="min-w-0 space-y-6">
           <Panel title="Conflicting sources" sub="Lower authority level wins by default; a human decides what becomes canonical.">
-            <div className="grid divide-y divide-line sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-              <SourceCard label="Source A" source={c.source_a ?? {}} authority={c.authority_a} />
-              <SourceCard label="Source B" source={c.source_b ?? {}} authority={c.authority_b} />
+            <div className="@container">
+              <div className="grid divide-y divide-line @md:grid-cols-2 @md:divide-x @md:divide-y-0">
+                <SourceCard label="Source A" source={c.source_a ?? {}} authority={c.authority_a} />
+                <SourceCard label="Source B" source={c.source_b ?? {}} authority={c.authority_b} />
+              </div>
             </div>
           </Panel>
+          {c.still_stated && <StillStatedPanel stated={c.still_stated} />}
           {c.source_a?.document_id
             ? <BlastRadiusPanel documentId={c.source_a.document_id} />
             : <p className="rounded-xl border border-line bg-surface p-4 text-caption text-muted">No source document recorded, so there is no blast radius to trace.</p>}
@@ -117,7 +119,7 @@ export default function ConflictDetailPage() {
           <p className="tabular break-all text-label text-muted">{c.conflict_id}</p>
           {status === "resolved" ? (
             <div role="status" className="space-y-1 text-caption">
-              <p className="font-semibold text-verified">Resolved. {changeRejected ? "The old value" : winningLabel(c)} stands.</p>
+              <p className="font-semibold text-verified">Resolved. {changeRejected ? capitalize(stands) : `${winningLabel(c)} stands`}.</p>
               {(resolvedBy || resolvedAt) && (
                 <p className="text-muted">
                   {resolvedBy ? `By ${resolvedBy}` : "Decision recorded"}{resolvedAt ? `, ${relativeTime(resolvedAt)}` : ""}
@@ -137,7 +139,7 @@ export default function ConflictDetailPage() {
                 <p className="text-caption text-muted">
                   The change in{" "}
                   <Link href={`/governance/moc/${encodeURIComponent(mocId)}`} className="tabular text-link hover:underline">{mocId}</Link>
-                  {" "}was rejected. Close the conflict to record that the old value stands.
+                  {" "}was rejected. Close the conflict to record that {stands}.
                 </p>
               )}
               <label className="flex flex-col gap-1 text-caption">

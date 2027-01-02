@@ -76,13 +76,18 @@ def _parse(raw: bytes) -> Message:
     return message_from_bytes(raw, policy=_SafeHeaders())
 
 
+# What opens a message in an mbox has a mail header right under it. "From today the limit is 12 bar" is a sentence.
+_OPENS_RE = re.compile(rb"^From [^\n]*\r?\n(?=(?:X-[\w-]+|Received|Return-Path|Delivered-To|Envelope-To|Date|From|Sender|Reply-To|To|Cc|Subject|Message-ID|In-Reply-To|References|"
+                       rb"MIME-Version|Content-[\w-]+|Status|Authentication-Results|ARC-[\w-]+|DKIM-Signature|Importance|Thread-[\w-]+|Organization):)", re.MULTILINE | re.IGNORECASE)
+
+
 def _messages(raw: bytes) -> list[bytes]:
-    """The messages in an archive. An mbox opens each one with a line starting "From "."""
+    """The messages in an archive."""
     raw = raw.lstrip()
     if not raw.startswith(b"From "):
         return [raw]
-    chunks = [c for c in raw.split(b"\nFrom ") if c.strip()]
-    return [c if i == 0 else b"From " + c for i, c in enumerate(chunks)]
+    at = [0, *(m.start() for m in _OPENS_RE.finditer(raw) if m.start()), len(raw)]
+    return [raw[a:b] for a, b in zip(at, at[1:], strict=False) if raw[a:b].strip()]
 
 
 def _decoded(raw: str) -> str:
@@ -103,13 +108,28 @@ def _filename(part: Message) -> str:
     return re.sub(r"[\s\x00-\x1f\x7f\[\]]+", " ", name).strip()[:255]
 
 
+_WIDER = {"iso8859-1": "cp1252", "ascii": "utf-8", "gb2312": "gb18030", "gbk": "gb18030", "shift_jis": "cp932", "euc_kr": "cp949"}
+
+
 def _body(part: Message) -> str:
     payload = part.get_payload(decode=True) or b""
-    charset = part.get_content_charset() or "utf-8"
+    charset = part.get_content_charset()
     try:
+        if not charset:  # not said: UTF-8 when it is, else the Western letters of an old Windows program
+            try:
+                return payload.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                charset = "cp1252"
         # By its real name: "PunyCode_" is the same thing. Made for web addresses, on a page of text it takes hours.
         if codecs.lookup(charset).name in ("punycode", "idna"):
             charset = "utf-8"
+        # A mail can name the wrong one, or the small one of a family that it uses more of.
+        known = codecs.lookup(charset).name
+        for name in (*(["utf-8"] if known.startswith(("iso8859", "cp125")) else []), _WIDER.get(known, known), "utf-8", *(["cp1252"] if known in ("ascii", "utf-8", "iso8859-1", "cp1252") else [])):
+            try:
+                return payload.decode(name).strip()
+            except UnicodeDecodeError:
+                continue
         return payload.decode(charset, errors="replace").strip()
     except LookupError:  # a charset name Python does not know: the text is still there
         return payload.decode("utf-8", errors="replace").strip()
@@ -157,8 +177,21 @@ def read_email(file_bytes: bytes, html_text: Callable[[str], str]) -> EmailConte
                 html.append(_body(part))
 
         # An HTML-only message (most mail clients) used to be filed as its headers alone.
-        for text in [t for t in plain if t] or [t for t in map(html_text, html) if t]:
-            lines += ["", text]
+        written = [t for t in plain if t]
+        have = " ".join(re.findall(r"\S+", " ".join(written).lower()))
+        lines_had = {" ".join(line.lower().split()) for t in written for line in t.splitlines()}
+        # The formatted copy can say more: a table, or the whole message where the plain one is "please use a newer reader".
+        # A short line ("No", "16") is in any longer text by chance, so it counts as said only as a line of its own.
+        more, looked = [], 0
+        for line in (line for t in map(html_text, html) for line in t.splitlines()):
+            words = " ".join(line.lower().split())
+            if not re.search(r"\w", words) or words in lines_had:
+                continue
+            looked += len(have)  # shortcut: past so much searching the rest is added unasked, twice rather than not at all
+            if len(words) < 12 or looked > 50_000_000 or words not in have:
+                more.append(line)
+        for text in [*written, "\n".join(more)]:
+            lines += ["", text] if text else []
         if names:
             lines.append(f"\n[Attachments: {', '.join(names)}]")
         return "\n\n".join(["\n".join(lines).strip(), *nested]).strip()

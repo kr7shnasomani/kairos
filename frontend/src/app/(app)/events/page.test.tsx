@@ -155,7 +155,7 @@ describe("EventsPage", () => {
     mocks.getEventSummary.mockResolvedValue({ data: summary, source: "live" });
     render(<EventsPage />);
 
-    expect(await screen.findByText("Couldn't load operational events.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load the operational events")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     expect(screen.queryByText("Event volume")).not.toBeInTheDocument();
     mockLoaded();

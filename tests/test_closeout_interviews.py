@@ -173,11 +173,11 @@ async def _ingest(monkeypatch, close_notes, *, queue_down=False):
         def __init__(self, *_a):
             pass
 
-        async def is_duplicate(self, *_a, business_id):
+        async def is_duplicate(self, *_a, business_id, content):
             seen.append(("asked", business_id))
             return False
 
-        async def mark_seen(self, *_a, business_id):
+        async def mark_seen(self, *_a, business_id, content):
             seen.append(("marked", business_id))
 
         publish_work_order = correlate_events = nothing
@@ -214,12 +214,12 @@ async def test_only_a_finished_job_is_queued_and_the_event_is_marked_seen_last(m
     seen, queued = await _ingest(monkeypatch, "Replaced the seal")
     assert queued == [JOB]
     # Its own key, so a repair closed within minutes of its first report is not dropped as a repeat of it.
-    assert seen == [("asked", "SITE_001:WO-9:closed"), ("queued", None), ("marked", "SITE_001:WO-9:closed")]
+    assert seen == [("asked", "SITE_001:P-101:WO-9:closed"), ("queued", None), ("marked", "SITE_001:P-101:WO-9:closed")]
 
     seen, queued = await _ingest(monkeypatch, None)
-    assert queued == [] and seen == [("asked", "SITE_001:WO-9"), ("marked", "SITE_001:WO-9")]
+    assert queued == [] and seen == [("asked", "SITE_001:P-101:WO-9"), ("marked", "SITE_001:P-101:WO-9")]
 
 
 async def test_a_queue_that_is_down_never_fails_the_event(monkeypatch):
     seen, _ = await _ingest(monkeypatch, "Replaced the seal", queue_down=True)
-    assert seen[-1] == ("marked", "SITE_001:WO-9:closed")
+    assert seen[-1] == ("marked", "SITE_001:P-101:WO-9:closed")

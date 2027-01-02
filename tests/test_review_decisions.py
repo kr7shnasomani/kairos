@@ -27,7 +27,7 @@ async def test_the_feedback_recheck_is_written_before_the_reply(monkeypatch):
     monkeypatch.setattr(briefs, "queue_recheck", slow_recheck)
     monkeypatch.setattr(briefs, "_may_read", lambda *_a: True)
     db = SimpleNamespace(table=lambda _n: Table([{"brief_id": "B-1"}]))
-    out = await briefs.submit_feedback("B-1", BriefFeedback(rating="incorrect"), {"user_id": "u1"}, db)
+    out = await briefs.submit_feedback("B-1", BriefFeedback(rating="incorrect"), {"user_id": "u1", "role": "admin"}, db)
     assert out["status"] == "received" and written == ["B-1"]
 
 
@@ -95,7 +95,7 @@ def test_a_promote_that_loses_the_claim_writes_no_edge(monkeypatch):
 
         async def create_knowledge_edge(self, **kw):
             edges.append(kw)
-            return {"edge_id": "e", "conflict": None, "written": True}
+            return {"edge_id": "e", "written": True}
 
     monkeypatch.setattr(governance, "GraphService", Graph)
     payload = PromoteQuarantineRequest(authority_level=4, relationship_type="DOCUMENTED_BY")
@@ -118,7 +118,7 @@ def test_a_promote_with_no_asset_node_goes_back_to_the_queue(monkeypatch):
             pass
 
         async def create_knowledge_edge(self, **_kw):
-            return {"edge_id": "e", "conflict": None, "written": False}
+            return {"edge_id": "e", "written": False}
 
     monkeypatch.setattr(governance, "GraphService", Graph)
     payload = PromoteQuarantineRequest(authority_level=4, relationship_type="DOCUMENTED_BY")
@@ -149,7 +149,7 @@ def test_only_a_role_that_may_assert_authority_promotes_above_level_4(monkeypatc
 
         async def create_knowledge_edge(self, **kw):
             levels.append(kw["authority_level"])
-            return {"edge_id": "e", "conflict": None, "written": True}
+            return {"edge_id": "e", "written": True}
 
     monkeypatch.setattr(governance, "GraphService", Graph)
     sb = Scripted({"quarantine_items": [{**_PENDING, "asset_id": "DEMO-P-1"}]})
@@ -168,18 +168,6 @@ def test_a_moc_decided_meanwhile_is_not_overwritten():
         asyncio.run(governance._decide_moc(Scripted({}, claim_lost=True), moc, {"status": "approved"}))
     assert exc.value.status_code == 409
     asyncio.run(governance._decide_moc(Scripted({}), moc, {"status": "approved"}))
-
-
-async def test_a_real_event_is_not_filed_on_a_showcase_asset_by_its_alias(monkeypatch):
-    from api.routers import events
-
-    async def canonical(*_a, **_k):
-        return "DEMO-P-1101A"
-
-    monkeypatch.setattr("api.routers.assets.resolve_canonical_asset_id", canonical)
-    with pytest.raises(HTTPException) as exc:
-        await events._canonical_asset("P-1101A", None, Scripted({}), {"user_id": "e", "role": "engineer"})
-    assert exc.value.status_code == 404
 
 
 def test_a_dispute_that_loses_the_claim_is_refused():

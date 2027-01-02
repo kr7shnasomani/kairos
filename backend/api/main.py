@@ -20,6 +20,8 @@ from api.dependencies import (
     get_es_client,
     get_qdrant_client,
     showcase_read_fence,
+    site_fence,
+    storable_text,
     take_store_clients,
 )
 from api.middleware.errors import ErrorMiddleware
@@ -148,7 +150,7 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json",
         lifespan=lifespan,
         # The demo role may write only through routes whose handler guards the target.
-        dependencies=[Depends(demo_write_fence), Depends(showcase_read_fence)],
+        dependencies=[Depends(storable_text), Depends(demo_write_fence), Depends(showcase_read_fence), Depends(site_fence)],
     )
 
     # -------------------------------------------------------------------------
@@ -223,6 +225,8 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=422, content={"detail": "A referenced record does not exist."})
         if code == "23505":  # unique violation
             return JSONResponse(status_code=409, content={"detail": "A record with these identifiers already exists."})
+        if code == "PGRST103":  # an offset past the last row, on a list that does not answer it itself
+            return JSONResponse(status_code=416, content={"detail": "There is nothing that far down the list."})
         if code == "22P02":  # invalid input syntax, e.g. a malformed uuid in a by-id path: no such record
             return JSONResponse(status_code=404, content={"detail": "Not found."})
         return JSONResponse(status_code=500, content={"detail": "Database request failed. Check logs for details."})

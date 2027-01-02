@@ -14,7 +14,7 @@ import {
   type ProvisionalAsset,
 } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { Button, StatusBadge, EmptyState, PageHeader, BackLink } from "@/components/ui";
+import { Button, StatusBadge, EmptyState, PageHeader, BackLink, ErrorState } from "@/components/ui";
 import { Skeleton } from "@/components/skeleton";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { MDM_ROLES } from "../identity-action";
@@ -127,10 +127,7 @@ export default function BootstrapPage() {
             <div className="divide-y divide-line">
               {provisional.status === "loading" && <div className="min-h-50 space-y-3 p-4 sm:p-5" role="status" aria-label="Loading provisional records"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
               {provisional.status === "error" && (
-                <div className="flex items-center justify-between gap-3 p-4 sm:p-5">
-                  <p className="text-body text-muted">Could not load provisional records.</p>
-                  <Button variant="ghost" onClick={provisional.retry}>Retry</Button>
-                </div>
+                <ErrorState size="row" className="p-4 sm:p-5" title="Could not load the provisional records" error={provisional.error} onRetry={provisional.retry} />
               )}
               {provisional.status === "live" && provisionalItems.length === 0 && (
                 <div className="p-4 sm:p-5"><EmptyState message="Every registered asset has a confirmed identity." /></div>
@@ -178,10 +175,7 @@ export default function BootstrapPage() {
             <div className="divide-y divide-line">
               {aliases.status === "loading" && <div className="min-h-84 space-y-3 p-4 sm:p-5" role="status" aria-label="Loading alias candidates"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
               {aliases.status === "error" && (
-                <div className="flex items-center justify-between gap-3 p-4 sm:p-5">
-                  <p className="text-body text-muted">Could not load alias candidates.</p>
-                  <Button variant="ghost" onClick={aliases.retry}>Retry</Button>
-                </div>
+                <ErrorState size="row" className="p-4 sm:p-5" title="Could not load the alias candidates" error={aliases.error} onRetry={aliases.retry} />
               )}
               {aliases.status === "live" && aliasItems.length === 0 && (
                 <div className="p-4 sm:p-5"><EmptyState message="No pending aliases." /></div>

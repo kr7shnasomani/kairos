@@ -1,5 +1,6 @@
 "use client";
 
+import { ErrorState } from "@/components/ui";
 import Link from "next/link";
 import { useState } from "react";
 import { answerInfoRequest, getWaitingForMe } from "@/lib/api";
@@ -29,10 +30,7 @@ export function WaitingForYou({ state, onAnswered }: ReturnType<typeof useWaitin
   if (state.status === "error") {
     return (
       <Panel className="mt-6" title="Waiting for You">
-        <div className="flex flex-wrap items-center gap-3 p-4 sm:px-5">
-          <p className="text-caption text-muted">Could not load what is waiting for you.</p>
-          <Button onClick={state.retry}>Retry</Button>
-        </div>
+        <ErrorState size="row" className="p-4 sm:px-5" title="Could not load what is waiting for you" error={state.error} onRetry={state.retry} />
       </Panel>
     );
   }

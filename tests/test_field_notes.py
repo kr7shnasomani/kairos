@@ -60,7 +60,7 @@ def promote(monkeypatch):
             if run.graph_down:
                 raise ConnectionError("graph")
             run.edges.append((str(kw["valid_from"]), kw["relationship_type"], kw["authority_level"]))
-            return {"edge_id": str(kw["valid_from"]), "conflict": run.conflict, "written": True}
+            return {"edge_id": str(kw["valid_from"]), "written": True}
 
     async def embed(_self, _text, task="retrieval.passage"):
         return [0.1]
@@ -75,12 +75,8 @@ def promote(monkeypatch):
         contexts = [p["session_context"] for t, op, p in db.writes if t == "quarantine_items" and "session_context" in p]
         return out, contexts
 
-    run.graph_down, run.conflict, run.edges, run.logged, run.closed = False, None, [], [], []
+    run.graph_down, run.edges, run.logged, run.closed = False, [], [], []
     return run
-
-
-_CONFLICT = {"parameter": "INSPECTION_RECORD", "track": "engineering", "sla_hours": 24, "severity": "major",
-             "source_a": {}, "source_b": {}, "authority_a": 2, "authority_b": 1}
 
 
 def _promotion(level, *, recorded, searchable=False, relationship="DOCUMENTED_BY"):
@@ -157,8 +153,7 @@ async def test_a_retry_that_fails_too_leaves_the_item_promoted_and_logs_nothing_
         await promote(halfway, Stores())
     assert ["review_status" in p for _t, _op, p in promote.db.writes] == [False]  # only that it was tried again
 
-    # Its row says it had no conflict: the one found now is with a later fact, and was filed when that was promoted.
-    promote.graph_down, promote.logged, promote.conflict = False, [{"details": {"conflict_id": None}}], _CONFLICT
+    promote.graph_down, promote.logged = False, [{"entity_id": ITEM_ID}]
     out, _ = await promote(halfway, Stores())
     assert {t for t, _op, _p in promote.db.writes} == {"quarantine_items"} and out["conflict_id"] is None
 
@@ -176,16 +171,7 @@ async def test_a_halfway_promotion_of_a_replaced_source_goes_back_to_the_queue(p
 
 
 def _superseded(execute):
-    return lambda self: SimpleNamespace(data=[{"status": "superseded"}]) if self._table == "documents" else execute(self)
-
-
-async def test_a_conflict_is_filed_after_the_row_that_says_who_caused_it(promote):
-    promote.conflict = _CONFLICT
-    out, contexts = await promote(NOTE, Stores())
-    order = [t for t, op, _p in promote.db.writes if op == "insert"]
-    assert order == ["audit_log", "knowledge_conflicts", "moc_items"]
-    audit, conflict, moc = (p for _t, op, p in promote.db.writes if op == "insert")
-    assert audit["details"]["conflict_id"] == conflict["conflict_id"] == moc["conflict_id"] == out["conflict_id"]
+    return lambda self: SimpleNamespace(data=[{"status": "superseded"}]) if self._table == "documents" and not any(f[0] == "ingested_by" for f in self._eqs) else execute(self)
 
 
 async def test_a_note_rejected_with_its_change_does_not_come_back_with_a_recheck():

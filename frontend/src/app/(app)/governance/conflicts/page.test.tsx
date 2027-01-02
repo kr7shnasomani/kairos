@@ -103,8 +103,7 @@ describe("parameter & sources column", () => {
     await waitFor(() => expect(screen.getByText("18.5 bar vs 16.2 bar")).toBeInTheDocument());
   });
 
-  // Regression: 93 of 94 live conflicts come from detect_conflict, which never compares values
-  // and therefore stores none. Reading source.value on those rendered the literal "— vs —".
+  // Regression: conflicts filed before values were compared store none. Reading source.value on those rendered the literal "— vs —".
   it("names both sources instead of printing dashes when no values were recorded", async () => {
     respond([
       item(2, {

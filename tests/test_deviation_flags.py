@@ -19,6 +19,15 @@ def _deviation_payload(resolution):
     return DeviationFlagResolveRequest(resolution=resolution)
 
 
+@pytest.fixture(autouse=True)
+def _one_held_brief(monkeypatch):
+    """The brief b-1 about P-1, for the routes that hold and release; the look-up itself is tested below."""
+    from api.routers import events
+
+    monkeypatch.setattr(events, "briefs_about", lambda db, asset, *_columns: [
+        {"brief_id": "b-1", "asset_id": asset, "delivery_frozen": True}] if asset == "P-1" and "briefs" in db.rows else [])
+
+
 class _NoFlag:
     """A DSQL stand-in whose deviation-flag lookup finds nothing (the route then answers 404)."""
 
@@ -148,7 +157,6 @@ def test_a_resolve_that_fails_leaves_the_briefs_held_and_the_flag_open(monkeypat
     # The flag first: another resolver that looks in between must see it open, or it releases the briefs.
     assert db.writes[-2:] == [_REOPEN, _HOLD]
     assert [column for column, _ in db.filters[-2]] == ["item_id", "reviewed_at"]  # this request's claim, nobody else's
-    assert db.filters[-1] == [("asset_id", "P-1"), ("acknowledged_at", "null")]  # this asset, unread only
     assert not [w for w in db.writes if w[0] == "moc_items"]
 
 
@@ -247,3 +255,61 @@ def test_a_deviation_note_cannot_pose_as_a_stored_drawing():
     with pytest.raises(ValidationError):
         DeviationFlagEvent(asset_id="P-1", description="PID_TOPOLOGY_MANIFEST:DOC-1")
     assert DeviationFlagEvent(asset_id="P-1", description="Valve moved, see PID_TOPOLOGY_MANIFEST: in the list").description
+
+
+def _permit_world(flags=()):
+    from tests.fakes import Tables
+
+    return Tables(**{
+        "operational_events": [{"event_id": "e-1", "event_type": "ptw_generated", "payload": {"asset_ids": ["V-1", "V-2"]}}],
+        "asset_alias_map": [{"alias": "XV-9", "canonical_asset_id": "RPC-XV-9", "confirmed": True}],
+        "briefs": [{"brief_id": "b-ptw", "asset_id": "V-1", "ptw_id": "PTW-1", "trigger_event_id": "e-1", "trigger_event_type": "ptw_generated", "acknowledged_at": None, "delivery_frozen": False,
+                    "sources": [{"document_id": "DOC-PID", "document_type": "pid_drawing"}, {"document_id": "DOC-REG", "document_type": "regulation"}]},
+                   {"brief_id": "b-done", "asset_id": "V-2", "ptw_id": None, "trigger_event_id": "e-0", "trigger_event_type": "work_order_created", "sources": [], "acknowledged_at": "2026-01-01", "delivery_frozen": False}],
+        "quarantine_items": [{"item_id": "m", "content": "PID_TOPOLOGY_MANIFEST:DOC-PID", "session_context": {"topology": {
+            "equipment_nodes": [{"tag": "V-7"}], "isolation_valves": [{"tag": "XV-9"}, {"tag": "Xv-10a"}],
+            "isolation_boundaries": [{"boundary_id": "ISO-1", "description": "Between V-1 and V-7", "primary_isolations": ["XV-9"], "bleed_valve": "VV-11"}]}}}] + [{"item_id": f"f{n}", "asset_id": a, "input_type": "deviation_flag", "review_status": "pending", "submitted_by": "u"} for n, a in enumerate(flags)],
+    })
+
+
+def test_a_flag_on_the_second_vessel_of_a_permit_holds_its_brief_until_every_flag_is_settled():
+    """Only the first vessel is on the brief's row, so a flag on the second one held nothing and the permit was signed."""
+    from api.routers import events
+    from api.services import brief_facts
+
+    db = _permit_world(flags=("V-2",))
+    for asset in ("V-1", "V-2", "RPC-XV-9", "Xv-10a", "VV-11"):  # its own two vessels, and every valve of its drawing
+        assert [b["brief_id"] for b in brief_facts.briefs_about(db, asset)] == ["b-ptw"]
+    assert brief_facts.briefs_about(db, "V-7") == []  # a neighbour on the drawing isolates nothing
+    for flag in ("V-1", "V-2", "RPC-XV-9"):
+        assert brief_facts.raised_deviation_open(_permit_world(flags=(flag,)), {"brief_id": "b-ptw", "ptw_id": "PTW-1"})
+    assert not brief_facts.raised_deviation_open(_permit_world(flags=("V-7",)), db.tables["briefs"][0])
+    held = brief_facts.briefs_about(db, "V-1", "*")
+    assert events._free_briefs(db, "V-1", held) == []  # the flag on V-2 still holds it
+    assert events._free_briefs(_permit_world(), "V-1", held) == held
+
+
+@pytest.mark.parametrize("drawn, flagged", [
+    ({"isolation_valves": [{"tag": "XV 57"}]}, "XV-57"), ({"isolation_valves": [{"tag": "XV57"}]}, "XV-57"), ({"isolation_valves": [{"tag": "XV\u201357"}]}, "XV-57"),
+    ({"isolation_valves": [{"tag": "XV-57 (bypass)"}]}, "XV-57"), ({"isolation_valves": [{"tag": "XV-57A/B"}]}, "XV-57B"), ({"isolation_valves": [{"tag": "XV-56/XV-57"}]}, "XV-57"),
+    ({"isolation_valves": [{"tag": "XV-1", "bypass": "HV-57"}]}, "HV-57"), ({"isolation_boundaries": [{"description": "V-1, closed by XV 57"}]}, "XV-57"),
+    ({"equipment_nodes": [{"tag": "HV-57", "type": "gate_valve"}]}, "HV-57"), ({"instrumentation_loops": [{"id": "FV-57"}]}, "FV-57"), ({"blinds": [{"tag": "BL-57"}]}, "BL-57"),
+    ({"equipment_nodes": [{"tag": "V-57", "type": "vessel"}]}, None), ({"isolation_valves": [{"tag": "XV-571"}]}, None), ({"isolation_valves": [{"tag": "XV-9", "service": "to P-57"}]}, None),
+])
+def test_a_flag_on_a_valve_holds_the_permit_however_the_drawing_prints_it(drawn, flagged):
+    """Compared letter for letter, the flag held nothing and the permit was signed."""
+    from api.services import brief_facts
+
+    db = _permit_world(flags=(flagged or "V-57", "P-57", "XV-57") if flagged is None else (flagged,))
+    db.tables["quarantine_items"][0]["session_context"]["topology"] = drawn
+    assert bool(brief_facts.briefs_about(db, flagged or "V-57")) is bool(flagged)
+    assert brief_facts.raised_deviation_open(db, db.tables["briefs"][0]) is bool(flagged)
+
+
+def test_a_valve_of_the_same_name_at_another_plant_holds_nothing_here():
+    from api.services import brief_facts
+
+    db = _permit_world()
+    db.tables["asset_alias_map"] += [{"alias": "XV-9", "canonical_asset_id": "FAR-XV-9", "confirmed": True}]
+    db.tables["assets"] = [{"asset_id": "V-1", "site_id": "SITE_001"}, {"asset_id": "RPC-XV-9", "site_id": "SITE_001"}, {"asset_id": "FAR-XV-9", "site_id": "SITE_002"}]
+    assert brief_facts.briefs_about(db, "RPC-XV-9") and not brief_facts.briefs_about(db, "FAR-XV-9")

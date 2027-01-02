@@ -4,12 +4,11 @@
 // Reporting only: it informs the phase decision, it never blocks delivery.
 import { Suspense } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
+import { DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink, ErrorState } from "@/components/ui";
 import { Card, PanelTitle } from "@/components/ui-card";
 import { Skeleton } from "@/components/skeleton";
 import { getPushVolumeGate, type PushVolumeGate } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { plainError } from "@/lib/utils";
 
 type Breach = PushVolumeGate["breaches"][number] & Record<string, unknown>;
 type Operator = PushVolumeGate["operators"][number] & Record<string, unknown>;
@@ -85,11 +84,7 @@ function PushVolumeGateView() {
       />
 
       {state.status === "error" ? (
-        <section className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load the push-volume gate.</p>
-          <p className="mt-1 text-caption text-muted">{plainError(state.error)}</p>
-          <Button className="mt-4" onClick={state.retry}>Retry</Button>
-        </section>
+        <ErrorState className="mt-6" title="Could not load the push volume gate" error={state.error} onRetry={state.retry} />
       ) : (
         <>
           {/* The row is held while loading, so the cards below do not drop when the verdict arrives. */}

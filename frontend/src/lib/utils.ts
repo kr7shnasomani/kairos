@@ -165,4 +165,7 @@ export function decodeSegment(segment: string): string {
 }
 
 /** The public source repository: the landing footer and the /docs links to files the site does not publish. */
+/** What the file pickers offer. The API looks at the file itself, and says what to do with one it cannot read. */
+export const ACCEPTED_FILES = ".pdf,.png,.jpg,.jpeg,.tif,.tiff,.webp,.txt,.md,.csv,.xlsx,.xls,.ods,.eml,.mbox";
+
 export const GITHUB_URL = "https://github.com/kr7shnasomani/kairos";

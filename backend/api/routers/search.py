@@ -5,7 +5,7 @@ Hybrid retrieval: exact match (ES) + semantic vector (Qdrant) + graph traversal 
 
 import asyncio
 import json
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import timedelta
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -30,7 +30,7 @@ from api.models.document import (
     SynthesizeRequest,
     SynthesizeResponse,
 )
-from api.routers.assets import scoped_asset
+from api.routers.assets import parse_as_of, scoped_asset
 from api.services import tenant
 from api.services.corpus import UNVERIFIED_AUTHORITY, document_rows, partition_test_artifacts, vault_authority
 from api.services.field_notes import approved_hits, note_rows
@@ -43,6 +43,7 @@ from api.services.llm import (
     rca_refusal,
     valid_citations,
 )
+from api.services.old_values import quoted_old_values
 from api.services.ot_readings import operating_conditions
 from api.services.rca_agent import RcaAgent
 from api.services.search_engine import SearchEngineService
@@ -54,20 +55,6 @@ from api.services.vector_store import VectorStoreService
 log = structlog.get_logger(__name__)
 
 router = APIRouter()
-
-
-def parse_as_of(value: str | None) -> datetime | None:
-    """The time-travel point. A bare date (the Copilot's picker sends `YYYY-MM-DD`) means the end of
-    that day in UTC, so "valid on 15 Jan" includes documents dated 15 Jan; it parsed to midnight and
-    dropped them. A full timestamp is used as given. Anything else is a 422."""
-    if not value:
-        return None
-    try:
-        if len(value) == 10:
-            return datetime.combine(date.fromisoformat(value), time.max, tzinfo=UTC)
-        return datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="as_of must be an ISO8601 date or timestamp") from exc
 
 
 async def pending_moc_warnings(db, sources: list[dict]) -> list[dict]:
@@ -160,6 +147,7 @@ async def search(
         engine=SearchEngineService(es, settings, include_demo=tenant.sees_showcase(current_user)),
         llm=LLMService(settings),
         db=db,
+        site_id=(current_user or {}).get("site_id"),
     )
     results = await svc.hybrid_search(
         query=q,
@@ -208,6 +196,7 @@ async def search_asset(
         engine=SearchEngineService(es, settings, include_demo=tenant.sees_showcase(current_user)),
         llm=LLMService(settings),
         db=db,
+        site_id=(current_user or {}).get("site_id"),
     )
     results = await svc.hybrid_search(
         query=q,
@@ -387,6 +376,7 @@ async def _server_evidence(
         engine=SearchEngineService(es, settings, include_demo=include_demo),
         llm=LLMService(settings),
         db=db,
+        site_id=(user or {}).get("site_id"),
     )
     results = await svc.hybrid_search(
         query=payload.query,
@@ -464,16 +454,19 @@ def _synthesis_payload(result: dict, category: str | None) -> dict:
 
 
 async def _record_synthesis(
-    db, current_user: dict, query: str, category: str | None, body: dict, aliases: list[dict] | None = None
-) -> list[dict]:
-    """The step every answer owes, however it was delivered: MoC disclosure and an audit row.
+    db, current_user: dict, query: str, category: str | None, body: dict, aliases: list[dict] | None, graph, engine
+) -> dict:
+    """The step every answer owes, however it was delivered: what is in doubt about its sources, and an audit row.
 
     Shared by `POST /synthesize` and its stream. The stream once had neither, so every Copilot
     answer, safety-critical ones included, went unaudited and carried no pending-MoC warning.
-    Returns the pending-MoC warnings for the response.
+    Returns the two warnings of the response: values under dispute, and replaced values the sources still give.
     """
     sources = body.get("sources", []) or []
-    pending_moc = await pending_moc_warnings(db, disclosed_sources(query, body, aliases))
+    shown = disclosed_sources(query, body, aliases)
+    pending_moc, old_values = await asyncio.gather(
+        pending_moc_warnings(db, shown), quoted_old_values(db, graph, engine, shown)
+    )
     try:
         await asyncio.to_thread(
             lambda: db.table("audit_log").insert({
@@ -493,7 +486,7 @@ async def _record_synthesis(
         )
     except Exception as exc:  # noqa: BLE001 (an audit failure is logged, never allowed to drop the answer)
         log.warning("synthesis.audit_log_failed", error=str(exc))
-    return pending_moc
+    return {"pending_moc": pending_moc, "old_values": old_values}
 
 
 @router.post("/synthesize", dependencies=[Depends(demo_llm_budget)], response_model=SynthesizeResponse, summary="Synthesize an answer from retrieved knowledge")
@@ -526,7 +519,10 @@ async def synthesize(
 
     result = await LLMService(settings).synthesize(payload.query, evidence, category, aliases=aliases)
     body = _synthesis_payload(result, category)
-    body["pending_moc"] = await _record_synthesis(db, current_user, payload.query, category, body, aliases)
+    body |= await _record_synthesis(
+        db, current_user, payload.query, category, body, aliases,
+        GraphService(driver, settings.NEO4J_DATABASE), SearchEngineService(es, settings),
+    )
     return SynthesizeResponse(**body)
 
 
@@ -582,8 +578,9 @@ async def synthesize_stream(
             async for event, data in llm.synthesize_stream(payload.query, evidence, category, aliases=aliases):
                 if event == "done":
                     data = _synthesis_payload(data, category)
-                    data["pending_moc"] = await _record_synthesis(
-                        db, current_user, payload.query, category, data, aliases
+                    data |= await _record_synthesis(
+                        db, current_user, payload.query, category, data, aliases,
+                        GraphService(driver, settings.NEO4J_DATABASE), SearchEngineService(es, settings),
                     )
                 yield _sse(event, data)
         except Exception as exc:  # noqa: BLE001 — a dead stream must still terminate the client
@@ -729,6 +726,9 @@ async def generate_rca_pack(
     asset_class = (asset_result.data[0].get("equipment_class") or "") if asset_result.data else ""
     embed_query = f"{payload.failure_code} {asset_class}".strip()
     query_vector = await llm.embed(embed_query, task="retrieval.query")
+    if not query_vector:  # the embedding service is down or limits us, and without it no evidence would be found
+        conditions.cancel()
+        raise HTTPException(status_code=503, detail="The document search is busy, so the evidence cannot be gathered. Try again in a minute.")
 
     evidence_hits = await vector_store.search(
         collection=settings.QDRANT_COLLECTION_DOCUMENTS,

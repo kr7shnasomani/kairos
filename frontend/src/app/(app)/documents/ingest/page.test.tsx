@@ -75,6 +75,18 @@ describe("IngestPage", () => {
     expect(screen.getByLabelText("Authority level")).toHaveValue("4");
   });
 
+  it("sends the document's own date, which decides which of two documents is newer", async () => {
+    vi.mocked(ingestDocument).mockClear().mockResolvedValue({ document_id: "DOC-9", status: "accepted" } as never);
+    vi.mocked(getDocumentStatus).mockResolvedValue({ data: null, source: "live" } as never);
+    render(<IngestPage />);
+    fireEvent.change(screen.getByLabelText("Document file"), { target: { files: [new File(["x"], "m.pdf")] } });
+    fireEvent.change(screen.getByLabelText(/Document date/), { target: { value: "2026-06-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ingest document" }));
+
+    await screen.findByText("DOC-9");
+    expect(vi.mocked(ingestDocument).mock.calls[0][0].get("occurred_at")).toBe("2026-06-01");
+  });
+
   it("tells the uploader when the authority level was capped", async () => {
     vi.mocked(ingestDocument).mockResolvedValue({
       status: "accepted", document_id: "DOC-1", sha256: "x", message: "",

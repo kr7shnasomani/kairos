@@ -22,10 +22,13 @@ const CRITICALITY: { value: Criticality; label: string }[] = [
   { value: "non_critical", label: "Non-critical" },
 ];
 
-const classCode = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+const classCode = (v: string) => v.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
 
 const CSV_REQUIRED = ["tag_number", "name", "equipment_class", "criticality", "facility_id"] as const;
 const CSV_TEMPLATE = "tag_number,name,equipment_class,criticality,facility_id,site_id,parent_asset_id";
+const CSV_COLUMNS = [...CSV_TEMPLATE.split(","), "asset_id", "eam_source"];
+const MAX_ROWS = 5000; // the API's own limit for one import
+const SHOWN = 10;
 
 const FIELD = "h-9 w-full rounded-lg border border-line bg-surface px-3 text-body text-ink outline-none focus:border-accent";
 
@@ -35,42 +38,50 @@ function normalizeCriticality(raw: string): Criticality | null {
   return CRITICALITY.some((c) => c.value === v) ? (v as Criticality) : null;
 }
 
-/** Minimal CSV line split that honours double-quoted fields ("Pump, Line 2"). */
-function splitCsvLine(line: string): string[] {
-  const cells: string[] = [];
-  let cell = "";
+/** The cells of a CSV. A cell in quotes may hold the separator and a line break, and Excel in much of Europe
+ *  separates with semicolons. */
+function csvRows(text: string): string[][] {
+  const first = text.slice(0, text.search(/[\r\n]|$/));
+  const comma = [",", ";", "\t"].reduce((best, c) => (first.split(c).length > first.split(best).length ? c : best));
+  const rows: string[][] = [[""]];
   let quoted = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"' && quoted && line[i + 1] === '"') { cell += '"'; i++; }
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const row = rows[rows.length - 1];
+    if (ch === '"' && quoted && text[i + 1] === '"') { row[row.length - 1] += '"'; i++; }
     else if (ch === '"') quoted = !quoted;
-    else if (ch === "," && !quoted) { cells.push(cell.trim()); cell = ""; }
-    else cell += ch;
+    else if (ch === comma && !quoted) row.push("");
+    else if (ch === "\n" && !quoted) rows.push([""]);
+    else if (ch !== "\r") row[row.length - 1] += ch;
   }
-  cells.push(cell.trim());
-  return cells;
+  return rows.map((row) => row.map((cell) => cell.replace(/\s+/g, " ").trim()));
 }
+
+interface ParsedCsv { rows: AssetImportRow[]; /** the line of the file each row came from */ lines: number[]; errors: string[]; unused: string[] }
 
 /** EAM export → import rows. Rows missing a required field or with an unknown criticality are
  *  reported, not silently dropped; the rest still import. `site_id` defaults to the importer's site. */
-function parseAssetCsv(text: string, defaultSite: string): { rows: AssetImportRow[]; errors: string[] } {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length === 0) return { rows: [], errors: ["The file is empty."] };
-  const header = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
+function parseAssetCsv(text: string, defaultSite: string): ParsedCsv {
+  const stop = (error: string): ParsedCsv => ({ rows: [], lines: [], errors: [error], unused: [] });
+  const all = csvRows(text.replace(/^\uFEFF/, ""));
+  if (!all.some((r) => r.some(Boolean))) return stop("The file is empty.");
+  const header = all[0].map((h) => h.toLowerCase().replace(/[\s-]+/g, "_"));
   const missing = CSV_REQUIRED.filter((h) => !header.includes(h));
-  if (missing.length) return { rows: [], errors: [`Missing column(s): ${missing.join(", ")}.`] };
+  if (missing.length) return stop(`Missing column(s): ${missing.join(", ")}.`);
 
   const rows: AssetImportRow[] = [];
+  const lines: number[] = [];
   const errors: string[] = [];
-  lines.slice(1).forEach((line, i) => {
-    const cells = splitCsvLine(line);
-    const get = (key: string) => cells[header.indexOf(key)]?.trim() ?? "";
+  all.slice(1).forEach((cells, i) => {
+    if (!cells.some(Boolean)) return;
+    const get = (key: string) => cells[header.indexOf(key)] ?? "";
     const rowNo = i + 2;
     const empty = CSV_REQUIRED.filter((k) => !get(k));
     if (empty.length) { errors.push(`Row ${rowNo}: missing ${empty.join(", ")}.`); return; }
     const criticality = normalizeCriticality(get("criticality"));
     if (!criticality) { errors.push(`Row ${rowNo}: criticality "${get("criticality")}" is not critical, safety_critical or non_critical.`); return; }
     const tag = get("tag_number").toUpperCase();
+    lines.push(rowNo);
     rows.push({
       asset_id: get("asset_id").toUpperCase() || tag,
       tag_number: tag,
@@ -83,22 +94,31 @@ function parseAssetCsv(text: string, defaultSite: string): { rows: AssetImportRo
       eam_source: get("eam_source") || "csv_import",
     });
   });
-  return { rows, errors };
+  if (rows.length > MAX_ROWS) return stop(`This file has ${rows.length.toLocaleString("en-GB")} rows. Up to ${MAX_ROWS.toLocaleString("en-GB")} can be imported at a time, so split it.`);
+  return { rows, lines, errors, unused: header.filter((h) => h && !CSV_COLUMNS.includes(h)) };
 }
 
-function readFile(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
+/** Excel saves a CSV in the Windows letters unless it is told otherwise, and read as UTF-8 they are lost. */
+async function readCsv(file: File): Promise<string> {
+  const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
     reader.onerror = () => reject(reader.error);
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
   });
+  const mark = new Uint8Array(bytes.slice(0, 2));
+  if (mark[0] === 0xff && mark[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
 }
 
 function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string }) {
   const [form, setForm] = useState({ tag_number: "", name: "", equipment_class: "", criticality: "critical" as Criticality, facility_id: "" });
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ ok: boolean; text: string; tag?: string } | null>(null);
+  const [message, setMessage] = useState<{ ok: boolean; text: string; id?: string } | null>(null);
   const update = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [key]: e.target.value }));
 
@@ -108,7 +128,7 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
     setBusy(true);
     setMessage(null);
     try {
-      await confirmAssetIdentity({
+      const made = await confirmAssetIdentity({
         asset_id: tag,
         tag_number: tag,
         name: form.name.trim(),
@@ -120,7 +140,9 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
         facility_id: form.facility_id.trim().toUpperCase(),
         confirmed_by_user_id: userId,
       });
-      setMessage({ ok: true, text: `${tag} registered with a confirmed identity.`, tag });
+      const alike = made.looks_like?.length ? ` It is written almost like ${made.looks_like.join(", ")}. Check that it is not the same equipment.` : "";
+      const taken = made.tag_taken?.length ? ` ${made.tag_taken.join(", ")} already means another asset, so this one is found by its id, ${made.asset_id}.` : "";
+      setMessage({ ok: true, text: `${tag} registered with a confirmed identity.${taken}${alike}`, id: made.asset_id });
       setForm((f) => ({ ...f, tag_number: "", name: "" }));
     } catch (err) {
       // The server's own reason (a duplicate tag, a site you cannot write to), not a generic hint.
@@ -134,7 +156,7 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
     <form onSubmit={submit} className="grid gap-3 p-4 sm:grid-cols-2 sm:p-5">
       <label className="grid gap-1">
         <span className="text-label font-semibold text-muted">Tag number</span>
-        <input required value={form.tag_number} onChange={update("tag_number")} placeholder="e.g. P-205" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" title="Letters, digits, dot, dash or underscore, up to 64 characters" className={FIELD} />
+        <input required value={form.tag_number} onChange={update("tag_number")} placeholder="e.g. P-205" maxLength={200} className={FIELD} />
       </label>
       <label className="grid gap-1">
         <span className="text-label font-semibold text-muted">Name</span>
@@ -170,8 +192,8 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
       {message && (
         <p role="status" className={`text-caption sm:col-span-2 ${message.ok ? "text-verified" : "text-danger"}`}>
           {message.text}
-          {message.tag && (
-            <> <Link href={`/assets/${encodeURIComponent(message.tag)}`} className="font-semibold text-link hover:underline">Open {message.tag}</Link></>
+          {message.id && (
+            <> <Link href={`/assets/${encodeURIComponent(message.id)}`} className="font-semibold text-link hover:underline">Open {message.id}</Link></>
           )}
         </p>
       )}
@@ -179,8 +201,22 @@ function RegisterAssetForm({ userId, siteId }: { userId: string; siteId: string 
   );
 }
 
+/** What a person has to look at, each with its row in the file. Long lists are counted, never cut in silence. */
+function RowList({ title, items, tone = "text-muted", testId }: { title: string; items: string[]; tone?: string; testId: string }) {
+  if (!items.length) return null;
+  return (
+    <div data-testid={testId} className="text-caption">
+      <p className={`font-semibold ${tone}`}>{title}</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-5 text-ink">
+        {items.slice(0, SHOWN).map((item) => <li key={item}>{item}</li>)}
+        {items.length > SHOWN && <li className="text-muted">and {items.length - SHOWN} more</li>}
+      </ul>
+    </div>
+  );
+}
+
 function BulkImportPanel({ siteId }: { siteId: string }) {
-  const [parsed, setParsed] = useState<{ file: string; rows: AssetImportRow[]; errors: string[] } | null>(null);
+  const [parsed, setParsed] = useState<(ParsedCsv & { file: string }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<AssetBulkImportResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -190,8 +226,7 @@ function BulkImportPanel({ siteId }: { siteId: string }) {
     setResult(null);
     setFailure(null);
     if (!file) { setParsed(null); return; }
-    const { rows, errors } = parseAssetCsv(await readFile(file), siteId);
-    setParsed({ file: file.name, rows, errors });
+    setParsed({ file: file.name, ...parseAssetCsv(await readCsv(file), siteId) });
   }
 
   async function runImport() {
@@ -200,15 +235,20 @@ function BulkImportPanel({ siteId }: { siteId: string }) {
     setFailure(null);
     try {
       setResult(await bulkImportAssets(parsed.rows));
-    } catch {
-      setFailure("The import did not complete. Nothing is lost: fix the connection and import the file again.");
+    } catch (err) {
+      // Some rows can be stored already. Sending the file again skips those, so that is always safe.
+      setFailure(`The import did not finish. ${err instanceof Error ? plainError(err) : "Try again."} You can import the same file again: rows already stored are skipped.`);
     } finally {
       setBusy(false);
     }
   }
 
   const skipped = result ? result.already_present.length + result.duplicate_in_payload.length : 0;
-  const rejected = result ? result.site_forbidden.length + result.failed.length : 0;
+  const at = (r: { row?: number }) => `Row ${parsed?.lines[r.row ?? 0] ?? "?"}`;
+  const refused = result ? [
+    ...result.failed.map((r) => ({ ...r, why: r.error ?? "it could not be stored" })),
+    ...result.site_forbidden.map((r) => ({ ...r, why: "its site is not yours" })),
+  ].sort((a, b) => (a.row ?? 0) - (b.row ?? 0)) : [];
 
   return (
     <div className="grid gap-3 p-4 sm:p-5">
@@ -226,11 +266,8 @@ function BulkImportPanel({ siteId }: { siteId: string }) {
             <span className="font-semibold">{parsed.file}</span>, {parsed.rows.length} row(s) ready
             {parsed.errors.length > 0 && <span className="text-danger">, {parsed.errors.length} row(s) need fixing</span>}
           </p>
-          {parsed.errors.length > 0 && (
-            <ul className="list-disc space-y-0.5 pl-5 text-label text-danger">
-              {parsed.errors.slice(0, 5).map((err) => <li key={err}>{err}</li>)}
-            </ul>
-          )}
+          <RowList testId="rows-to-fix" title="Not in this import until they are fixed" tone="text-danger" items={parsed.errors} />
+          {parsed.unused.length > 0 && <p className="text-caption text-muted">Columns not used: {parsed.unused.join(", ")}.</p>}
           <>
             <div>
               <Button variant="primary" disabled={busy || parsed.rows.length === 0} onClick={runImport}>
@@ -242,11 +279,17 @@ function BulkImportPanel({ siteId }: { siteId: string }) {
       )}
       {failure && <p role="alert" className="text-caption text-danger">{failure}</p>}
       {result && (
-        <p role="status" className="text-caption text-ink">
-          <span className="font-semibold text-verified">{result.created} created</span>
-          {skipped > 0 && <span className="text-muted">, {skipped} already registered or duplicated</span>}
-          {rejected > 0 && <span className="text-danger">, {rejected} rejected (site or validation)</span>}
-        </p>
+        <div role="status" className="grid gap-3">
+          <p className="text-caption text-ink">
+            <span className="font-semibold text-verified">{result.created} created</span>
+            {skipped > 0 && <span className="text-muted">, {skipped} already registered or duplicated</span>}
+            {refused.length > 0 && <span className="text-danger">, {refused.length} not stored</span>}
+          </p>
+          <RowList testId="rows-refused" title="Not stored" tone="text-danger" items={refused.map((r) => `${at(r)}${r.asset_id ? `, ${r.asset_id}` : ""}: ${r.why}.`)} />
+          <RowList testId="parents-missing" title="Stored without their parent, because it is not registered" items={(result.parents_missing ?? []).map((r) => `${at(r)}, ${r.asset_id}: parent ${r.parent_asset_id}.`)} />
+          <RowList testId="tags-taken" title="Stored, but the tag already means another asset" items={(result.tag_taken ?? []).map((r) => `${at(r)}, ${r.asset_id}: ${r.tag}.`)} />
+          <RowList testId="looks-like" title="Written almost like another asset. Check that they are not the same equipment" items={(result.looks_like ?? []).map((r) => `${at(r)}, ${r.asset_id}: like ${r.like.join(", ")}.`)} />
+        </div>
       )}
     </div>
   );

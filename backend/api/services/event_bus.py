@@ -234,6 +234,7 @@ class EventBusService:
         asset_id: str,
         event_type: str,
         business_id: str | None = None,
+        content: str = "1",
     ) -> bool:
         """
         True if a semantically identical event finished ingesting inside the dedup window
@@ -245,10 +246,13 @@ class EventBusService:
         source systems" — keying on (asset, type) alone instead collapses *two different permits
         on one asset* into one, and the second technician never receives a brief. On a turnaround,
         two permits for the same asset inside ten minutes is routine, not a duplicate.
-        """
-        return bool(await self.redis.exists(self._dedup_key(asset_id, event_type, business_id)))
 
-    async def mark_seen(self, asset_id: str, event_type: str, business_id: str | None = None) -> None:
+        `content` stands for what can change under one `business_id`. Only the latest counts: a permit changed and
+        then changed back is news both times.
+        """
+        return await self.redis.get(self._dedup_key(asset_id, event_type, business_id)) == content
+
+    async def mark_seen(self, asset_id: str, event_type: str, business_id: str | None = None, content: str = "1") -> None:
         """Records an event as ingested. Called last, so a failed ingest stays retryable: marking
         at check time turned a connector's retry after a 500 into "deduplicated" and lost the
         event, and with it a critical PTW brief.
@@ -258,4 +262,4 @@ class EventBusService:
         lock is the upgrade if a duplicate critical brief ever matters.
         """
         ttl = self.settings.DEDUP_WINDOW_MINUTES * 60
-        await self.redis.set(self._dedup_key(asset_id, event_type, business_id), "1", ex=ttl)
+        await self.redis.set(self._dedup_key(asset_id, event_type, business_id), content, ex=ttl)

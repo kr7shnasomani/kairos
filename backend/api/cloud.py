@@ -12,12 +12,11 @@ three times, and never a write, which may already have been saved. tests/test_cl
 
 from functools import cached_property
 
-import httpx
 from postgrest import SyncPostgrestClient
 
 from api.cognito import CognitoAuth
 from api.config import get_settings
-from api.dsql import DsqlTransport
+from api.dsql import DsqlTransport, TableClient
 from api.s3_storage import Bucket
 
 _BASE = "http://dsql"  # never looked up: DsqlTransport reads only the table's name and the query
@@ -26,7 +25,7 @@ _BASE = "http://dsql"  # never looked up: DsqlTransport reads only the table's n
 class Cloud:
     @cached_property
     def _tables(self) -> SyncPostgrestClient:
-        return SyncPostgrestClient(_BASE, http_client=httpx.Client(base_url=_BASE, transport=DsqlTransport()))
+        return SyncPostgrestClient(_BASE, http_client=TableClient(base_url=_BASE, transport=DsqlTransport()))
 
     def table(self, name: str):
         return self._tables.from_(name)

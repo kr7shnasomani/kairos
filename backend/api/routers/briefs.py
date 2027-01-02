@@ -16,6 +16,7 @@ from api.dependencies import BriefIdDep, CurrentUserDep, DbDep, RedisDep, Settin
 from api.models.brief import BriefFeedback
 from api.services import tenant
 from api.services.brief_engine import distinct_sources
+from api.services.brief_facts import newer_permits, raised_deviation_open, replaced_drawings
 from api.services.brief_recheck import queue_recheck
 from api.services.event_bus import EventBusService, governor_exempt
 from api.services.identity import display_names, readable_signer
@@ -42,8 +43,9 @@ _RANK = {"critical": 0, "high": 1, "normal": 2, "medium": 2, "low": 3}
 
 def _priority_rank(b: dict) -> tuple[int, int]:
     rank = _RANK.get(b.get("priority") or "normal", 2)
-    recurring = 0 if b.get("trigger_event_type") == "recurring_failure_detected" else 1
-    return (rank, recurring)
+    # Alarms come last of their kind: a bad hour of them would take every slot from the shift handover.
+    kind = {"recurring_failure_detected": 0, "alarm_acknowledged": 2}.get(b.get("trigger_event_type") or "", 1)
+    return (rank, kind)
 
 
 def page_inbox(
@@ -203,7 +205,31 @@ async def _on_callers_site(db, brief: dict, current_user: dict) -> bool:
             lambda: db.table("assets").select("site_id").eq("asset_id", brief["asset_id"]).limit(1).execute()
         )
         site = (row.data or [{}])[0].get("site_id")
+    elif site is None and brief.get("trigger_event_id"):  # a permit for an area names no equipment
+        row = await asyncio.to_thread(
+            lambda: db.table("operational_events").select("site_id").eq("event_id", brief["trigger_event_id"]).limit(1).execute()
+        )
+        site = (row.data or [{}])[0].get("site_id")
     return tenant.on_visible_site(current_user, site, pinned)
+
+
+async def _refuse_held_or_changed(db, brief: dict) -> None:
+    """409 for a brief held by an open deviation flag, and for a permit that was changed: two people signed a permit's
+    first brief after its equipment had changed, and neither saw what was added."""
+    # Asked again and not only read from the row: a flag whose sending stopped halfway has held nothing yet.
+    if brief.get("delivery_frozen") or await asyncio.to_thread(raised_deviation_open, db, brief):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Someone reported that the equipment does not match its drawings. An engineer has to settle that first.",
+        )
+    if await newer_permits(db, [brief]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="This permit was changed since. Read and sign its newer brief instead.",
+        )
+    if brief.get("requires_countersignature") and await asyncio.to_thread(replaced_drawings, db, brief):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A drawing this brief was read from was replaced since, so its isolation points may be out of date. Send the permit again to get a brief from the new one.",
+        )
 
 
 def _present(brief: dict) -> dict:
@@ -252,7 +278,9 @@ async def get_my_briefs(
         query = query.is_("acknowledged_at", "null")
 
     result = await asyncio.to_thread(lambda: query.execute())
-    all_briefs = result.data or []
+    # An unsigned brief of a permit that was changed since cannot be signed any more, so it does not wait in the inbox.
+    changed = await newer_permits(db, [b for b in result.data or [] if not b.get("acknowledged_at")])
+    all_briefs = [b for b in result.data or [] if b["brief_id"] not in changed]
 
     # Plant state gate: turnaround/shutdown/emergency suppresses all non-critical
     # briefs. Resolved here (I/O) and passed as a verdict into the pure pager.
@@ -379,7 +407,11 @@ async def get_brief(
     # The client used to re-derive who may sign from the user id and home site, which missed the
     # showcase site-wide briefs `_brief_recipients` admits, so the inbox listed briefs the detail
     # page then said the user could not sign. The compliance auditor is read-only (OPA denies it writes).
-    brief["can_ack"] = (
+    brief["replaced_by"] = (await newer_permits(db, [result.data[0]])).get(brief_id)
+    unsigned = brief.get("requires_countersignature") and not brief.get("acknowledged_at")
+    if unsigned and (old := await asyncio.to_thread(replaced_drawings, db, brief)):
+        brief["warnings"] = [f"{', '.join(old)} was replaced since this brief was written. Send the permit again to get a brief from the new drawing", *(brief.get("warnings") or [])]
+    brief["can_ack"] = not brief["replaced_by"] and not (unsigned and old) and (
         brief.get("recipient_user_id") in _brief_recipients(current_user)
         and current_user.get("role") != "compliance"
     )
@@ -405,7 +437,7 @@ async def ack_brief(
 
     result = await asyncio.to_thread(
         lambda: db.table("briefs")
-        .select("brief_id, requires_countersignature, acknowledged_by, acknowledged_at")
+        .select("brief_id, asset_id, requires_countersignature, acknowledged_by, acknowledged_at, ptw_id, trigger_event_id, created_at, delivery_frozen")
         .eq("brief_id", brief_id)
         .in_("recipient_user_id", _brief_recipients(current_user))
         .limit(1)
@@ -423,6 +455,8 @@ async def ack_brief(
             status_code=status.HTTP_409_CONFLICT, detail=f"Brief '{brief_id}' is already acknowledged."
         )
 
+    await _refuse_held_or_changed(db, brief_row)
+
     update: dict = {"acknowledged_by": user_id}
     if not requires_cs:
         update["acknowledged_at"] = now
@@ -431,11 +465,11 @@ async def ack_brief(
     # above, the second overwrote the first and both wrote a signed audit row.
     won = await asyncio.to_thread(
         lambda: db.table("briefs").update(update).eq("brief_id", brief_id)
-        .is_("acknowledged_by", "null").execute()
+        .is_("acknowledged_by", "null").eq("delivery_frozen", False).execute()
     )
     if not won.data:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=f"Brief '{brief_id}' is already acknowledged."
+            status_code=status.HTTP_409_CONFLICT, detail="This brief was signed or held a moment ago. Reload it."
         )
     signature = _sign_acknowledgment(app_settings.APP_SECRET_KEY, brief_id, user_id, "acknowledged", now)
     await asyncio.to_thread(
@@ -490,7 +524,8 @@ async def countersign_brief(
     # Site-scoped below via the brief's address or asset (`_on_callers_site`).
     result = await asyncio.to_thread(
         lambda: db.table("briefs")
-        .select("brief_id, asset_id, recipient_user_id, requires_countersignature, acknowledged_by, acknowledged_at, countersigned_by")
+        .select("brief_id, asset_id, recipient_user_id, requires_countersignature, acknowledged_by, acknowledged_at, countersigned_by, "
+                "ptw_id, trigger_event_id, created_at, delivery_frozen")
         .eq("brief_id", brief_id)
         .limit(1)
         .execute()
@@ -525,18 +560,19 @@ async def countersign_brief(
                    "the acknowledging user cannot countersign their own brief.",
         )
 
+    await _refuse_held_or_changed(db, brief_row)
+
     # Conditional, like `ack`: a second concurrent countersign must not overwrite the first.
     won = await asyncio.to_thread(
         lambda: db.table("briefs").update({
             "countersigned_by": user_id,
             "countersigned_at": now,
             "acknowledged_at": now,  # both signatures now present
-        }).eq("brief_id", brief_id).is_("countersigned_by", "null").execute()
+        }).eq("brief_id", brief_id).is_("countersigned_by", "null").eq("delivery_frozen", False).execute()
     )
     if not won.data:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Brief '{brief_id}' is already countersigned.",
+            status_code=status.HTTP_409_CONFLICT, detail="This brief was signed or held a moment ago. Reload it.",
         )
     countersignature = _sign_acknowledgment(
         app_settings.APP_SECRET_KEY, brief_id, user_id, "countersigned", now
@@ -595,7 +631,7 @@ async def submit_feedback(
         .limit(1)
         .execute()
     )
-    if not found.data or not _may_read(found.data[0], current_user):
+    if not found.data or not _may_read(found.data[0], current_user) or not await _on_callers_site(db, found.data[0], current_user):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brief {brief_id} not found.")
     try:
         await asyncio.to_thread(

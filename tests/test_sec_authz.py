@@ -426,11 +426,11 @@ def test_a_brief_assembled_while_a_deviation_flag_is_open_is_held():
 
 
 def test_only_a_pending_flag_a_person_raised_holds_briefs():
-    from api.services.brief_engine import raised_deviation_open
+    from api.services.brief_facts import raised_deviation_open
     from api.services.tenant import PIPELINE_SUBMITTER
 
     db = FakeDb(rows={"quarantine_items": []})
-    raised_deviation_open(db, "EQ-1")
+    raised_deviation_open(db, {"asset_id": "EQ-1"})
     ops = db.calls[0][1]
     assert ("eq", ("asset_id", "EQ-1"), {}) in ops
     assert ("eq", ("review_status", "pending"), {}) in ops
@@ -441,6 +441,7 @@ def test_only_a_pending_flag_a_person_raised_holds_briefs():
 @pytest.mark.parametrize(("still_held", "released"), [(True, False), (False, True)])
 def test_resolving_a_flag_releases_briefs_only_when_no_other_flag_holds_them(monkeypatch, still_held, released):
     monkeypatch.setattr(events_router, "raised_deviation_open", lambda *_a: still_held)
+    monkeypatch.setattr(events_router, "briefs_about", lambda *_a: [{"brief_id": "b-1", "asset_id": "EQ-1", "delivery_frozen": True}])
     item = "6f1c1f9e-1b7a-4c51-9d1e-2b5d8e6a7c10"
     db = FakeDb(rows={"quarantine_items": [{"item_id": item, "review_status": "pending", "asset_id": "EQ-1",
                                                    "content": "c"}], "briefs": []})
@@ -1322,7 +1323,8 @@ def test_login_and_asset_inputs_are_bounded():
         LoginRequest(email="a" * 321, password="x")
     base = {"name": "n", "equipment_class": "pump", "criticality": "critical", "site_id": "S", "facility_id": "F", "confirmed_by_user_id": "u"}
     assert AssetCreate(tag_number="P-205", **base).tag_number == "P-205"
-    for bad in ("P/205", "P#205", "", "-P"):
+    assert AssetCreate(tag_number=" P/205  A ", **base).tag_number == "P/205 A"  # the plant's own spelling; the id is made from it
+    for bad in ("", "///", "P\x00-1", "P" * 201):
         with pytest.raises(ValidationError):
             AssetCreate(tag_number=bad, **base)
 
@@ -1511,7 +1513,11 @@ def test_event_priority_follows_what_the_event_is():
     assert [p(e["event_type"], e["payload"]) for e in _FEED] == ["critical", "critical", "high", "low"]
     assert p("alarm_acknowledged", {"severity": "medium"}) == "normal"
     assert p("inspection_complete", {"result": "passed"}) == "normal"
-    assert p("work_order_created", {"priority": "bogus"}) == "normal"
+    assert p("work_order_created", {}) == "normal"
+    for word in ("bogus", "1", "sehr hoch", "HIGH", " High "):  # never filed as ordinary because nobody knows the word
+        assert p("work_order_created", {"priority": word}) == p("alarm_acknowledged", {"severity": word}) == "high"
+    for word in ("FAIL", "Not OK", "nicht bestanden", "rejected", "2", ""):
+        assert p("inspection_complete", {"result": word}) == "high"
 
 
 def test_event_feed_filters_on_derived_priority_and_the_rows_text():

@@ -240,7 +240,7 @@ class _FakeGraph:
         self._by_asset = by_asset
         self.asked: list[str] = []
 
-    async def get_verified_topology_for_asset(self, asset_tag: str, limit: int = 20, aliases=()):
+    async def get_verified_topology_for_asset(self, asset_tag: str, limit: int = 20, aliases=(), documents=()):
         self.asked.append(asset_tag)
         return self._by_asset.get(asset_tag.upper(), [])
 
@@ -263,7 +263,7 @@ class _Vault:
 
     def __init__(self, docs, asset_site="SITE_A", fixtures=()):
         self.tables = {
-            "documents": docs, "asset_alias_map": [], "assets": [{"site_id": asset_site}] if asset_site else [],
+            "documents": docs, "asset_alias_map": [], "assets": [{"asset_id": "P-101", "site_id": asset_site}] if asset_site else [],
             "quarantine_items": [{"session_context": {"source_document_id": d}} for d in fixtures],
         }
 
@@ -332,7 +332,7 @@ async def test_graph_failure_degrades_to_no_evidence_not_an_error():
     from api.routers.search import _verified_topology_evidence
 
     class _Broken:
-        async def get_verified_topology_for_asset(self, asset_tag, limit=20, aliases=()):
+        async def get_verified_topology_for_asset(self, asset_tag, limit=20, aliases=(), documents=()):
             raise RuntimeError("neo4j unreachable")
 
     assert await _verified_topology_evidence("isolation boundary for V-247?", _Broken()) == []
@@ -381,7 +381,7 @@ def test_fixture_elements_never_reach_copilot_evidence_or_permit_briefs(monkeypa
     ]
 
     class Graph:
-        async def get_verified_topology_for_asset(self, _tag, limit=20, aliases=()):
+        async def get_verified_topology_for_asset(self, _tag, limit=20, aliases=(), documents=()):
             return rows
 
     async def fixtures(_sb):
@@ -406,7 +406,7 @@ def test_failed_fixture_lookup_admits_no_topology(monkeypatch):
     from api.services import brief_engine as brief_module
 
     class Graph:
-        async def get_verified_topology_for_asset(self, _tag, limit=20, aliases=()):
+        async def get_verified_topology_for_asset(self, _tag, limit=20, aliases=(), documents=()):
             return [{"element_id": "XV-1", "label": "XV-1", "element_type": "valve", "document_id": "DOC-FIX", "authority_level": 3, "confidence": 0.9}]
 
     async def failed(_sb):
@@ -430,6 +430,7 @@ def test_failed_fixture_lookup_admits_no_topology(monkeypatch):
     ("V-247", _drawing(site="SITE_B"), False),  # another site's V-247
     ("V-247", _drawing(status="superseded"), False),
     ("DEMO-V-247", _drawing(site="SITE_DEMO"), True),
+    ("DEMO-V-247", _drawing(site="SITE_DEMO_B"), False),  # the other showcase site's
     ("DEMO-V-247", _drawing(), False),
 ])
 async def test_a_drawing_speaks_only_for_its_own_plants_equipment(monkeypatch, tag, drawing, trusted):
@@ -441,7 +442,7 @@ async def test_a_drawing_speaks_only_for_its_own_plants_equipment(monkeypatch, t
         return set()
 
     monkeypatch.setattr(topology, "fixture_document_ids", none)
-    rows = await topology.trusted_topology(_Vault([drawing]), tag, [_element("XV-203", "isolation_valves")])
+    rows = await topology.trusted_topology(_Vault([drawing], asset_site="SITE_DEMO" if tag.startswith("DEMO-") else "SITE_A"), tag, [_element("XV-203", "isolation_valves")])
     assert bool(rows) is trusted
 
 
@@ -462,10 +463,13 @@ def test_a_drawings_elements_keep_their_own_ids():
     from api.services.pid import with_unique_ids
 
     out = with_unique_ids({"isolation_valves": [
-        {"id": "V1", "tag": "XV-1"}, {"id": "V1", "tag": "XV-2"}, {"tag": "XV-3"}, {}, "noise",
+        {"id": "V1", "tag": "XV-1"}, {"id": "V1", "tag": "XV-2"}, {"tag": "XV-3"}, {}, "XV-9", None,
     ]})
-    assert [v["id"] for v in out["isolation_valves"]] == ["V1", "V1-2", "XV-3", "TOPO-isolation_valves"]
+    assert [v["id"] for v in out["isolation_valves"]] == ["V1", "V1-2", "XV-3", "TOPO-isolation_valves", "XV-9"]
     assert out["equipment_nodes"] == []
+    # A valve the reader returned in a shape nobody asked for is still a valve, and goes to review.
+    for shape in ("XV-9", {"tag": "XV-9"}, {"XV-9": {"type": "gate"}}, {"XV-9": "gate"}, [["XV-9"]]):
+        assert "XV-9" in with_unique_ids({"isolation_valves": shape})["isolation_valves"][0]["tag"]
 
 
 def test_a_retried_drawing_keeps_its_edges_and_reading(monkeypatch):
@@ -571,19 +575,17 @@ async def test_a_drawing_that_prints_the_assets_alias_is_found(monkeypatch):
     asked = []
 
     class Graph:
-        async def get_verified_topology_for_asset(self, tag, limit=500, aliases=()):
+        async def get_verified_topology_for_asset(self, tag, limit=500, aliases=(), documents=()):
             asked.append((tag, list(aliases)))
             return []
 
     engine = object.__new__(brief_engine.BriefEngine)
     engine.graph, engine.db = Graph(), _Vault([])
-    engine.db.tables["asset_alias_map"] = [{"alias": "P-101"}]
+    engine.db.tables["asset_alias_map"] = [{"alias": "P-101", "canonical_asset_id": "EQ-101", "confirmed": True}]
     await engine._asset_pid_topology("EQ-101")
     known = [{"alias": "P-101", "canonical_asset_id": "EQ-101"}, {"alias": "P-9", "canonical_asset_id": "EQ-9"}]
     await _verified_topology_evidence("isolation boundary for EQ-101?", Graph(), known, db=_Vault([]))
     assert asked == [("EQ-101", ["P-101"])] * 2
-
-    seen = {}
 
     class Session:
         async def __aenter__(self):
@@ -593,16 +595,19 @@ async def test_a_drawing_that_prints_the_assets_alias_is_found(monkeypatch):
             return False
 
         async def run(self, cypher, **params):
-            seen.update(params, cypher=cypher)
+            async def rows(found):
+                for row in found:
+                    yield row
+            if "wanted" in params:
+                return rows([{"document_id": d, "printed": said, "statuses": states} for d, said, *states in (
+                    ("D1", "P-101/102", "unverified", "verified"), ("D2", "EQ 101", "verified"), ("D3", "20-P-102", "verified"), ("D4", "P-103", "verified"),
+                    ("D5", "P-102", "disputed"), ("D6", "P-102", "unverified"))])
+            read.extend(params["documents"])
+            return rows([])
 
-            async def rows():
-                return
-                yield
-            return rows()
-
-    await GraphService(type("D", (), {"session": lambda self, **_k: Session()})(), "neo4j").get_verified_topology_for_asset(
-        "EQ-101", aliases=["p-101"])
-    assert seen["labels"] == ["EQ-101", "P-101"] and "toUpper(anchor.label) IN $labels" in seen["cypher"]
+    read = []
+    await GraphService(type("D", (), {"session": lambda self, **_k: Session()})(), "neo4j").get_verified_topology_for_asset("EQ-101", aliases=["p-102"])
+    assert read == ["D1", "D2"]  # what isolates it is read only from a drawing that surely names it
 
 
 def test_an_unread_drawing_is_tried_again_before_the_stand_in_is_used(monkeypatch):

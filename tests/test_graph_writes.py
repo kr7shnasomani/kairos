@@ -97,7 +97,7 @@ def test_a_graph_write_that_fails_late_is_not_taken_as_done():
 
     graph, day = GraphService(Late(), "neo4j"), datetime(2026, 1, 1, tzinfo=UTC)
     for write in (graph.merge_document_node("D"), graph.merge_concept_node("C"), graph.merge_person_node("P"),
-                  graph.merge_organisation_node("O"), graph.close_validity_window("E", day)):
+                  graph.merge_organisation_node("O"), graph.verify_limit("E"), graph.restore_document_facts([], why="W", still_wrong=[])):
         with pytest.raises(ConnectionError):
             asyncio.run(write)
 

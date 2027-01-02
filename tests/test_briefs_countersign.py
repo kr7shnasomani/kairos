@@ -34,6 +34,15 @@ class _Query:
     def is_(self, *_a):
         return self
 
+    def order(self, *_a, **_k):
+        return self
+
+    def range(self, *_a):
+        return self
+
+    def neq(self, *_a):
+        return self
+
     def limit(self, _n):
         return self
 
@@ -48,7 +57,7 @@ class _Query:
 
     def execute(self):
         # `lost_race`: another signer's conditional update landed first, so this one matches no row.
-        rows = [] if (self._updating and self._lost_race) else self._rows
+        rows = [] if self._table == "quarantine_items" or self._updating and self._lost_race else self._rows
         return type("Result", (), {"data": rows})()
 
 
@@ -74,6 +83,7 @@ def _brief(**overrides) -> dict:
         "acknowledged_by": ENGINEER["user_id"],
         "acknowledged_at": None,
         "countersigned_by": None,
+        "delivery_frozen": False,
     }
     row.update(overrides)
     return row
@@ -195,3 +205,56 @@ async def test_a_permit_on_another_site_cannot_be_countersigned():
     assert exc.value.status_code == 404
     assert "updates" not in sb.sink
 
+
+
+async def test_a_brief_of_a_permit_that_was_changed_cannot_be_signed():
+    """Both signatures went onto the first brief after a second vessel had been added to the permit."""
+    from api.routers.briefs import ack_brief, submit_feedback
+    from api.models.brief import BriefFeedback
+    from api.services.brief_facts import newer_permits
+    from tests.fakes import Tables
+
+    def row(brief, event, day, **more):
+        return _brief(brief_id=brief, ptw_id="PTW-1", trigger_event_id=event, created_at=f"2026-06-0{day}T00:00:00Z", **more)
+
+    briefs = [row("b-1", "e-1", 1), row("b-2", "e-2", 2, acknowledged_by=None), row("b-far", "e-far", 3)]  # the far plant uses the same number
+    db = Tables(briefs=briefs, assets=[{"asset_id": "EQ-101", "site_id": "SITE_001"}], operational_events=[
+        {"event_id": "e-1", "site_id": "SITE_001"}, {"event_id": "e-2", "site_id": "SITE_001"}, {"event_id": "e-far", "site_id": "SITE_002"}])
+    db.tables["briefs"].sort(key=lambda b: b["created_at"], reverse=True)  # as the query asks
+    assert await newer_permits(db, briefs) == {"b-1": "b-2"}
+    with pytest.raises(HTTPException) as refused:
+        await countersign_brief("b-1", db, RELIABILITY)
+    assert refused.value.status_code == 409 and "newer brief" in refused.value.detail
+    assert (await ack_brief("b-2", ENGINEER, db))["status"] == "pending_countersignature"
+    # And another plant's staff cannot report it: they get the 404 that opening it gives.
+    with pytest.raises(HTTPException) as refused:
+        await submit_feedback("b-1", BriefFeedback(rating="incorrect"), {"user_id": "u-far", "role": "engineer", "site_id": "SITE_002"}, db)
+    assert refused.value.status_code == 404
+
+
+async def test_a_brief_held_by_a_deviation_flag_is_not_signed():
+    """Someone reported that the equipment does not match its drawings; the permit could still be signed by both."""
+    sb = FakeDb(_brief(delivery_frozen=True))
+    with pytest.raises(HTTPException) as exc:
+        await countersign_brief("b-1", sb, RELIABILITY)
+    assert exc.value.status_code == 409 and "updates" not in sb.sink
+
+
+async def test_a_permit_whose_drawing_was_replaced_cannot_be_signed_and_can_be_sent_again():
+    from fastapi import HTTPException
+
+    from api.routers.briefs import _refuse_held_or_changed
+    from api.services.brief_facts import permit_drawn_again
+    from tests.fakes import Tables
+
+    brief = {"brief_id": "b-1", "ptw_id": "PTW-1", "asset_id": "P-1", "requires_countersignature": True, "created_at": "2026-12-01T00:00:00+00:00",
+             "sources": [{"document_id": "D-1", "document_type": "pid_drawing"}, {"document_id": "D-2", "document_type": "procedure"}]}
+    db = Tables(briefs=[brief], documents=[{"document_id": "D-1", "status": "active"}, {"document_id": "D-2", "status": "superseded"}], quarantine_items=[], assets=[],
+                operational_events=[], asset_alias_map=[])
+    await _refuse_held_or_changed(db, brief)
+    assert not await permit_drawn_again(db, "PTW-1", "P-1")
+    db.tables["documents"][0]["status"] = "superseded"
+    assert await permit_drawn_again(db, "PTW-1", "P-1")
+    with pytest.raises(HTTPException) as refused:
+        await _refuse_held_or_changed(db, {k: v for k, v in brief.items() if k != "sources"})
+    assert refused.value.status_code == 409 and "Send the permit again" in refused.value.detail

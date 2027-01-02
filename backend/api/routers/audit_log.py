@@ -78,7 +78,7 @@ async def get_audit_log(
     action: str | None = Query(None, max_length=100, description="Filter by action type"),
     performed_by: str | None = Query(None, max_length=200, description="Filter by user ID"),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
 ) -> dict:
     """
     Returns immutable audit trail entries for the evidence lineage panel.

@@ -750,10 +750,10 @@ async def test_the_graph_endpoint_builds_a_network_and_hides_test_documents(monk
                 "events": [{"event_id": "E1", "event_type": "work_order_created"}],
             }
 
-    async def canonical(asset_id, graph, db):
+    async def canonical(asset_id, graph, db, site_id=None):
         return asset_id
 
-    async def allowed(graph, asset_id, user):
+    async def allowed(graph, asset_id, user, asked=None):
         return {}
 
     async def rows(db, ids):

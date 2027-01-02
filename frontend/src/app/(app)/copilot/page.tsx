@@ -175,7 +175,7 @@ export default function CopilotPage() {
   const empty = turns.length === 0;
 
   return (
-    <div data-testid="copilot-workspace" className="relative flex flex-col h-[calc(100dvh-64px)] lg:h-dvh w-full">
+    <div data-testid="copilot-workspace" className="relative flex h-[calc(100dvh-64px)] w-full flex-col lg:h-dvh">
       {/* Its own row above the conversation, not floating over it: absolutely positioned, these
           two buttons covered the question and answer text whenever the conversation scrolled. */}
       <div className="page-actions relative flex shrink-0 justify-end gap-2 px-4 pt-3 sm:px-6">
@@ -239,38 +239,31 @@ export default function CopilotPage() {
               </div>
             </div>
           ) : (
-            <div className="mx-auto w-full max-w-3xl flex-1 space-y-8 px-4 pt-4 pb-8 sm:px-6">
+            <div className="mx-auto w-full max-w-3xl flex-1 space-y-10 px-4 pt-4 pb-10 sm:px-6">
               {turns.map((t) => (
-                <div key={t.id} className="flex flex-col gap-4">
-                  {/* User bubble — right aligned */}
-                  <div className="flex justify-end">
-                    <div className="max-w-[80%] space-y-1">
-                      <div className="rounded-2xl rounded-br-sm bg-accent px-4 py-3 text-sm leading-relaxed text-on-accent">
-                        {t.query}
-                      </div>
-                      {t.asOf && (
-                        <p className="ml-auto w-fit border border-line bg-surface px-2 py-0.5 text-label text-muted">
-                          as of {parseLocalDate(t.asOf).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
-                        </p>
-                      )}
-                    </div>
+                <div key={t.id} className="flex flex-col gap-6">
+                  {/* The question is a small box on the right and the answer a white card across the column, so where a
+                      message sits says whose it is and neither side needs a picture. */}
+                  <div className="flex flex-col items-end gap-1">
+                    <h2 className="sr-only">You asked</h2>
+                    <p className="max-w-[85%] whitespace-pre-wrap border border-line bg-surface px-4 py-2.5 text-subtitle leading-relaxed text-ink [overflow-wrap:anywhere] sm:max-w-[75%]">
+                      {t.query}
+                    </p>
+                    {t.asOf && (
+                      <p className="text-label text-muted">
+                        As of {parseLocalDate(t.asOf).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+                      </p>
+                    )}
                   </div>
-
-                  {/* Kairos avatar + answer */}
-                  <div className="flex items-start gap-3">
-                    {/* mt-2.5: centred on the first line of the reply (card p-4, or Thinking's py-3.5). */}
-                    <div className="mt-2.5 grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft">
-                      <Icon name="chat-centered-text" className="size-4 text-accent" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      {t.error ? (
-                        <AnswerError message={t.error} onRetry={inFlight ? undefined : () => retry(t)} />
-                      ) : t.answer ? (
-                        <Answer data={t.answer} query={t.query} streaming={t.streaming} onRetry={inFlight ? undefined : () => retry(t)} />
-                      ) : (
-                        <Thinking />
-                      )}
-                    </div>
+                  <div data-testid="copilot-reply" className="border border-line bg-surface p-4 sm:p-5">
+                    <h2 className="sr-only">Copilot answered</h2>
+                    {t.error ? (
+                      <AnswerError message={t.error} onRetry={inFlight ? undefined : () => retry(t)} />
+                    ) : t.answer ? (
+                      <Answer data={t.answer} query={t.query} streaming={t.streaming} onRetry={inFlight ? undefined : () => retry(t)} />
+                    ) : (
+                      <Thinking />
+                    )}
                   </div>
                 </div>
               ))}

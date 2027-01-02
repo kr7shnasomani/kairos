@@ -84,6 +84,15 @@ class SearchEngineService:
             },
         )
 
+    async def texts(self, document_ids: list[str], group: str | None) -> dict[str, str]:
+        """The full text of each document the index holds. One it does not hold is left out."""
+        if not document_ids:
+            return {}
+        found = await self.client.mget(
+            index=tenant.store_for(self.settings.ELASTICSEARCH_INDEX_DOCUMENTS, group), ids=document_ids, source_includes=["content"],
+        )
+        return {d["_id"]: d["_source"].get("content") or "" for d in found["docs"] if d.get("found")}
+
     async def search(
         self,
         query: str,
@@ -164,26 +173,23 @@ class SearchEngineService:
             },
         }
 
-        try:
-            # ignore_unavailable: the showcase indices do not exist until the showcase is loaded.
-            response = await self.client.search(index=indices, body=body, ignore_unavailable=True)
-            hits = response["hits"]["hits"]
-            return [
-                {
-                    "document_id": h["_source"].get("document_id"),
-                    "asset_id": h["_source"].get("asset_id"),
-                    "title": h["_source"].get("title"),
-                    "document_type": h["_source"].get("document_type", "unknown"),
-                    "snippet": " … ".join(h.get("highlight", {}).get("content", [])) or (h["_source"].get("content", "")[:220]),
-                    "score": h["_score"],
-                    "authority_level": h["_source"].get("authority_level", 5),
-                    "status": h["_source"].get("status", "active"),
-                }
-                for h in hits
-            ]
-        except Exception as e:
-            log.error("elasticsearch.search_failed", error=str(e))
-            return []
+        # A search that fails raises: an empty list says that nothing is on file.
+        # ignore_unavailable: the showcase indices do not exist until the showcase is loaded.
+        response = await self.client.search(index=indices, body=body, ignore_unavailable=True)
+        hits = response["hits"]["hits"]
+        return [
+            {
+                "document_id": h["_source"].get("document_id"),
+                "asset_id": h["_source"].get("asset_id"),
+                "title": h["_source"].get("title"),
+                "document_type": h["_source"].get("document_type", "unknown"),
+                "snippet": " … ".join(h.get("highlight", {}).get("content", [])) or (h["_source"].get("content", "")[:220]),
+                "score": h["_score"],
+                "authority_level": h["_source"].get("authority_level", 5),
+                "status": h["_source"].get("status", "active"),
+            }
+            for h in hits
+        ]
 
     def _asset_mapping(self) -> dict:
         return {

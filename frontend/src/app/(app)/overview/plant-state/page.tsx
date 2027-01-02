@@ -5,7 +5,7 @@ import type { PlantOperatingState, PlantState } from "@/lib/types";
 import { getPlantState, setPlantState } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { ADMIN_VIEW_ROLES, useProfile } from "@/components/use-role";
-import { Modal, StatusBadge, Button, PageHeader, BackLink } from "@/components/ui";
+import { Modal, StatusBadge, Button, PageHeader, BackLink, ErrorState } from "@/components/ui";
 import { fmtRelTime } from "@/lib/format";
 import { STATE_META, STATES, toneToken } from "./_components/state-meta";
 
@@ -76,10 +76,7 @@ export default function PlantStatePage() {
             </span>
           </div>
         ) : (
-          <div className="mt-3 flex items-center gap-3">
-            <span className="text-body text-muted">Couldn&apos;t load the current state.</span>
-            <Button onClick={state.status === "error" ? state.retry : undefined}>Retry</Button>
-          </div>
+          <ErrorState size="row" className="mt-3" title="Could not load the current state" error={state.status === "error" ? state.error : undefined} onRetry={state.status === "error" ? state.retry : undefined} />
         )}
       </section>
 
@@ -133,7 +130,7 @@ export default function PlantStatePage() {
               >
                 Set to {STATE_META[selected].label}
               </Button>
-              <Button variant="ghost" onClick={() => { setSelected(null); setSuccess(false); }}>
+              <Button variant="cancel" onClick={() => { setSelected(null); setSuccess(false); }}>
                 Cancel
               </Button>
             </div>
@@ -180,7 +177,7 @@ export default function PlantStatePage() {
             <Button variant="danger" disabled={busy} onClick={handleConfirm}>
               {busy ? "Updating…" : `Confirm: ${STATE_META[selected].label}`}
             </Button>
-            <Button variant="ghost" onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="cancel" onClick={() => setConfirming(false)}>Cancel</Button>
           </div>
         </Modal>
       )}

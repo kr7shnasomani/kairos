@@ -13,7 +13,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from api.dependencies import CurrentUserDep, DbDep
+from api.dependencies import CurrentUserDep, DbDep, same_plant
 from api.services import tenant
 
 log = structlog.get_logger(__name__)
@@ -34,8 +34,8 @@ class AnnotationRequest(BaseModel):
     entity_type: str = Field(..., max_length=64)
     corrected_type: str | None = Field(None, max_length=64)
     is_correct: bool
-    span_start: int | None = None
-    span_end: int | None = None
+    span_start: int | None = Field(None, ge=0, lt=2**31)  # what the column holds
+    span_end: int | None = Field(None, ge=0, lt=2**31)
 
 
 # =============================================================================
@@ -55,6 +55,7 @@ async def create_annotation(
     """
     annotated_by = current_user.get("user_id", "unknown")
     await tenant.guard_row(db, current_user, "documents", payload.document_id)
+    await same_plant(db, current_user, "documents", payload.document_id)
 
     # Rate limit and de-duplicate against this user's own earlier annotations. The table already
     # holds everything needed (annotated_by, document_id, entity_text), so no new store is added.
@@ -209,9 +210,10 @@ async def list_annotations(
     db: DbDep,
     document_id: str = Query(..., description="Document ID to fetch annotations for"),
     limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
 ) -> dict:
     """Returns all NER annotations for a document, ordered by creation time."""
+    await same_plant(db, current_user, "documents", document_id)
     result = await asyncio.to_thread(
         lambda: db.table("ner_annotations")
         .select("*", count="exact")

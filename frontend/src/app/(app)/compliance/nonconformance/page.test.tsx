@@ -142,7 +142,7 @@ describe("NonConformancePage", () => {
 
     render(<NonConformancePage />);
 
-    expect(await screen.findByText("Could not load non-conformances.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load the non-conformances")).toBeInTheDocument();
     expect(screen.queryByTestId("nonconformance-summary")).not.toBeInTheDocument();
   });
 });

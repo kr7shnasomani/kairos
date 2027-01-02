@@ -299,13 +299,16 @@ def test_a_date_only_as_of_means_the_end_of_that_day():
     """The Copilot's picker sends YYYY-MM-DD, which parsed to midnight and dropped that day's documents."""
     from fastapi import HTTPException
 
-    from api.routers.search import parse_as_of
+    from api.routers.assets import parse_as_of
 
     assert parse_as_of("2025-01-15") == datetime(2025, 1, 15, 23, 59, 59, 999999, tzinfo=UTC)
     assert parse_as_of("2025-01-15T08:30:00+00:00") == datetime(2025, 1, 15, 8, 30, tzinfo=UTC)
     assert parse_as_of(None) is None and parse_as_of("") is None
     with pytest.raises(HTTPException) as exc:
         parse_as_of("15/01/2025")
+    for edge in ("0001-01-01T00:00:00+05:30", "9999-12-31T23:59:59-05:30"):  # no such moment in UTC
+        with pytest.raises(HTTPException):
+            parse_as_of(edge)
     assert exc.value.status_code == 422
 
 

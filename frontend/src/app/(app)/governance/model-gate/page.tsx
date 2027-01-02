@@ -8,14 +8,13 @@ import type { TooltipContentProps } from "recharts";
 import { CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, Tooltip, XAxis, YAxis } from "recharts";
 import { AXIS, ChartContainer, GRID, LEGEND, TONE_VAR, TOOLTIP, downsample } from "@/components/charts";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
-import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
+import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink, ErrorState } from "@/components/ui";
 import { Card, PanelTitle } from "@/components/ui-card";
 import { Skeleton } from "@/components/skeleton";
 import { getModelGateHistory, runModelGate } from "@/lib/api";
 import { fmtNum, fmtPct, fmtRelTime } from "@/lib/format";
 import type { ModelGateResult } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
-import { plainError } from "@/lib/utils";
 import { useRole, ADMIN_VIEW_ROLES } from "@/components/use-role";
 import { DemoGate } from "@/components/demo-gate";
 
@@ -175,11 +174,7 @@ export default function ModelGatePage() {
       {runError && <p className="mt-4 border border-line bg-surface px-4 py-3 text-caption text-danger">{runError}</p>}
 
       {state.status === "error" ? (
-        <section data-testid="model-gate-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load gate history.</p>
-          <p className="mt-1 text-caption text-muted">{plainError(state.error)}</p>
-          <Button className="mt-4" onClick={state.retry}>Retry</Button>
-        </section>
+        <ErrorState data-testid="model-gate-error" className="mt-6" title="Could not load the gate history" error={state.error} onRetry={state.retry} />
       ) : (
         <>
           <Card className="mt-5 flex flex-wrap items-center gap-2 px-4 py-3 text-caption text-muted">

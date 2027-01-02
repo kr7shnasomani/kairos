@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { Reveal } from "@/components/reveal";
 import { notFound } from "next/navigation";
-import { getDocument, getDocumentStatus, isForbidden, isNotFound } from "@/lib/api";
+import { getDocument, getDocumentStatus, getOldValues, isForbidden, isNotFound } from "@/lib/api";
 import { authorityLabel, relativeTime } from "@/lib/utils";
 import { label } from "@/lib/labels";
 import { AuthorityBadge, SourceChip, StatusBadge, Timeline, type TimelineEvent, PageHeader, Timestamp, BackLink } from "@/components/ui";
@@ -13,6 +13,7 @@ import { ExtractFormAction } from "./extract-form-action";
 import { DemoFence } from "@/components/demo-fence";
 import { ExtractionPanel } from "./extraction-panel";
 import { OcrReviewActions } from "./ocr-review-actions";
+import { OldValuesNotice } from "./old-values-notice";
 import { ViewFileLink } from "@/components/view-file-link";
 import { RedactedExport } from "./redacted-export";
 import type { VaultDocument } from "@/lib/types";
@@ -62,9 +63,10 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
   // from the new document to the old). Independent of the pipeline status, so fetched together.
   // A status failure hides only the review notice; it never blocks the document itself.
   const otherId = d.superseded_by ?? d.version_chain;
-  const [other, status] = await Promise.all([
+  const [other, status, oldValues] = await Promise.all([
     otherId ? getDocument(otherId).then(({ data }) => data).catch(() => null) : null,
     getDocumentStatus(d.document_id).then(({ data }) => data).catch(() => null),
+    getOldValues(d.document_id).then(({ data }) => data).catch(() => null),
   ]);
 
   const versions = other && (d.superseded_by ? { old: d, newer: other } : { old: other, newer: d });
@@ -138,6 +140,8 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
           </p>
         </div>
       )}
+
+      <OldValuesNotice items={oldValues} />
 
       {d.document_type === "pid_drawing" && (
         <div className="mt-4 flex items-center justify-between rounded-xl border border-line bg-surface px-4 py-3">

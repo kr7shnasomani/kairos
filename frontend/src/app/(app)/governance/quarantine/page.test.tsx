@@ -188,7 +188,7 @@ describe("QuarantinePage", () => {
   it("shows no counts when the queue fails to load", async () => {
     mocks.getQuarantine.mockRejectedValue(new Error("offline"));
     render(<QuarantinePage />);
-    await waitFor(() => expect(screen.getByText("Could not load the quarantine queue.")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Could not load the quarantine queue")).toBeInTheDocument());
     expect(screen.getByTestId("quarantine-summary")).toBeEmptyDOMElement();
     expect(screen.getByRole("group", { name: "Review status" })).not.toHaveTextContent(/\d/);
   });
@@ -206,14 +206,14 @@ describe("QuarantinePage", () => {
     mocks.getItemPhoto.mockRejectedValueOnce(new Error("no")).mockResolvedValueOnce("https://files.test/p.jpg");
     render(<QuarantinePage />);
     fireEvent.click(await screen.findByText("Observation 0"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The photo could not be shown.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not show the photo");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     const photo = await screen.findByRole("img", { name: /Photo of the deviation/ });
     expect(photo).toHaveAttribute("src", "https://files.test/p.jpg");
     expect(mocks.getItemPhoto).toHaveBeenCalledWith("q-0");
     expect(screen.getByText("Flagged (phone clock)")).toBeInTheDocument();
     fireEvent.error(photo);
-    expect(await screen.findByRole("alert")).toHaveTextContent("The photo could not be shown.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not show the photo");
   });
 
   it("shows a reported brief with its documents, and the sender's answer, and offers no promote", async () => {

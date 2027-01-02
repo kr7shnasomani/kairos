@@ -81,7 +81,8 @@ class Table:
 
 def _last(params: httpx.QueryParams, name: str, default: int) -> int:
     """A query paged a second time carries both pages, and PostgREST goes by the last one."""
-    return int((params.get_list(name) or [default])[-1])
+    # A number past what the database can count to is past every row.
+    return min(int((params.get_list(name) or [default])[-1]), 2**63 - 1)
 
 
 def _split(text: str) -> list[str]:
@@ -119,6 +120,14 @@ def _inside(text: str) -> str:
     return text[1:-1]
 
 
+# Ours, PostgREST has no such filter: the equipment or the document this column names belongs to none of these sites.
+# In the database because a list of ids grows with the plants until no request can carry it. No site on it is not elsewhere.
+_ELSEWHERE = {
+    "asset_elsewhere": 'EXISTS (SELECT 1 FROM "assets" o WHERE o."asset_id" = {} AND o."site_id" <> ALL({}))',
+    "document_elsewhere": """EXISTS (SELECT 1 FROM "documents" o WHERE o."document_id" = {} AND o."access_tags" ->> 'site_id' <> ALL({}))""",
+}
+
+
 class Builder:
     """Builds the statement for one request on one table. The table is always aliased `t`."""
 
@@ -141,9 +150,9 @@ class Builder:
         name = self.known(_unquote(name))
         expr, sql_type = f't."{name}"', self.table.columns[name]
         for arrow, step in zip(path[::2], path[1::2], strict=True):
-            if not step or step.isdigit() or ":" in step:
+            if not step or ":" in step:
                 raise _unsupported(f"the JSON path {ref!r}")
-            expr, sql_type = f"({expr} {arrow} {self.bind(step)})", "text" if arrow == "->>" else "jsonb"
+            expr, sql_type = f"({expr} {arrow} {self.bind(step, 'integer' if step.isdecimal() else 'text')})", "text" if arrow == "->>" else "jsonb"
         return expr, sql_type
 
     def condition(self, ref: str, test: str) -> str:
@@ -162,6 +171,9 @@ class Builder:
             listed = _inside(value)
             self.args.append([_unquote(v) for v in _split(listed)] if listed else [])
             sql = f"{expr} = ANY(${len(self.args)}::text[]{'' if sql_type == 'text' else f'::{sql_type}[]'})"
+        elif operator in _ELSEWHERE:
+            self.args.append([_unquote(v) for v in _split(_inside(value))])
+            sql = _ELSEWHERE[operator].format(expr, f"${len(self.args)}::text[]")
         elif operator == "cs" and sql_type == "jsonb":
             sql = f"{expr} @> {self.bind(value, 'jsonb')}"
         else:
@@ -398,6 +410,12 @@ os.register_at_fork(after_in_child=_fresh_database)
 # --- The transport ----------------------------------------------------------------------------
 
 
+class TableClient(httpx.Client):
+    def request(self, method, url, *, params=None, **kwargs):
+        """The filters travel beside the address: httpx refuses an address over 64 kB, and a list of 2,000 ids is one."""
+        return super().request(method, url, extensions={"filters": httpx.QueryParams(params)}, **kwargs)
+
+
 class DsqlTransport(httpx.BaseTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         name = request.url.path.rsplit("/", 1)[-1]
@@ -411,7 +429,7 @@ class DsqlTransport(httpx.BaseTransport):
                 return httpx.Response(exc.status, json=exc.body, request=request)
 
     def _answer(self, request: httpx.Request, name: str) -> httpx.Response:
-        params, prefer = request.url.params, request.headers.get("prefer", "")
+        params, prefer = request.extensions["filters"], request.headers.get("prefer", "")
         try:
             builder = Builder(name, _database.table(name))
             if request.method == "GET":

@@ -116,7 +116,7 @@ async def _links(monkeypatch, *, tags, asset_id, named, assets, aliases=()):
 
         async def create_knowledge_edge(self, **kw):
             made.append(kw["source_id"])
-            return {"edge_id": "e", "conflict": None, "written": True}
+            return {"edge_id": "e", "written": True}
 
     async def quarantine(db, row, *a):
         held.append(row)
@@ -156,6 +156,23 @@ async def test_a_public_record_links_to_its_own_plant_and_asks_nobody_to_review(
     assert made == ["PUB-CINIZA-P-5A"] and held == []
 
 
+async def test_a_tag_of_two_plants_means_the_documents_own_one(monkeypatch):
+    """The plant that registered P-101 first had the name, and the other plant's documents linked to nothing."""
+    twins = [{"asset_id": "A-1", "site_id": "SITE_A", "tag_number": "P-101"}, {"asset_id": "B-1", "site_id": "SITE_B", "tag_number": "P-101"},
+             {"asset_id": "B-2", "site_id": "SITE_B", "tag_number": "P-7"}, {"asset_id": "B-3", "site_id": "SITE_B", "tag_number": "P-7"}]
+    for site, own in (("SITE_A", "A-1"), ("SITE_B", "B-1")):
+        made, _ = await _links(monkeypatch, tags={"site_id": site}, asset_id=None, named=["P-101"], assets=twins, aliases=[("P-101", "A-1")])
+        assert made == [own]
+    names, _ = await pipeline._register(Db(assets=twins), None, "SITE_B")
+    assert names["P-7"] is None and names["B-2"] == "B-2"
+    # The first of the two holds the name in the register, and a limit for the other one was stored on it.
+    first = [("P-7", "B-2")]
+    assert await _links(monkeypatch, tags={"site_id": "SITE_B"}, asset_id=None, named=["P-7"], assets=twins, aliases=first) == ([], [])
+    for filed_for, meant in ((["B-3"], "B-3"), (["B-2", "B-3"], None), (["A-1"], None)):  # the one the document was filed for
+        names, _ = await pipeline._register(Db(assets=twins, asset_alias_map=[{"alias": "P-7", "canonical_asset_id": "B-2"}]), None, "SITE_B", filed_for)
+        assert names.get("P-7") == meant
+
+
 async def test_the_register_is_read_past_one_page(monkeypatch):
     many = [{"asset_id": f"P-{i}", "site_id": "SITE_001"} for i in range(2500)]
     names, sites = await pipeline._register(Db(assets=many), None)
@@ -163,6 +180,25 @@ async def test_the_register_is_read_past_one_page(monkeypatch):
     monkeypatch.setattr(search_service, "_alias_cache", (float("-inf"), []))
     svc = SearchService(None, None, None, None, db=Db(assets=many))
     assert len(await svc.confirmed_aliases()) == 2500
+
+
+async def test_a_question_about_a_tag_of_two_plants_means_the_askers_own(monkeypatch):
+    monkeypatch.setattr(search_service, "_alias_cache", (float("-inf"), []))
+    twins = [{"asset_id": "A-1", "site_id": "SITE_A", "tag_number": "P-101"}, {"asset_id": "B-1", "site_id": "SITE_B", "tag_number": "P-101"}]
+    db = Db(assets=twins, asset_alias_map=[{"alias": "P-101", "canonical_asset_id": "A-1", "confirmed": True}])
+    for site, meant in (("SITE_A", "A-1"), ("SITE_B", "B-1"), (None, "A-1")):
+        aliases = await SearchService(None, None, None, None, db=db, site_id=site).confirmed_aliases()
+        assert search_service.expand_query_aliases("max pressure of p-101", aliases) == f"max pressure of p-101 {meant}"
+
+
+async def test_a_question_about_a_tag_of_two_machines_of_one_plant_means_neither(monkeypatch):
+    """The first one registered holds the name, and its limit was the answer for the second."""
+    twins = [{"asset_id": f"B-{i}", "site_id": "SITE_B", "tag_number": "FEED PUMP"} for i in (1, 2)]
+    db = Db(assets=twins, asset_alias_map=[{"alias": "FEED PUMP", "canonical_asset_id": "B-1", "confirmed": True}])
+    for site in ("SITE_B", None):
+        monkeypatch.setattr(search_service, "_alias_cache", (float("-inf"), []))
+        aliases = await SearchService(None, None, None, None, db=db, site_id=site).confirmed_aliases()
+        assert search_service.expand_query_aliases("max pressure of feed pump", aliases) == "max pressure of feed pump"
 
 
 # --- answers use one group -----------------------------------------------------------------------
@@ -421,7 +457,7 @@ async def test_the_failure_history_of_a_brief_ends_at_the_failure():
 
     engine = object.__new__(BriefEngine)
     engine.db = SimpleNamespace(table=lambda _n: Query())
-    await engine._get_failure_timeline("P-1", datetime(2004, 4, 8, tzinfo=UTC).isoformat())
+    await engine._get_failure_timeline("P-1", datetime(2004, 4, 8, tzinfo=UTC).isoformat(), "SEAL-FAIL")
     assert ("gte", "occurred_at", "2004-01-09T00:00:00+00:00") in asked
     assert ("lte", "occurred_at", "2004-04-08T00:00:00+00:00") in asked
 

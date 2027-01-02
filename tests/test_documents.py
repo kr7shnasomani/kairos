@@ -51,6 +51,16 @@ async def _poll_status(client, document_id, timeout=60, interval=3):
 # Ingest
 # ---------------------------------------------------------------------------
 
+async def _read(client, **kw):
+    """The id of a document that has been read: one still being read cannot be replaced."""
+    document_id = (await _ingest(client, **kw)).json()["document_id"]
+    for _ in range(120):
+        if (await client.get(f"/documents/{document_id}/status")).json()["pipeline_stage"] in ("complete", "failed", "review_required"):
+            return document_id
+        await asyncio.sleep(1)
+    raise AssertionError(f"{document_id} was not read in time")
+
+
 async def test_ingest_document_accepted(admin_client):
     r = await _ingest(admin_client)
     assert r.status_code == 202
@@ -192,7 +202,8 @@ async def test_list_documents_by_asset(admin_client, shared_asset_id):
     await _ingest(admin_client, asset_id=shared_asset_id, content=f"linked {uid()}".encode())
     r = await admin_client.get("/documents/", params={"asset_id": shared_asset_id})
     assert r.status_code == 200
-    assert r.json()["total"] >= 1
+    # The file is linked, and named as a test file, so it is counted and not listed (services/corpus.py).
+    assert r.json()["total"] == 0 and r.json()["excluded_test_documents"] >= 1
 
 
 async def test_list_documents_by_type(admin_client):
@@ -222,10 +233,8 @@ async def test_get_extraction_results(admin_client):
 # ---------------------------------------------------------------------------
 
 async def test_supersede_document(admin_client):
-    old = await _ingest(admin_client, content=f"old doc {uid()}".encode())
-    new = await _ingest(admin_client, content=f"new doc {uid()}".encode())
-    old_id = old.json()["document_id"]
-    new_id = new.json()["document_id"]
+    old_id = await _read(admin_client, content=f"old doc {uid()}".encode())
+    new_id = await _read(admin_client, content=f"new doc {uid()}".encode())
 
     r = await admin_client.post(
         f"/documents/{old_id}/supersede",
@@ -245,11 +254,9 @@ async def test_supersede_document(admin_client):
 
 async def test_supersede_already_superseded_returns_409(admin_client):
     """The same pair again re-applies (the retry an unreachable index asks for); another replacement is 409."""
-    old = await _ingest(admin_client, content=f"old2 {uid()}".encode())
-    new = await _ingest(admin_client, content=f"new2 {uid()}".encode())
+    old_id = await _read(admin_client, content=f"old2 {uid()}".encode())
+    new_id = await _read(admin_client, content=f"new2 {uid()}".encode())
     other = await _ingest(admin_client, content=f"other2 {uid()}".encode())
-    old_id = old.json()["document_id"]
-    new_id = new.json()["document_id"]
 
     await admin_client.post(f"/documents/{old_id}/supersede", json={"new_document_id": new_id})
     again = await admin_client.post(f"/documents/{old_id}/supersede", json={"new_document_id": new_id})
@@ -264,9 +271,9 @@ async def test_document_cannot_supersede_itself(admin_client):
 
 
 async def test_replacement_must_be_active(admin_client):
-    a = (await _ingest(admin_client, content=f"inactive-a {uid()}".encode())).json()["document_id"]
-    b = (await _ingest(admin_client, content=f"inactive-b {uid()}".encode())).json()["document_id"]
-    c = (await _ingest(admin_client, content=f"inactive-c {uid()}".encode())).json()["document_id"]
+    a = await _read(admin_client, content=f"inactive-a {uid()}".encode())
+    b = await _read(admin_client, content=f"inactive-b {uid()}".encode())
+    c = await _read(admin_client, content=f"inactive-c {uid()}".encode())
     assert (await admin_client.post(f"/documents/{a}/supersede", json={"new_document_id": b})).status_code == 200
 
     # `a` is now superseded, so it cannot be the replacement for `c`.
@@ -276,8 +283,8 @@ async def test_replacement_must_be_active(admin_client):
 
 async def test_supersede_of_high_authority_waits_for_an_approved_moc(admin_client, engineer_client):
     """Authority 1 to 3: reliability/admin only, 202 until the MoC is approved, then it applies."""
-    old_id = (await _ingest(admin_client, content=f"gated old {uid()}".encode(), authority="3")).json()["document_id"]
-    new_id = (await _ingest(admin_client, content=f"gated new {uid()}".encode())).json()["document_id"]
+    old_id = await _read(admin_client, content=f"gated old {uid()}".encode(), authority="3")
+    new_id = await _read(admin_client, content=f"gated new {uid()}".encode())
     path, body = f"/documents/{old_id}/supersede", {"new_document_id": new_id}
 
     # An engineer may not even request it.

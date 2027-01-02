@@ -260,22 +260,22 @@ Registers many assets at once from the plant's equipment list. A bad row never s
 
 - **Who:** Engineer, demo
 - **Takes:** `assets` (required; a list, each with `asset_id` (Canonical ID from EAM, auto-generated if absent), `tag_number` (required), `name` (required), `equipment_class` (required), `criticality` (required), `site_id` (required), `facility_id` (required), `parent_asset_id`, `eam_source` (SAP_PM, Maximo, Infor_EAM, manual; default manual))
-- **Returns:** `submitted`, `created`, `created_asset_ids`, `already_present`, `duplicate_in_payload`, `site_forbidden`, `failed`
+- **Returns:** `submitted`, `created`, `created_asset_ids`, `already_present`, `duplicate_in_payload`, `site_forbidden`, `failed`, `parents_missing`, `tag_taken`, `looks_like`, `columns_not_used`
 
 #### `POST /assets/`
 
 Creates a deterministic asset node in the MDM backbone (Neo4j + DSQL). AI-inferred identities are never accepted, confirmed_by_user_id is mandatory. Uses MERGE in Neo4j so duplicate registrations are idempotent.
 
 - **Who:** Engineer, demo
-- **Takes:** `asset_id` (Canonical ID from EAM, auto-generated if not provided), `tag_number` (required), `name` (required), `equipment_class` (required), `criticality` (required), `site_id` (required), `facility_id` (required), `parent_asset_id`, `eam_source` (default manual), `confirmed_by_user_id` (required; Human authority confirming this identity, required, no AI-inferred identities)
-- **Returns (201):** `asset_id`, `tag_number`, `status`
+- **Takes:** `asset_id` (Canonical ID from EAM. Made from the tag when it is not given), `tag_number` (required), `name` (required), `equipment_class` (required), `criticality` (required), `site_id` (required), `facility_id` (required), `parent_asset_id`, `eam_source` (default manual), `confirmed_by_user_id` (required; Human authority confirming this identity, required, no AI-inferred identities)
+- **Returns (201):** `asset_id`, `tag_number`, `status`, `tag_taken`, `looks_like`
 
 #### `GET /assets/`
 
 Paginated list of canonical asset nodes from the MDM backbone (Neo4j).
 
 - **Who:** Anyone signed in
-- **Takes:** `site_id`, `equipment_class`, `limit` (default 50; at most 500), `offset` (default 0)
+- **Takes:** `site_id`, `equipment_class`, `limit` (default 50; at most 500), `offset` (default 0; at most 1e+07)
 - **Returns:** `items`, `total`, `limit`, `offset`, `excluded_test_assets`
 
 #### `GET /assets/coverage`
@@ -387,7 +387,7 @@ Ingests a document into the immutable vault (private file storage).
 Documents in the vault, filtered by asset, type or status. Files left by tests are hidden and counted in `excluded_test_documents`.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Takes:** `asset_id`, `document_type`, `doc_status`, `limit` (default 50; at most 200), `offset` (default 0)
+- **Takes:** `asset_id`, `document_type`, `doc_status`, `limit` (default 50; at most 200), `offset` (default 0; at most 1e+07)
 - **Returns:** `items`, `total`, `limit`, `offset`, `excluded_test_documents`
 
 #### `GET /documents/{document_id}/status`
@@ -397,12 +397,19 @@ Returns the current status of the OCR → NER → graph extraction pipeline for 
 - **Who:** Engineer, reliability, compliance, demo
 - **Returns:** `document_id`, `pipeline_stage`, `progress_percent`, `ocr_confidence`, `ner_entity_count`, `graph_edges_created`, `review_items_pending`, `error`, `updated_at`
 
+#### `GET /documents/{document_id}/old-values`
+
+Values this document still gives that a later source replaces, each with the conflict it belongs to. Such a document needs review until a new version supersedes it. Empty for a document that is already superseded, and null when the search index holds no text of it to check.
+
+- **Who:** Engineer, reliability, compliance, demo
+- **Returns:** `items`
+
 #### `GET /documents/{document_id}/extraction`
 
 Returns structured extraction results: extracted entities, confidence scores, graph edges created, and items routed to human review.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Returns:** `document_id`, `extraction_model`, `entities`, `graph_edges_created`, `vector_chunks_indexed`, `review_items`, `extracted_at`, `extraction_path`, `handwriting_suspect`, `characters_read`, `characters_total`
+- **Returns:** `document_id`, `extraction_model`, `entities`, `graph_edges_created`, `vector_chunks_indexed`, `review_items`, `extracted_at`, `extraction_path`, `handwriting_suspect`, `characters_read`, `characters_total`, `limits_unread`, `not_read`
 
 #### `POST /documents/{document_id}/extract-form`
 
@@ -447,7 +454,7 @@ Returns the topology JSON extracted from a pid_drawing document. All elements ar
 Records element-by-element engineer verification and promotes each confirmed element's existing graph edge from `unverified` to `verified`.
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `decisions` (required; a list, each with `element_id` (required), `decision` (required; confirmed | corrected | rejected), `note`)
+- **Takes:** `decisions` (required; a list, each with `element_id` (required), `decision` (required; one of confirmed, rejected), `note`)
 - **Returns:** `verification_status`, `elements_total`, `elements_verified`, `elements_disputed`, `safety_critical_total`, `safety_critical_verified`, `canonical_ready`, `applied`, `unknown_elements`
 
 #### `GET /documents/{document_id}`
@@ -496,7 +503,7 @@ Answers a question from the plant's own documents, with sources. A safety questi
 
 - **Who:** Anyone signed in
 - **Takes:** `query` (required), `context` (Ignored. Evidence is retrieved server-side.), `query_category` (Ignored. The category is derived server-side.), `as_of` (ISO8601 time-travel point for retrieval)
-- **Returns:** `answer`, `sources`, `confidence`, `refused`, `refusal_reason`, `safety_critical`, `sources_used`, `uncertainty`, `model`, `message`, `rate_limited`, `pending_moc`
+- **Returns:** `answer`, `sources`, `confidence`, `refused`, `refusal_reason`, `safety_critical`, `sources_used`, `uncertainty`, `model`, `message`, `rate_limited`, `pending_moc`, `old_values`
 
 #### `POST /search/synthesize/stream`
 
@@ -529,32 +536,32 @@ Builds a failure analysis for one incident: a timeline of the 90 days before it,
 Stores a work order from the maintenance system and prepares a brief for its technician. The same work order sent again within 10 minutes answers `deduplicated`.
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `work_order_id` (required), `asset_id` (required), `failure_code` (required), `description` (required), `assigned_technician_id`, `priority` (critical, high, normal, low; default normal), `planned_start`, `close_notes`
-- **Returns (202):** `status`, `event_id`, `stream_entry_id`, `brief_task_id`, `brief_due_in_seconds`, `recurring_detected`, `recurring_brief_task_id`, `message`
+- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `extra` (What the source system sent that Kairos has no field for), `work_order_id` (required), `asset_id` (required), `failure_code`, `description` (required), `assigned_technician_id`, `priority` (critical, high, normal, low; default normal), `planned_start`, `close_notes`
+- **Returns (202):** `status`, `event_id`, every field of the , `stream_entry_id`, `brief_task_id`, `brief_due_in_seconds`, `recurring_detected`, `recurring_brief_task_id`, `message`
 
 #### `POST /events/ptw`
 
 Stores a permit to work and writes its safety brief at once. The brief needs two signatures, and the hourly limit never holds it.
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `ptw_id` (required), `work_area` (required), `asset_ids` (required; All assets within the isolation boundary), `ptw_type` (required; isolation, hot_work, confined_space, high_pressure_line), `issuing_engineer_id` (required)
-- **Returns (202):** `status`, `event_id`, `priority`, `stream_entry_id`, `brief_id`, `ptw_id`
+- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `extra` (What the source system sent that Kairos has no field for), `ptw_id` (required), `work_area` (required), `asset_ids` (required; All assets within the isolation boundary), `ptw_type` (required; isolation, hot_work, confined_space, high_pressure_line), `issuing_engineer_id` (required)
+- **Returns (202):** `status`, `event_id`, every field of the , `priority`, `stream_entry_id`, `brief_id`, `ptw_id`
 
 #### `POST /events/shift-handover`
 
 Triggers a shift handover brief for the incoming crew.
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `outgoing_shift_lead_id` (required), `incoming_shift_lead_id` (required), `handover_time` (required)
-- **Returns (202):** `status`, `event_id`, `stream_entry_id`, `brief_task_id`, `brief_due_in_seconds`
+- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `extra` (What the source system sent that Kairos has no field for), `outgoing_shift_lead_id` (required), `incoming_shift_lead_id` (required), `handover_time` (required)
+- **Returns (202):** `status`, `event_id`, every field of the , `stream_entry_id`, `brief_task_id`, `brief_due_in_seconds`
 
 #### `POST /events/alarm`
 
-Received when an operator acknowledges a DCS process alarm.
+Stores that an operator acknowledged a process alarm, and prepares a brief for the site.
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `alarm_id` (required), `asset_id` (required), `alarm_tag` (required), `alarm_description` (required), `severity` (required; critical, high, medium, low), `acknowledged_by` (required)
-- **Returns (202):** `status`, `event_id`, `stream_entry_id`, `alarm_id`
+- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `extra` (What the source system sent that Kairos has no field for), `alarm_id` (required), `asset_id` (required), `alarm_tag` (required), `alarm_description` (required), `severity` (required; critical, high, medium, low), `acknowledged_by` (required)
+- **Returns (202):** `status`, `event_id`, every field of the , `stream_entry_id`, `brief_task_id`, `brief_due_in_seconds`, `alarm_id`
 
 #### `POST /events/deviation-flag`
 
@@ -593,16 +600,16 @@ Sets or updates the plant operating state for a site. turnaround/shutdown/emerge
 Stores that equipment was locked or tagged out, and prepares a brief.
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `asset_id` (required), `tag_out_reason` (required), `performed_by`, `expected_return_date`
-- **Returns (202):** `status`, `event_id`, `stream_entry_id`, `brief_task_id`, `brief_due_in_seconds`
+- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `extra` (What the source system sent that Kairos has no field for), `asset_id` (required), `tag_out_reason` (required), `performed_by`, `expected_return_date`
+- **Returns (202):** `status`, `event_id`, every field of the , `stream_entry_id`, `brief_task_id`, `brief_due_in_seconds`
 
 #### `POST /events/inspection-complete`
 
 Receives an inspection completion event. Creates a Neo4j knowledge edge if document_id provided, and that document must be an inspection report already in the vault: the edge is compliance evidence, so it cannot point at an id the caller made up. Triggers brief on failed result or non-empty findings. Correlates with other events for the same asset.
 
 - **Who:** Engineer, reliability, demo
-- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `asset_id` (required), `inspection_type` (required), `result` (required; passed, failed, conditional), `performed_by`, `findings`, `document_id`, `confidence` (default 1.0; at most 1)
-- **Returns (202):** `status`, `event_id`, `stream_entry_id`, `edge_id`, `quarantine_item_id`, `brief_task_id`
+- **Takes:** `event_id`, `source_system` (required; SAP_PM, Maximo, DCS, PTW_system, manual), `site_id` (required), `occurred_at`, `received_at`, `extra` (What the source system sent that Kairos has no field for), `asset_id` (required), `inspection_type` (required), `result` (required; passed, failed, conditional), `performed_by`, `findings`, `document_id`, `confidence` (default 1.0; at most 1)
+- **Returns (202):** `status`, `event_id`, every field of the , `stream_entry_id`, `edge_id`, `quarantine_item_id`, `brief_task_id`
 
 #### `GET /events/plant-state/{site_id}`
 
@@ -616,7 +623,7 @@ Returns the active plant operating state for the operator dashboard banner.
 Returns the paginated event feed used by the operational-events workspace.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Takes:** `event_type`, `priority`, `q` (Matches id, asset, type and the event's text), `occurred_after` (ISO 8601; only events at or after it), `limit` (default 50; at most 200), `offset` (default 0)
+- **Takes:** `event_type`, `priority`, `q` (Matches id, asset, type and the event's text), `occurred_after` (ISO 8601; only events at or after it), `limit` (default 50; at most 200), `offset` (default 0; at most 1e+07)
 - **Returns:** `items`, `total`, `limit`, `offset`
 
 #### `GET /events/summary`
@@ -712,19 +719,19 @@ Stores a person's rating of a brief. `incorrect` also puts the brief and the doc
 Documents that disagree. The `administrative` track is for small inconsistencies, due in 5 days; the `engineering` track needs a change approval, due in 24 hours on critical equipment.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Takes:** `track` ('administrative' or 'engineering'), `asset_id`, `status` (open, pending_moc, resolved), `include_non_asserting` (Include rows that only record which document mentions what (DOCUMENTED_BY and similar). They are not disagreements; default False), `overdue` (Only undecided conflicts past their SLA deadline; default False), `limit` (default 50; at most 200), `offset` (default 0)
+- **Takes:** `track` ('administrative' or 'engineering'), `asset_id`, `status` (open, pending_moc, resolved), `include_non_asserting` (Include rows that only record which document mentions what (DOCUMENTED_BY and similar). They are not disagreements; default False), `overdue` (Only undecided conflicts past their SLA deadline; default False), `limit` (default 50; at most 200), `offset` (default 0; at most 1e+07)
 - **Returns:** `items`, `total`, `limit`, `offset`
 
 #### `GET /governance/conflicts/{conflict_id}`
 
-Returns full conflict detail including both conflicting sources and blast-radius impact.
+Returns full conflict detail including both conflicting sources and blast-radius impact. `still_stated` lists the current documents that still give the value being replaced (`services/old_values.py`). `both_can_stand` says that the two sides name different limits, so a rejected change leaves both in force.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Returns:** `conflict`, `blast_radius`
+- **Returns:** `conflict`, `blast_radius`, `still_stated`, `both_can_stand`
 
 #### `POST /governance/conflicts/{conflict_id}/resolve`
 
-Closes a conflict on the administrative track. One on the engineering track is closed by approving its change (MoC), here or from the plant's own system, and can be closed here only once that change was rejected: the old value stands and there is no approval left to wait for. The facts the rejected source states about that parameter are then marked disputed, so they stop counting as verified.
+Closes a conflict on the administrative track. One on the engineering track is closed by approving its change (MoC), here or from the plant's own system, and can be closed here only once that change was rejected: the old value stands and there is no approval left to wait for. The facts the rejected source states about that parameter are then marked disputed, so they stop counting as verified, unless the two sides name different limits (`both_can_stand`): then neither is touched. Whoever brought in a document that sets the value that would stand cannot do it (403), except in the demo login.
 
 - **Who:** Engineer, reliability, demo
 - **Takes:** any JSON object up to 4,000 characters; it is kept in the audit log
@@ -735,7 +742,7 @@ Closes a conflict on the administrative track. One on the engineering track is c
 Returns unverified field inputs awaiting review. All quarantine results are clearly labeled as non-canonical. Items with input_type='elicitation_response' include full session_context (questions + answers).
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Takes:** `asset_id`, `reviewer_id`, `review_status` (pending, promoted, disputed, archived), `limit` (default 50; at most 200), `offset` (default 0)
+- **Takes:** `asset_id`, `reviewer_id`, `review_status` (pending, promoted, disputed, archived), `limit` (default 50; at most 200), `offset` (default 0; at most 1e+07)
 - **Returns:** `items`, `total`, `limit`, `offset`, `note`, `excluded_test_items`
 
 #### `GET /governance/quarantine/{item_id}/photo`
@@ -747,7 +754,7 @@ Open to whoever may read the review queue, like the item the photo belongs to.
 
 #### `POST /governance/quarantine/{item_id}/promote`
 
-Human authority promotes an unverified field input to the canonical temporal graph. Requires reliability or admin role, matches OPA `promote_quarantine` and the frontend PROMOTE_ROLES. Engineers resolve conflicts/MoC but do not promote quarantine.
+Human authority promotes an unverified field input to the canonical temporal graph. Requires reliability or admin role, matches OPA `promote_quarantine` and the frontend PROMOTE_ROLES. Engineers resolve conflicts/MoC but do not promote quarantine. Whoever uploaded the document of a limit to check cannot promote it (403). Nobody promotes what they sent, or what a document they uploaded says, at levels 1 to 3, nor what they sent as more than a field observation. The demo login is exempt.
 
 - **Who:** Reliability, demo
 - **Takes:** `authority_level` (required; 1=Regulatory 2=Engineering 3=OEM 4=Procedure 5=Field; at most 5), `relationship_type` (required; Neo4j relationship type for the promoted edge, e.g. DOCUMENTED_BY), `document_type` (Type of document for the promoted edge: field_observation, inspection_report, procedure, …; default field_observation), `notes`, `rev` (`session_context.rev` of the item as it was shown. A newer one is refused with 409.)
@@ -755,7 +762,7 @@ Human authority promotes an unverified field input to the canonical temporal gra
 
 #### `POST /governance/quarantine/{item_id}/dispute`
 
-Flags a quarantine item as disputed with a reason. Does not delete it.
+Flags a quarantine item as disputed with a reason of at most 4,000 characters. Does not delete it.
 
 - **Who:** Reliability, demo
 - **Takes:** `reason`
@@ -767,7 +774,7 @@ The reviewer's answer. Naming a cited document as wrong marks the facts it state
 
 - **Who:** Reliability, demo
 - **Takes:** `wrong_document_ids`, `note`, `rev` (`session_context.rev` of the item as it was shown. A newer one is refused with 409.)
-- **Returns:** `status`, `item_id`, `facts_disputed`
+- **Returns:** `status`, `item_id`, `facts_disputed`, `limits_kept`
 
 #### `POST /governance/quarantine/{item_id}/request-info`
 
@@ -812,11 +819,11 @@ Receives MoC resolution from the plant's EAM/SAP MoC system. On approval: closes
 Return one MoC item enriched with the conflicting sources + blast-radius count from its linked knowledge_conflicts row. The moc_items table stores only the linkage; the parameter/source_a/source_b live on the conflict, so the detail view joins them here.
 
 - **Who:** Engineer, reliability, demo
-- **Returns:** `moc_id`, `asset_id`, `conflict_id`, `kind`, `parameter`, `source_a`, `source_b`, `authority_a`, `authority_b`, `blast_document_id`, `blast_radius_count`, `status`, `created_at`, `draft_content`, `draft`, `draft_generated_at`, `requested_by_me`, `decision`
+- **Returns:** `moc_id`, `asset_id`, `conflict_id`, `kind`, `parameter`, `source_a`, `source_b`, `authority_a`, `authority_b`, `blast_document_id`, `blast_radius_count`, `still_stated`, `status`, `created_at`, `draft_content`, `draft`, `draft_generated_at`, `requested_by_me`, `decision`
 
 #### `POST /governance/moc/{moc_id}/approve`
 
-In-app MoC sign-off, engineer/admin authority. Marks the MoC approved, closes the superseded edge's validity window, and resolves the linked engineering-track conflict. Same effect as an approved MoC webhook, human-initiated. The person who asked for the change, or promoted the source that caused it, cannot approve it (403), except in the demo login.
+In-app MoC sign-off, engineer/admin authority. Marks the MoC approved, closes the superseded edge's validity window, and resolves the linked engineering-track conflict. Same effect as an approved MoC webhook, human-initiated. The person who asked for the change, or uploaded or promoted any document that sets its value, cannot approve it (403), except in the demo login.
 
 - **Who:** Engineer, demo
 - **Takes:** `note`
@@ -889,7 +896,7 @@ Clock drift between source systems reporting the *same* correlated event.
 Detects findings per (clause × applicable asset): `gap` when no document of the evidence type the clause requires is linked to the asset, `unverified_evidence` when one exists but no human has verified the edge.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Takes:** `framework` (Regulatory framework: PNGRB_2023, ISO_45001, etc.), `asset_id`, `site_id`, `severity` (one of critical, major, minor), `status` (one of gap, unverified_evidence), `limit` (default 100; at most 500), `offset` (default 0)
+- **Takes:** `framework` (Regulatory framework: PNGRB_2023, ISO_45001, etc.), `asset_id`, `site_id`, `severity` (one of critical, major, minor), `status` (one of gap, unverified_evidence), `limit` (default 100; at most 500), `offset` (default 0; at most 1e+07)
 - **Returns:** `items`, `total`, `gap_total`, `unverified_total`, `limit`, `offset`, `framework`, `last_scan`, `excluded_test_assets`
 
 #### `GET /compliance/dashboard`
@@ -988,7 +995,7 @@ Plans a series of interviews for someone who is leaving, about the equipment the
 
 #### `GET /elicitation/offboarding`
 
-Interview programmes. Staff see all of them; anyone else sees only their own.
+Interview programmes. Staff see those of their own plant; anyone else sees only their own.
 
 - **Who:** Anyone signed in
 - **Returns:** `items`, `total`
@@ -1030,7 +1037,7 @@ Records an operator correction on a low-confidence NER extraction. If is_correct
 Returns all NER annotations for a document, ordered by creation time.
 
 - **Who:** Anyone signed in
-- **Takes:** `document_id` (required; Document ID to fetch annotations for), `limit` (default 100; at most 500), `offset` (default 0)
+- **Takes:** `document_id` (required; Document ID to fetch annotations for), `limit` (default 100; at most 500), `offset` (default 0; at most 1e+07)
 - **Returns:** `items`, `total`, `document_id`, `limit`, `offset`
 
 #### `GET /annotations/stats`
@@ -1047,7 +1054,7 @@ Returns aggregate annotation counts for the model health dashboard. top_correcte
 Returns immutable audit trail entries for the evidence lineage panel. Ordered chronologically descending (most recent first). `total` counts every matching entry, and an offset past the end is an empty page with that total, not an error.
 
 - **Who:** Engineer, reliability, compliance, demo
-- **Takes:** `entity_type` (asset, document, brief, conflict, quarantine_item, query), `entity_id` (ID of the specific entity), `action` (Filter by action type), `performed_by` (Filter by user ID), `limit` (default 50; at most 200), `offset` (default 0)
+- **Takes:** `entity_type` (asset, document, brief, conflict, quarantine_item, query), `entity_id` (ID of the specific entity), `action` (Filter by action type), `performed_by` (Filter by user ID), `limit` (default 50; at most 200), `offset` (default 0; at most 1e+07)
 - **Returns:** `items`, `total`, `limit`, `offset`
 
 #### `GET /audit-log/summary`

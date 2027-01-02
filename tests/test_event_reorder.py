@@ -20,6 +20,7 @@ Source inspection. No stack, no secrets, no network.
 
 import asyncio
 import inspect
+import time
 from types import SimpleNamespace
 
 from api.config import Settings
@@ -81,8 +82,8 @@ class _FakeRedis:
     def __init__(self):
         self.keys: dict[str, str] = {}
 
-    async def exists(self, key):
-        return int(key in self.keys)
+    async def get(self, key):
+        return self.keys.get(key)
 
     async def set(self, key, value, ex=None, nx=False):
         if nx and key in self.keys:
@@ -201,7 +202,14 @@ def test_store_event_refuses_to_overwrite_another_event_and_changes_nothing():
         with pytest.raises(HTTPException) as exc:
             asyncio.run(events_router._store_event(db, _event_row(**change)))
         assert exc.value.status_code == 409
-    assert db.rows["ev-1"] == _event_row()
+    assert {**db.rows["ev-1"], "received_at": None} == {**_event_row(), "received_at": None}
+
+
+def test_when_an_event_reached_us_is_our_clock_not_the_senders():
+    """It decides who may see an older interview programme, so a backdated job must not open one."""
+    db = _EventsDB()
+    asyncio.run(events_router._store_event(db, _event_row(received_at="2001-01-01T00:00:00+00:00")))
+    assert db.rows["ev-1"]["received_at"] > "2026"
 
 
 def test_store_event_reraises_other_database_errors():
@@ -237,6 +245,9 @@ class _Table:
         return self
 
     def gte(self, *_a):
+        return self
+
+    def in_(self, *_a):
         return self
 
     def limit(self, *_a):
@@ -335,20 +346,35 @@ def test_two_sites_may_use_one_number():
     """Permit, work-order and alarm numbers are each site's own. Keyed on the number alone, site B's
     permit was "deduplicated" against site A's and got no brief, and a demo id could block a real one."""
     for key in ("work_order_id", "ptw_id", "alarm_id"):
-        assert f'f"{{payload.site_id}}:{{payload.{key}}}"' in SOURCE
+        asset = "" if key == "ptw_id" else "{payload.asset_id}:"  # one job or alarm number can be for two pumps
+        assert f'f"{{payload.site_id}}:{asset}{{payload.{key}}}' in SOURCE
         assert f"business_id=payload.{key}" not in SOURCE
 
 
-@pytest.mark.parametrize("when", ["0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "1999-12-31T00:00:00Z"])
+@pytest.mark.parametrize("when", ["9999-12-31T23:59:59Z", "1999-12-31T00:00:00Z", "31/12/2026"])
 def test_a_wild_event_time_is_refused_before_anything_is_stored(when):
     with pytest.raises(ValidationError):
         _work_order(occurred_at=when)
 
 
+@pytest.mark.parametrize("sent, read", [
+    ("", None), ("0001-01-01T00:00:00", None), ("1900-01-01", None), ("9999-12-31", None), ("99991231", None), ("00000000", None),
+    ("31.12.2026", "2026-12-31T00:00:00+00:00"), ("20261231T140000Z", "2026-12-31T14:00:00+00:00"), ("2026-12-31T24:00:00", "2027-01-01T00:00:00+00:00"), ("2026-12-31T14:00:00+05:30", "2026-12-31T14:00:00+05:30"), ("2026-12-31 14:00:00 +0530", "2026-12-31T14:00:00+05:30")])
+def test_an_open_end_date_does_not_lose_the_event(sent, read):
+    """"Bearing failed, do not start" was refused because its end date was 9999-12-31."""
+    event = _work_order(planned_start=sent)
+    assert (event.planned_start and event.planned_start.isoformat()) == read
+    assert read or not sent.strip("0") or event.extra == {"planned_start": sent}
+
+
+def test_a_year_one_event_time_means_none_was_sent():
+    event = _work_order(occurred_at="0001-01-01T00:00:00Z")
+    assert event.occurred_at == event.received_at and event.extra == {"occurred_at": "0001-01-01T00:00:00Z"}
+
+
 def test_an_event_cannot_call_itself_another_kind():
-    with pytest.raises(ValidationError):
-        _work_order(event_type="ptw_generated")
-    assert _work_order().event_type == "work_order_created"
+    sent = _work_order(event_type="ptw_generated")  # the sender's own word is kept beside the event, and counts for nothing
+    assert sent.event_type == _work_order().event_type == "work_order_created" and sent.extra == {"event_type": "ptw_generated"}
 
 
 def test_event_ids_are_bounded():
@@ -380,3 +406,72 @@ def test_the_same_work_order_reported_again_is_not_a_recurring_failure():
 
 def test_a_handover_slot_belongs_to_its_incoming_lead():
     assert 'shift:{payload.site_id}:{payload.incoming_shift_lead_id}"' in SOURCE
+
+
+def test_a_permit_changed_and_changed_back_is_news_both_times():
+    async def run():
+        bus, news = _bus(), []
+        for scope in ("A", "A", "AB", "A"):
+            news.append(not await bus.is_duplicate("", "ptw_generated", business_id="PTW-9", content=scope))
+            await bus.mark_seen("", "ptw_generated", business_id="PTW-9", content=scope)
+        assert news == [True, False, True, True]
+
+    asyncio.run(run())
+
+
+# --- what a source system sends that nobody thought of ---------------------------------------------
+
+
+def _permit(**more):
+    from api.models.event import PTWEvent
+    return PTWEvent(**{"source_system": "PTW", "site_id": "SITE_001", "ptw_id": "PTW-1", "work_area": "Bay", "asset_ids": ["P-1"], "ptw_type": "isolation",
+                       "issuing_engineer_id": "u", "occurred_at": "2026-07-01T00:00:00Z"} | more)
+
+
+def test_a_field_kairos_does_not_have_is_kept_shown_and_named_in_the_reply():
+    """A permit's own isolation points and its end date were dropped, and the sender was told "accepted"."""
+    from api.services.brief_facts import also_sent
+    permit = _permit(isolation_points=["XV-1", "XV-2"], valid_until="2026-07-02", empty=None, _demo_visitor="x", brief_priority="low")
+    assert permit.extra == {"isolation_points": ["XV-1", "XV-2"], "valid_until": "2026-07-02", "_demo_visitor": "x", "brief_priority": "low"}
+    sent = permit.model_dump(mode="json")
+    assert "brief_priority" not in sent and "_demo_visitor" not in sent  # a sender sets nothing that only Kairos sets
+    assert "XV-1" in also_sent(sent)[0] and "2026-07-02" in also_sent(sent)[0]
+    assert events_router._no_field(permit)["stored_not_used"] == sorted(permit.extra) and events_router._no_field(_permit()) == {}
+    assert type(permit)(**sent).extra == permit.extra  # read back from the table it is the same
+    long = _permit(blob="x" * 9000, points=[f"XV-{n}" for n in range(3000)], gas_test="40 % LEL, DO NOT ENTER").extra
+    assert long["gas_test"] == "40 % LEL, DO NOT ENTER" and "cut here, 9000 letters" in long["blob"] and "XV-0" in long["points"] and sum(map(len, long.values())) < 9000
+
+
+@pytest.mark.parametrize(("first", "second", "same"), [
+    ({}, {"event_id": "other", "source_system": "SAP", "occurred_at": "2026-07-01T00:03:00Z"}, True),  # one job told by two systems
+    ({"description": "leak at the seal"}, {"description": "  Leak at the SEAL "}, True),
+    ({"description": "leak at the seal"}, {"description": "gas at 40 % LEL, area closed"}, False),
+    ({}, {"asset_id": "P-102"}, False), ({}, {"close_notes": "done"}, False), ({}, {"lel_percent": 40}, False),
+])
+def test_only_an_event_that_says_the_same_is_the_same_event(first, second, same):
+    """The same number with other words inside ten minutes was answered "deduplicated" and lost."""
+    assert (events_router._said(_work_order(**first)) == events_router._said(_work_order(**second))) is same
+
+
+@pytest.mark.parametrize("sent", [
+    {"work_order_id": 4711}, {"description": None}, {"planned_start": None}, {"priority": "1"}, {"priority": None}, {"occurred_at": None},
+    {"planned_start": "20261231"}, {"planned_start": "20261231140000"}, {"planned_start": "0000-00-00"}, {"planned_start": "00000000"}, {"failure_code": None}])
+def test_ordinary_habits_of_other_systems_are_accepted(sent):
+    made = _work_order(**sent)
+    if sent.get("planned_start"):
+        assert (made.planned_start.isoformat()[:10] if made.planned_start else None) == ("2026-12-31" if "2026" in sent["planned_start"] else None)
+
+
+def test_lists_and_dates_the_way_other_systems_send_them():
+    permit = _permit(asset_ids="P-101, XV-203; XV-204", occurred_at=f"/Date({int(time.time() * 1000)})/")
+    assert permit.asset_ids == ["P-101", "XV-203", "XV-204"] and permit.occurred_at.year >= 2026
+    from api.services.brief_facts import needs_a_look
+    seen = event_models.InspectionCompleteEvent(site_id="S", source_system="SAP", inspection_id="I", asset_id="P-1", inspection_type="VT", inspector_id="u", result=None, findings=["crack", "leak"])
+    assert seen.findings == "crack; leak" and needs_a_look(seen.result)
+
+
+def test_an_alarm_without_its_severity_is_for_a_person():
+    from api.services.brief_facts import urgency
+    alarm = event_models.AlarmEvent(site_id="S", source_system="DCS", alarm_id="A", asset_id="P-1", alarm_tag="T", alarm_description="d", severity=None, acknowledged_by=None)
+    assert urgency(alarm.severity) == "high" and alarm.acknowledged_by == "not given"
+    assert [urgency(w) for w in ("4-Low", "3 (Medium)", "niedrig", "not critical", "1", "", None)] == ["low", "normal", "low", "high", "high", "normal", "normal"]

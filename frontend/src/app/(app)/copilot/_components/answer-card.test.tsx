@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CopilotAnswer } from "@/lib/copilot";
-import { Answer, provisionalText } from "./answer-card";
+import { answerAsText, Answer, provisionalText } from "./answer-card";
 
 vi.mock("@/lib/api", () => ({ submitAnswerFeedback: vi.fn().mockResolvedValue(true), getToken: () => null }));
 
@@ -54,6 +54,33 @@ describe("streamed answer text", () => {
     );
 
     expect(screen.queryByText("Final governed ans")).not.toBeInTheDocument();
+  });
+});
+
+describe("a source that still gives a replaced value", () => {
+  afterEach(cleanup);
+  const old = { conflict_id: "C-1", asset_id: "HE-301", parameter: "MAX_OPERATING_PRESSURE", old_value: "18.5 bar", new_value: "16.2 bar", decided: true, quote: "q", document_id: "D-SOP", title: "sop.pdf" };
+
+  it("is named above the answer with the value that stands", () => {
+    render(<Answer data={{ ...base, answer: "It is 18.5 bar.", confidence: 0.9, old_values: [old] }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("sop.pdf: Max operating pressure on HE-301 is now 16.2 bar, not 18.5 bar");
+  });
+
+  it("says that a value was refused, with the one that applies when there is one", () => {
+    const refused = { ...old, conflict_id: null, refused: true, old_value: "88.8 bar" };
+    render(<Answer data={{ ...base, answer: "It is 88.8 bar.", confidence: 0.9, old_values: [refused, { ...refused, asset_id: "HE-302", new_value: null }] }} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("a value that has been replaced or refused");
+    expect(alert).toHaveTextContent("on HE-301 is not 88.8 bar: a reviewer marked that as wrong, and 16.2 bar applies");
+    expect(alert).toHaveTextContent(/on HE-302 is not 88.8 bar: a reviewer marked that as wrong$/);
+  });
+
+  it("says when nobody could check, and nothing when the check found none", () => {
+    const { rerender } = render(<Answer data={{ ...base, answer: "a", confidence: 0.9, old_values: null }} />);
+    expect(screen.getByTestId("old-values-unchecked")).toBeInTheDocument();
+    rerender(<Answer data={{ ...base, answer: "a", confidence: 0.9, old_values: [] }} />);
+    expect(screen.queryByTestId("old-values-unchecked")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("old-values-banner")).not.toBeInTheDocument();
   });
 });
 
@@ -241,5 +268,21 @@ describe("rate-limited answer", () => {
   it("makes the retry wait while another question is being answered", () => {
     render(<Answer data={{ ...base, confidence: null, rate_limited: true }} />);
     expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
+  });
+});
+
+describe("a copied answer", () => {
+  it("takes its warnings and its sources along", () => {
+    const text = answerAsText({
+      answer: "The limit is **18.5 bar**.", confidence: 0.4, refused: false, safety_critical: false, uncertainty: "One source only.",
+      sources: [{ document_id: "DOC-1", title: "sop.pdf", authority_level: 4, excerpt: "", is_quarantine: true }],
+      old_values: [{ conflict_id: "c", asset_id: "HE-301", parameter: "MAX_OPERATING_PRESSURE", old_value: "18.5 bar", new_value: "16.2 bar", decided: true, quote: "", document_id: "DOC-1", title: "sop.pdf" }],
+    });
+    expect(text).toContain("HE-301 is now 16.2 bar, not 18.5 bar");
+    expect(text).toContain("unverified field input");
+    expect(text).toContain("Low confidence (40%)");
+    expect(text).toContain("The limit is 18.5 bar.");
+    expect(text).toContain("Caveat: One source only.");
+    expect(text).toContain("1. sop.pdf (DOC-1)");
   });
 });

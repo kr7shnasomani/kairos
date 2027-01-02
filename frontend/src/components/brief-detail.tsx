@@ -13,6 +13,7 @@ import { AuthorityBadge, BackLink, Button, ButtonLink, choiceClass, EvidenceLine
 import { RouteLink } from "./route-link";
 
 import { Icon } from "@/components/icon";
+import { BriefBody } from "./brief-body";
 import { ViewFileLink } from "./view-file-link";
 import { Panel } from "@/components/ui-card";
 type FeedbackRating = "accurate" | "missing_context" | "incorrect";
@@ -34,6 +35,7 @@ export function BriefDetail({ brief, saved = false }: { brief: Brief; /** The co
     isPtw &&
     !!ackedBy &&
     !counterBy &&
+    !brief.replaced_by &&
     !!me &&
     // Same rule as the API: reliability or admin, and the demo account on showcase permits
     // (the API fences its write). The UI used to hide the button from demo alone.
@@ -147,6 +149,16 @@ export function BriefDetail({ brief, saved = false }: { brief: Brief; /** The co
         )}
       />
 
+      {brief.replaced_by && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_8%,var(--surface))] p-4">
+          <p className="text-body text-ink">
+            <span className="font-semibold text-caution">This permit was changed.</span>{" "}
+            {isComplete ? "The signatures below are for the permit as it was." : "This brief can no longer be signed. Read and sign the newer one."}
+          </p>
+          <ButtonLink href={`/briefs/${brief.replaced_by}`} variant="primary">Open the newer brief</ButtonLink>
+        </div>
+      )}
+
       {/* Frozen state explanation */}
       {isFrozen && (
         <div className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--info)_30%,var(--line))] bg-[color-mix(in_srgb,var(--info)_7%,var(--surface))] p-4">
@@ -169,7 +181,7 @@ export function BriefDetail({ brief, saved = false }: { brief: Brief; /** The co
 
       <div data-testid="brief-detail-layout" className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
         <article data-testid="brief-content" className="min-w-0 space-y-5">
-      <p className="whitespace-pre-line border border-line bg-surface p-4 text-body leading-relaxed text-ink sm:p-5">{brief.body}</p>
+      <BriefBody body={brief.body} />
 
       {brief.warnings.length > 0 && (
         <div className="rounded-xl border border-[color-mix(in_srgb,var(--caution)_35%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_9%,var(--surface))] p-4 sm:px-5">
@@ -247,7 +259,9 @@ export function BriefDetail({ brief, saved = false }: { brief: Brief; /** The co
               </>
             ) : (
               <p className="mt-3 rounded-lg border border-line bg-surface-2 px-3 py-2 text-caption text-muted">
-                {me && me.user_id === ackedBy
+                {brief.replaced_by
+                  ? "Nobody can sign this brief any more, because the permit was changed."
+                  : me && me.user_id === ackedBy
                   ? "You acknowledged this brief. The countersignature has to come from someone else: that is the point of two signatures."
                   : "Waiting on a reliability engineer or administrator to countersign. No one can give both signatures."}
               </p>
@@ -274,7 +288,9 @@ export function BriefDetail({ brief, saved = false }: { brief: Brief; /** The co
             ) : (
               // Plain text: in a card holding nothing else, a bordered note was a box inside a box.
               <p className="text-caption text-muted">
-                {me?.role === "compliance"
+                {brief.replaced_by
+                  ? "Nobody can sign this brief any more, because the permit was changed."
+                  : me?.role === "compliance"
                   ? "Read-only: the compliance role reviews briefs but does not sign them."
                   : "Waiting on the brief's recipient to acknowledge it. The first signature can only come from the person it was issued to."}
               </p>

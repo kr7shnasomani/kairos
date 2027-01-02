@@ -143,4 +143,4 @@ logs/
 
 # Benchmark run logs + checkpoints
 backend/.benchmark_runs/
-
+tests/copy/.keys

@@ -27,6 +27,8 @@ import type {
   ModelGateRunResponse,
   BlastRadiusReport,
   BlastRadiusItem,
+  OldValue,
+  StillStated,
   ElicitationQuestion,
   ElicitationSession,
   OffboardingProgramme,
@@ -603,6 +605,8 @@ export interface KnowledgeEdge {
   relationship: string;
   /** The edge type for display ("Has procedure"), so a fact whose target is a file says what it is. */
   relationshipLabel: string;
+  /** Set when this is a limit with a value ("18.5 bar"), as a document sets it or a report repeats it. */
+  limit?: { value: string; restated: boolean; /** Another document in force sets another value. */ differs: boolean };
 }
 
 export type DataSource = "live";
@@ -853,7 +857,7 @@ export function requestQuarantineInfo(itemId: string, note: string) {
 }
 
 export function settleRecheck(itemId: string, wrongDocumentIds: string[], note?: string, rev?: number) {
-  return postJson<{ status: "settled"; item_id: string; facts_disputed: number }>(
+  return postJson<{ status: "settled"; item_id: string; facts_disputed: number; limits_kept: number }>(
     `/governance/quarantine/${encodeURIComponent(itemId)}/settle-recheck`,
     { wrong_document_ids: wrongDocumentIds, note, rev },
   );
@@ -884,6 +888,7 @@ type SynthesizePayload = {
   safety_critical?: boolean;
   model?: string;
   pending_moc?: CopilotAnswer["pending_moc"];
+  old_values?: CopilotAnswer["old_values"];
   message?: string | null;
   uncertainty?: string | null;
   rate_limited?: boolean;
@@ -931,6 +936,7 @@ function finalizeAnswer(live: SynthesizePayload): CopilotAnswer {
     safety_critical: !!live.safety_critical,
     model: live.model,
     pending_moc: live.pending_moc ?? [],
+    old_values: live.old_values,
     uncertainty: live.uncertainty ?? null,
   };
 }
@@ -1098,6 +1104,12 @@ export async function getDocument(documentId: string): Promise<Fetched<VaultDocu
   return { data, source: "live" };
 }
 
+/** The replaced values a document still gives, or null when its text is not indexed and nobody could look. */
+export async function getOldValues(documentId: string): Promise<Fetched<OldValue[] | null>> {
+  const raw = await getJson<{ items: OldValue[] | null }>(`/documents/${encodeURIComponent(documentId)}/old-values`);
+  return { data: raw.items, source: "live" };
+}
+
 /** Short-lived signed URL to open a vault artifact in the browser (the stored
  *  vault_url is the auth-only endpoint that a plain link can't open). */
 /** `inline`: a link the browser shows, when the server judges the type safe (PDF, image, text);
@@ -1230,7 +1242,7 @@ export async function getBlastRadius(documentId: string): Promise<Fetched<BlastR
     affected_count: number;
     affected?: Array<{ edge?: Record<string, unknown>; source?: Record<string, unknown>; target?: Record<string, unknown> }>;
   }>(`/governance/blast-radius/${encodeURIComponent(documentId)}`);
-  const items: BlastRadiusItem[] = (raw.affected ?? []).map((a, i) => {
+  const links: BlastRadiusItem[] = (raw.affected ?? []).map((a, i) => {
     const edge = a.edge ?? {};
     // The affected entity is whichever endpoint is not this document: the SOURCE for
     // Asset→Document edges (DOCUMENTED_BY), the TARGET for Document→Person/Organisation
@@ -1253,6 +1265,12 @@ export async function getBlastRadius(documentId: string): Promise<Fetched<BlastR
       flagged_for_review: edge.verification_status !== "verified",
     };
   });
+  // Each limit a document sets is a link of its own, so an asset is listed once, unverified if any link is.
+  const items = [...links.reduce((seen, item) => {
+    const key = item.asset_id ?? item.item_id;
+    const before = seen.get(key);
+    return seen.set(key, before ? { ...before, flagged_for_review: before.flagged_for_review || item.flagged_for_review } : item);
+  }, new Map<string, BlastRadiusItem>()).values()];
   const data: BlastRadiusReport = {
     document_id: raw.document_id,
     affected_count: raw.affected_count ?? items.length,
@@ -1533,8 +1551,8 @@ export async function getOtConnectors(): Promise<Fetched<OtConnectorRegistry>> {
 // --- Governance reports, document extraction/export, asset hierarchy & scoped search ---
 
 export async function getConflictDetail(conflictId: string): Promise<Fetched<Conflict>> {
-  const raw = await getJson<{ conflict: Conflict }>(`/governance/conflicts/${encodeURIComponent(conflictId)}`, 8000);
-  return { data: raw.conflict, source: "live" };
+  const raw = await getJson<{ conflict: Conflict; still_stated?: StillStated | null; both_can_stand?: boolean }>(`/governance/conflicts/${encodeURIComponent(conflictId)}`, 8000);
+  return { data: { ...raw.conflict, still_stated: raw.still_stated, both_can_stand: raw.both_can_stand }, source: "live" };
 }
 
 export interface DriftItem {
@@ -1609,6 +1627,10 @@ export interface DocumentExtraction {
   /** Names and tags are read from the opening part of a long document. Null when no text is indexed. */
   characters_read?: number | null;
   characters_total?: number | null;
+  /** The model did not answer, so the limits in this document were not read. The same file sent again retries. */
+  limits_unread?: boolean;
+  /** Parts of the file that were seen and not read, such as pictures beside the text. */
+  not_read?: string | null;
 }
 
 export async function getDocumentExtraction(documentId: string): Promise<Fetched<DocumentExtraction>> {
@@ -1764,7 +1786,7 @@ export async function getDocumentTopology(documentId: string): Promise<Fetched<T
  */
 export function verifyTopologyElements(
   documentId: string,
-  decisions: { element_id: string; decision: "confirmed" | "corrected" | "rejected"; note?: string }[],
+  decisions: { element_id: string; decision: "confirmed" | "rejected"; note?: string }[],
 ) {
   return postJson<{
     verification_status: "unverified" | "partially_verified" | "verified";
@@ -1946,7 +1968,7 @@ export function confirmAssetIdentity(body: {
   facility_id: string;
   confirmed_by_user_id: string;
 }) {
-  return postJson<{ asset_id: string; tag_number: string; status: "created" }>("/assets/", body);
+  return postJson<{ asset_id: string; tag_number: string; status: "created"; tag_taken?: string[]; looks_like?: string[] }>("/assets/", body);
 }
 
 // --- Identity confirmation queues (Layer 1) ---
@@ -2015,6 +2037,10 @@ export interface AssetBulkImportResult {
   duplicate_in_payload: ImportRowRef[];
   site_forbidden: ImportRowRef[];
   failed: ImportRowRef[];
+  /** Stored, and a person has something to look at. */
+  parents_missing?: { row: number; asset_id: string; parent_asset_id: string }[];
+  tag_taken?: { row: number; asset_id: string; tag: string }[];
+  looks_like?: { row: number; asset_id: string; like: string[] }[];
 }
 
 /** Partial success is the contract: every row that did not land comes back with its reason. */
@@ -2157,6 +2183,7 @@ export async function getAssetDetail(id: string): Promise<Fetched<AssetDetailVie
       verification: normVerification(f.edge.verification_status),
       source_doc: (f.edge.document_id as string) ?? "—",
       relationship: String(f.edge.relationship_type ?? ""),
+      limit: f.edge.value ? { value: String(f.edge.value), restated: f.edge.restated === true, differs: f.edge.differs === true } : undefined,
     })),
   };
   return { data: view, source: "live" };

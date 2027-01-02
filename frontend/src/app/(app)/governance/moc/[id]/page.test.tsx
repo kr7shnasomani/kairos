@@ -42,6 +42,12 @@ describe("MocDetailPage", () => {
     mocks.role = "engineer";
   });
 
+  it("lists the documents the change leaves with the old value", async () => {
+    mocks.getMoc.mockResolvedValue({ data: { ...moc, still_stated: { value: "12.5 bar", documents: [{ document_id: "DOC-9", file_name: "sop_9.pdf", document_type: "procedure", quote: "12.5 bar" }], unread: [] } }, source: "live" });
+    render(<MocDetailPage />);
+    expect(await screen.findByRole("link", { name: "sop_9.pdf" })).toHaveAttribute("href", "/documents/DOC-9");
+  });
+
   it("uses a case-file layout with a sticky engineering decision panel", async () => {
     mocks.getMoc.mockResolvedValue({ data: moc, source: "live" });
 

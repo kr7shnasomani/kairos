@@ -22,6 +22,8 @@ export type Run = <T>(mutate: () => Promise<T>, success: string | ((reply: T) =>
 
 export const NOT_SEARCHABLE = "Promoted, but its words could not be added to search. Open the item and select Add to search.";
 
+export const LIMITS_KEPT = "The limits they set stay in force. To change one, replace the document.";
+
 export const promoted = (reply: { searchable: boolean | null }) =>
   reply.searchable === false ? NOT_SEARCHABLE
   : reply.searchable ? "Promoted to the canonical graph. Search and the Copilot can now find it."
@@ -52,6 +54,7 @@ export function ActionModals({
       <Modal title="Promote to canonical graph" onClose={onClose}>
         <PromoteForm
           busy={busy}
+          isLimit={!!item.session_context?.limit}
           onCancel={onClose}
           onSubmit={(authority_level, relationship_type, notes) =>
             run(
@@ -121,9 +124,13 @@ export function ActionModals({
               (reply) =>
                 !wrong.length
                   ? "Recheck settled. The brief was right."
-                  : reply.facts_disputed
-                    ? "Recheck settled. The facts from the documents you named now show as disputed."
-                    : "Recheck settled. The documents you named state no facts about this equipment, so nothing else changed.",
+                  : [
+                      "Recheck settled.",
+                      reply.facts_disputed
+                        ? "The facts from the documents you named now show as disputed."
+                        : reply.limits_kept ? "" : "The documents you named state no facts about this equipment, so nothing else changed.",
+                      reply.limits_kept ? LIMITS_KEPT : "",
+                    ].filter(Boolean).join(" "),
               "Could not settle the recheck.",
             )
           }
@@ -144,8 +151,10 @@ export function ActionModals({
   );
 }
 
-function PromoteForm({ busy, onCancel, onSubmit }: {
+function PromoteForm({ busy, isLimit, onCancel, onSubmit }: {
   busy: boolean;
+  /** A limit is promoted as that limit, with its value: there is no kind of link to choose. */
+  isLimit: boolean;
   onCancel: () => void;
   onSubmit: (authority: AuthorityLevel, relationship: string, notes: string) => void;
 }) {
@@ -174,7 +183,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
             {levels.map((l) => <option key={l} value={l}>L{l}</option>)}
           </select>
         </label>
-        <label className="flex flex-1 flex-col gap-1">
+        {!isLimit && <label className="flex flex-1 flex-col gap-1">
           <span className="text-label font-semibold uppercase tracking-[0.1em] text-muted">Relationship type</span>
           <select
             value={relationship}
@@ -183,7 +192,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
           >
             {RELATIONSHIPS.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
-        </label>
+        </label>}
       </div>
       <input
         value={notes}
@@ -196,7 +205,7 @@ function PromoteForm({ busy, onCancel, onSubmit }: {
         <Button variant="primary" type="submit" disabled={busy}>
           {busy ? "Promoting…" : "Confirm promote"}
         </Button>
-        <Button variant="ghost" type="button" onClick={onCancel}>
+        <Button variant="cancel" type="button" onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -230,7 +239,7 @@ function DisputeForm({ busy, onCancel, onSubmit }: {
         <Button variant="danger" type="submit" disabled={busy || !reason.trim()}>
           {busy ? "Submitting…" : "Confirm dispute"}
         </Button>
-        <Button variant="ghost" type="button" onClick={onCancel}>
+        <Button variant="cancel" type="button" onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -275,7 +284,7 @@ function ResolveDeviationForm({ busy, canConfirm, onCancel, onSubmit }: {
         <Button variant="ghost" type="button" disabled={busy} onClick={() => onSubmit("disputed", false, notes)}>
           Not a deviation
         </Button>
-        <Button variant="ghost" type="button" onClick={onCancel}>Cancel</Button>
+        <Button variant="cancel" type="button" onClick={onCancel}>Cancel</Button>
       </div>
     </div>
   );
@@ -326,7 +335,7 @@ function SettleRecheckForm({ sources, busy, onCancel, onSubmit }: {
         <Button variant="ghost" type="button" disabled={busy || wrong.length > 0} onClick={() => onSubmit([], note)}>
           {sources.length > 0 ? "The brief was right" : "Close the recheck"}
         </Button>
-        <Button variant="ghost" type="button" onClick={onCancel}>Cancel</Button>
+        <Button variant="cancel" type="button" onClick={onCancel}>Cancel</Button>
       </div>
     </div>
   );
@@ -356,7 +365,7 @@ function RequestInfoForm({ busy, onCancel, onSubmit }: {
         <Button variant="primary" type="submit" disabled={busy || !note.trim()}>
           {busy ? "Saving…" : "Send question"}
         </Button>
-        <Button variant="ghost" type="button" onClick={onCancel}>Cancel</Button>
+        <Button variant="cancel" type="button" onClick={onCancel}>Cancel</Button>
       </div>
     </form>
   );

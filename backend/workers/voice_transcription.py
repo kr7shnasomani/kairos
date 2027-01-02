@@ -117,11 +117,12 @@ def transcribe_voice_note(
     entities = _run_ner(transcript["text"]) if transcript["text"] else []
 
     # The same id for the same recording: two sends running at once cannot both be stored.
-    item_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"voice_note:{work_order_id}:{sha256}"))
+    item_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"voice_note:{work_order_id}:{asset_id}:{sha256}"))
     try:
         # Sent again while this task was waiting to retry: one recording is one review item.
         filed = sb.table("quarantine_items").select("item_id").eq("input_type", "voice_note") \
-            .eq("session_context->>sha256", sha256).eq("work_order_id", work_order_id).limit(1).execute()
+            .eq("session_context->>sha256", sha256).eq("work_order_id", work_order_id)
+        filed = (filed.eq("asset_id", asset_id) if asset_id else filed).limit(1).execute()
         if filed.data:
             return {"status": "duplicate", "item_id": filed.data[0]["item_id"], "work_order_id": work_order_id}
 

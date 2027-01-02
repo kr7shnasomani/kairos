@@ -35,11 +35,12 @@ from api.dependencies import (
     require_role,
     site_scope,
 )
+from api.dsql import every_row
 from api.models.document import AnswerInfoRequest
 from api.services import tenant
 from api.services.info_requests import may_answer, save_answer, waiting_for
 from api.services.interviews import ELICITATION_QUEUE, interview_reasons, session_waits, start_interview
-from api.services.timeline import phone_time
+from api.services.timeline import as_utc, phone_time
 from api.services.uploads import ReceivedFileDep, UploadLinkRequest, upload_link
 
 log = structlog.get_logger(__name__)
@@ -135,14 +136,42 @@ def _is_staff_or_subject(session: dict, user: dict) -> bool:
     return tenant.has_role(user, *_STAFF_ROLES) or _is_subject(session, user)
 
 
-def _require_staff_or_subject(session: dict, user: dict) -> None:
-    """403 unless the caller is staff or the person being offboarded. Programme rows carry the
+async def _plants_of(db, sessions: list[dict]) -> dict[str, set[str]]:
+    """The site each of these programmes belongs to: that of whoever started it, else where the person had worked by
+    then. A job recorded later does not count, or a plant could open a programme by naming its person on one."""
+    started, jobs = await asyncio.gather(
+        asyncio.to_thread(lambda: db.table("audit_log").select("entity_id, site_id:details->>site_id").eq("action", "offboarding_programme_created")
+                          .in_("entity_id", [s["id"] for s in sessions]).execute()),
+        asyncio.to_thread(lambda: every_row(
+            db.table("operational_events").select("site_id, received_at, person:payload->>assigned_technician_id").eq("event_type", "work_order_created")
+            .in_("payload->>assigned_technician_id", sorted({s["personnel_id"] for s in sessions})).order("event_id"))),
+    )
+    by_start = {r["entity_id"]: {r["site_id"]} for r in started.data or [] if r["site_id"]}
+    return {s["id"]: by_start.get(s["id"]) or {
+        j["site_id"] for j in jobs if j["person"] == s["personnel_id"] and as_utc(j["received_at"]) <= as_utc(s["created_at"])
+    } for s in sessions}
+
+
+async def _at_own_plant(db, sessions: list[dict], user: dict) -> list[dict]:
+    """Those of these programmes that staff of one plant may see: another plant's hold a name and a retirement date.
+    One that names no site is shown to all staff, like every other record without one."""
+    if user.get("role") in ("admin", "demo") or not sessions:
+        return sessions
+    own, plants = user.get("site_id"), await _plants_of(db, sessions)
+    return [s for s in sessions if _is_subject(s, user) or bool(own) and (
+        not plants[s["id"]] or any(tenant.on_visible_site(user, p, own) for p in plants[s["id"]]))]
+
+
+async def _require_staff_or_subject(db, session: dict, user: dict) -> None:
+    """403 unless the caller is staff or the person being offboarded, 404 for another plant's. Programme rows carry the
     person's e-mail and retirement date, and completing an item ends the knowledge-capture interview."""
     if not _is_staff_or_subject(session, user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Off-boarding programmes are restricted to staff and the person concerned.",
         )
+    if not await _at_own_plant(db, [session], user):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session '{session['id']}' not found")
 
 
 class ElicitationTriggerRequest(BaseModel):
@@ -354,7 +383,7 @@ async def get_voice_target(
 
 async def _voice_asset(db, user: dict, work_order_id: str) -> str:
     """The asset a work-order id or tag resolves to on a site the caller can see, else 404."""
-    asset_id = await tenant.work_order_asset(db, work_order_id, user)
+    asset_id = await tenant.work_order_asset(db, work_order_id, user, site_scope(user, None))
     missing = f"No work order or asset '{work_order_id}'."
     if not asset_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=missing)
@@ -417,12 +446,14 @@ async def ingest_voice_note(
     audio_bytes = b"".join(chunks)
     sha256 = hashlib.sha256(audio_bytes).hexdigest()
 
-    # SHA-256 dedup, per tag: a note whose tag was corrected after its first send still reaches the right one
+    # SHA-256 dedup, per tag: a note whose tag was corrected after its first send still reaches the right one. And per
+    # asset: two plants can both have a WO-1001, and the second one's note was not stored.
     existing = await asyncio.to_thread(
         lambda: db.table("quarantine_items")
         .select("item_id")
         .eq("session_context->>sha256", sha256)
         .eq("work_order_id", work_order_id)
+        .eq("asset_id", asset_id)
         .limit(1)
         .execute()
     )
@@ -525,14 +556,14 @@ async def _guard_session(db, session_id: str, user: dict) -> None:
     """404 for an unknown programme, 403 unless `user` is staff or the person it is about."""
     result = await asyncio.to_thread(
         lambda: db.table("offboarding_sessions")
-        .select("personnel_id, personnel_email")
+        .select("id, personnel_id, personnel_email, created_at")
         .eq("id", session_id)
         .maybe_single()
         .execute()
     )
     if not (result and result.data):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session '{session_id}' not found")
-    _require_staff_or_subject(result.data, user)
+    await _require_staff_or_subject(db, result.data, user)
 
 
 @router.post("/offboarding", summary="Start off-boarding interview programme", status_code=status.HTTP_201_CREATED)
@@ -639,7 +670,8 @@ async def create_offboarding_programme(
             "entity_type": "offboarding_session",
             "entity_id": session_id,
             "performed_by": current_user.get("user_id", "unknown"),
-            "details": {"personnel_id": payload.personnel_id, "personnel_email": payload.personnel_email, "total_sessions": len(equipment_families)},
+            "details": {"personnel_id": payload.personnel_id, "personnel_email": payload.personnel_email, "total_sessions": len(equipment_families),
+                        "site_id": current_user.get("site_id")},
         }).execute()
     )
 
@@ -652,7 +684,7 @@ async def list_offboarding_programmes(
     current_user: CurrentUserDep,
     db: DbDep,
 ) -> dict:
-    """Interview programmes. Staff see all of them; anyone else sees only their own."""
+    """Interview programmes. Staff see those of their own plant; anyone else sees only their own."""
     result = await asyncio.to_thread(
         lambda: tenant.scope(
             db.table("offboarding_sessions")
@@ -661,8 +693,7 @@ async def list_offboarding_programmes(
             current_user, "personnel_id", nullable=True,
         ).order("created_at", desc=True).execute()
     )
-    # Staff see every programme; anyone else sees only the one about them.
-    sessions = [s for s in (result.data or []) if _is_staff_or_subject(s, current_user)]
+    sessions = await _at_own_plant(db, [s for s in (result.data or []) if _is_staff_or_subject(s, current_user)], current_user)
 
     # Completed items for every programme in one query (it was one count query per programme).
     done: dict[str, int] = {}
@@ -699,7 +730,7 @@ async def get_offboarding_programme(
     )
     if not (session_result and session_result.data):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session '{session_id}' not found")
-    _require_staff_or_subject(session_result.data, current_user)
+    await _require_staff_or_subject(db, session_result.data, current_user)
 
     items_result = await asyncio.to_thread(
         lambda: db.table("offboarding_session_items")
@@ -787,12 +818,14 @@ async def submit_offboarding_responses(
     # Fetch session for personnel_id
     session_result = await asyncio.to_thread(
         lambda: db.table("offboarding_sessions")
-        .select("personnel_id, total_sessions, status")
+        .select("id, personnel_id, total_sessions, status, created_at")
         .eq("id", session_id)
         .maybe_single()
         .execute()
     )
     session = (session_result.data if session_result else None) or {}
+
+    plants = (await _plants_of(db, [session]))[session["id"]] if session else set()
 
     def _insert_answers():
         return db.table("quarantine_items").insert({
@@ -804,6 +837,7 @@ async def submit_offboarding_responses(
             "submitted_by": submitter,
             "session_context": {
                 "session_id": session_id,
+                "site_id": next(iter(plants)) if len(plants) == 1 else None,  # whose reviewers see it
                 "session_number": item["session_number"],
                 "equipment_family": item["equipment_family"],
                 "questions": item["questions"],

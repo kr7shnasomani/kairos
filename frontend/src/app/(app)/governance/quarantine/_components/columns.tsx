@@ -36,6 +36,7 @@ const EXTRACTION_KINDS: Array<[prefix: string, label: string]> = [
   ["Unresolved asset tag:", "Unresolved Tag"],
   ["Low-confidence entity:", "Low-Confidence Entity"],
   ["PID element:", "P&ID Element"],
+  ["Limit to check:", "Limit to Check"],
 ];
 
 /** What the row is, in plant terms: the extraction kind for pipeline rows, the input type otherwise. */

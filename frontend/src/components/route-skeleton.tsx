@@ -240,7 +240,7 @@ function CopilotOutline() {
           ))}
         </div>
       </div>
-      <div className="bg-surface pb-4 pt-3" aria-hidden="true">
+      <div className="border-t border-line bg-surface pb-4 pt-3" aria-hidden="true">
         <div className="mx-auto max-w-3xl px-4 sm:px-6">
           <div className="flex h-15.5 items-center border border-line px-4"><Skeleton className="h-3 w-40" /></div>
           <div className="mt-2 flex justify-center text-label"><TextBar className="h-2.5 w-72 max-w-full" /></div>

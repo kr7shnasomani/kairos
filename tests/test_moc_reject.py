@@ -13,7 +13,6 @@ from pydantic import ValidationError
 
 from api.models.document import RejectMocRequest
 from api.routers import governance
-from api.services.conflicts import conflict_id_of, file_conflict
 from api.utils import undo
 from tests.fakes import ADMIN, Scripted, Tables
 
@@ -104,8 +103,8 @@ async def test_an_engineering_conflict_closes_here_only_after_its_change_was_rej
         def __init__(self, _driver):
             pass
 
-        async def dispute_document_facts(self, *args, **why):
-            disputed.append((*args, why))
+        async def settle_limits(self, asset, _at, decide, *, by, why):
+            disputed.append((asset, by, why, decide([])))
             return [{"edge_id": "e", "was": "verified"}]
 
     monkeypatch.setattr(governance, "GraphService", Graph)
@@ -120,7 +119,7 @@ async def test_an_engineering_conflict_closes_here_only_after_its_change_was_rej
         details = _writes(db, "audit_log")[0][0]["details"]
         assert details["track"] == "engineering" and details["facts"] == [{"edge_id": "e", "was": "verified"}]
         # The old value stands: only what the rejected source says about this parameter stops counting.
-        assert disputed == [("D-NEW", ["P-1"], "u-adm", {"why": "c-1", "relationship_type": "HAS_LIMIT", "take_over": True})]
+        assert disputed == [("P-1", "u-adm", "c-1", {"dispute": [("D-NEW", "HAS_LIMIT", None)]})]
     else:
         with pytest.raises(HTTPException) as exc:
             await governance.resolve_conflict("c-1", ADMIN, db, {})
@@ -135,7 +134,7 @@ async def test_a_rejected_field_note_stops_being_a_source(monkeypatch):
         def __init__(self, _driver):
             pass
 
-        async def dispute_document_facts(self, *_a, **_k):
+        async def settle_limits(self, *_a, **_k):
             return []
 
     monkeypatch.setattr(governance, "GraphService", Graph)
@@ -173,12 +172,13 @@ class Graph:
     async def is_fact_disputed(self, *_a):
         return Graph.disputed
 
-    async def close_validity_window(self, edge_id, _at):
+    async def settle_limits(self, _asset, _at, decide, **_why):
         if Graph.before:
             await Graph.before()
         if Graph.down:
             raise ConnectionError("graph")
-        Graph.closed.append(edge_id)
+        Graph.closed += decide([])["close"]
+        return []
 
 
 @pytest.fixture
@@ -199,7 +199,7 @@ async def test_an_approval_that_stopped_halfway_can_only_be_finished(change):
     with pytest.raises(HTTPException) as exc:
         await governance.reject_moc_item("MOC-1", change, REASON, ADMIN)
     [moc], [conflict] = change.tables["moc_items"], change.tables["knowledge_conflicts"]
-    assert exc.value.status_code == 409 and moc["status"] == "pending_approval" and conflict["status"] == "resolved"
+    assert exc.value.status_code == 409 and moc["status"] == "pending_approval" and conflict["status"] == "pending_moc"
     Graph.down = False
     await governance.approve_moc_item("MOC-1", change, None, ADMIN, {})
     assert moc["status"] == "approved" and Graph.closed == ["e-1"]
@@ -260,42 +260,6 @@ async def test_a_rejection_whose_reason_cannot_be_saved_is_undone(monkeypatch):
     with pytest.raises(ConnectionError):
         await governance.reject_moc_item("MOC-1", db, REASON, ADMIN)
     assert [m["status"] for m, _ in _writes(db, "moc_items")] == ["rejected", "pending_approval"]
-
-
-async def test_an_engineering_conflict_opens_with_a_change_to_decide():
-    """Without one there was nothing to approve or reject, so the conflict could never be closed."""
-    from datetime import UTC, datetime
-
-    from postgrest.exceptions import APIError
-
-    class Stored(Scripted):
-        """Refuses the same id twice, and `down` once."""
-        down = None
-
-        def execute(self):
-            if self.down == self._table:
-                self.down = None
-                raise ConnectionError(self._table)
-            if self._op == "insert" and any(self._payload == p for _t, _op, p in self.writes):
-                raise APIError({"code": "23505", "message": "duplicate key"})
-            return super().execute()
-
-    now = datetime.now(UTC)
-    found = {"parameter": "HAS_LIMIT", "track": "engineering", "sla_hours": 24, "severity": "major",
-             "source_a": {"document_id": "D-OLD"}, "source_b": {"document_id": "D-NEW"}, "authority_a": 2, "authority_b": 1}
-    db = Stored({})
-    db.down = "moc_items"
-    with pytest.raises(ConnectionError):
-        await file_conflict(db, found, "P-1", now, edge_id="e-9")
-    # Tried again: the conflict is found, and the change it was left without is opened.
-    assert await file_conflict(db, found, "P-1", now, edge_id="e-9") == conflict_id_of("e-9")
-    assert len(_writes(db, "knowledge_conflicts")) == 1
-    [(moc, _)] = _writes(db, "moc_items")
-    assert (moc["conflict_id"], moc["status"]) == (conflict_id_of("e-9"), "draft") and "D-NEW disagrees with D-OLD" in moc["description"]
-
-    db = Stored({})
-    await file_conflict(db, {**found, "track": "administrative"}, "P-1", now, edge_id="e-9")
-    assert _writes(db, "moc_items") == [] and _writes(db, "knowledge_conflicts")[0][0]["status"] == "open"
 
 
 async def test_the_moc_shows_who_decided_and_why():

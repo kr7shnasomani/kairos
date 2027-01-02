@@ -58,11 +58,10 @@ def test_blast_radius_is_row_capped():
 
 # ── Conflict semantics — what may be reported as a contradiction ─────────────────
 #
-# `detect_conflict` fires when two edges share a `relationship_type` from different documents.
-# It never compares what those edges assert, because a KNOWLEDGE_EDGE has no value property, so
-# for provenance types the question is unanswerable and the answer was always "conflict". Live
-# effect: 93 of 94 stored conflicts were `DOCUMENTED_BY`, i.e. "two documents describe this
-# asset" — the normal state of any archive — and they buried the one real engineering conflict.
+# Only limits carry a value, so only they are compared (`tests/test_limits.py`). A shared
+# `relationship_type` used to be enough: 93 of 94 stored conflicts were `DOCUMENTED_BY`, i.e. "two
+# documents describe this asset" — the normal state of any archive — and they buried the one real
+# engineering conflict. Those rows are still stored, so the list still hides them.
 
 from api.services.graph import GraphService  # noqa: E402
 
@@ -94,15 +93,6 @@ def test_missing_relationship_type_is_treated_as_asserting():
     direction; showing one extra row is merely noise."""
     assert GraphService.is_asserting_relationship(None) is True
     assert GraphService.is_asserting_relationship("") is True
-
-
-def test_detect_conflict_returns_early_for_provenance_edges():
-    """Pinned on the source: the guard must sit before the Cypher, so ingesting a document does
-    not pay a Neo4j round trip per edge to be told there is no conflict."""
-    body = __import__("inspect").getsource(GraphService.detect_conflict)
-    guard = body.index("is_asserting_relationship")
-    query = body.index("MATCH (src:")
-    assert guard < query, "the relationship-type guard must run before the conflict query"
 
 
 def test_documented_by_is_excluded_at_read_time_too():

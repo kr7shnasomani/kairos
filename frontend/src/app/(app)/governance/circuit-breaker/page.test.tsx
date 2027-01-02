@@ -62,7 +62,7 @@ describe("CircuitBreakerPage", () => {
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument());
     const workspace = screen.getByTestId("circuit-workspace");
-    expect(workspace).toHaveTextContent("Couldn't load the circuit breaker.");
+    expect(workspace).toHaveTextContent("Could not load the circuit breaker");
     // It used to say every path was open, with a green Halted tile, about data it never received.
     expect(workspace).not.toHaveTextContent(/under watch|No class is held|All classes clear/);
     expect(screen.queryByTestId("circuit-summary")).not.toBeInTheDocument();

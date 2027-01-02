@@ -3,7 +3,8 @@ Graph service — Neo4j temporal graph operations (Layer 4).
 All write operations enforce the six mandatory edge properties.
 """
 
-from collections.abc import Collection
+import re
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,6 +12,8 @@ import structlog
 from neo4j import AsyncDriver
 
 from api.services.corpus import REAL_ASSET_CYPHER
+from api.services.limits import label
+from api.services.tags import named_on
 from api.services.tenant import DEMO_PREFIX, DEMO_VISIBLE_CYPHER, PUBLIC_PREFIX, SITE_PIN_CYPHER
 from api.services.timeline import as_utc
 
@@ -46,7 +49,10 @@ def entities_from_edges(document_id: str, affected: list[dict[str, Any]]) -> lis
         edge = row.get("edge") or {}
         source, target = row.get("source") or {}, row.get("target") or {}
         node = target if source.get("document_id") == document_id else source
-        value = node.get("asset_id") or node.get("name") or node.get("tag_number") or node.get("element_id")
+        if edge.get("value"):  # a limit: shown as what it says, not as the equipment it is about
+            edge = {**edge, "relationship_type": "limit"}
+            node = {"asset_id": node.get("asset_id"), "limit": f"{node.get('asset_id')}, {label(row['edge']['relationship_type']).lower()} {edge['value']}"}
+        value = node.get("limit") or node.get("asset_id") or node.get("name") or node.get("tag_number") or node.get("element_id")
         if not value:
             continue
         relationship = str(edge.get("relationship_type") or "")
@@ -82,6 +88,58 @@ def _plain(entity: Any) -> dict[str, Any]:
     are not serialisable: the blast radius of any document whose edges stored one answered 500."""
     return {k: (v.iso_format() if hasattr(v, "iso_format") else v) for k, v in dict(entity).items()}
 
+# Read on their own, and again inside the transaction that replaces a document.
+_LIMITS_IN_FORCE = """
+MATCH (a:Asset)-[r:KNOWLEDGE_EDGE]->(:Concept)
+WHERE a.asset_id IN $asset_ids AND r.value IS NOT NULL AND NOT coalesce(r.restated, false)
+  AND ($ever OR (r.valid_to IS NULL OR datetime(r.valid_to) > datetime()) AND NOT r.verification_status IN ['superseded', 'disputed'])
+RETURN DISTINCT a.asset_id AS asset_id, r
+ORDER BY r.authority_level, r.valid_from DESC
+"""
+_LIMITS_OF_DOCUMENT = """
+MATCH (a:Asset)-[r:KNOWLEDGE_EDGE {document_id: $document_id}]->(:Concept)
+WHERE r.value IS NOT NULL AND NOT coalesce(r.restated, false)
+  AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime()) AND NOT r.verification_status IN ['superseded', 'disputed']
+RETURN DISTINCT a.asset_id AS asset_id, r
+"""
+_VERIFY_LIMIT = """
+MATCH ()-[r:KNOWLEDGE_EDGE {edge_id: $edge_id}]->(:Concept)
+WHERE r.verification_status = 'unverified'
+SET r.verification_status = 'verified'
+"""
+_CLOSE_DOCUMENT = """
+MATCH ()-[r:KNOWLEDGE_EDGE {document_id: $document_id}]-()
+WHERE (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
+SET r.valid_to = $valid_to, r.verification_status = 'superseded'
+RETURN count(DISTINCT r) AS closed
+"""
+_CLOSE_FACT = """
+MATCH ()-[r:KNOWLEDGE_EDGE {edge_id: $edge_id}]->()
+WHERE r.valid_to IS NULL OR datetime(r.valid_to) > datetime()
+SET r.valid_to = $valid_to, r.verification_status = 'superseded'
+"""
+_DISPUTE_FACTS = """
+MATCH (a:Asset)-[r:KNOWLEDGE_EDGE {document_id: $document_id}]-()
+WHERE a.asset_id IN $asset_ids
+  AND (coalesce(r.verification_status, '') <> 'disputed' OR r.disputed_for = $why OR $take_over)
+  AND ($relationship_type IS NULL OR r.relationship_type = $relationship_type)
+  AND ($edge_id IS NULL OR r.edge_id = $edge_id) AND NOT r.edge_id IN $leave
+  AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
+WITH DISTINCT r, CASE WHEN r.verification_status = 'disputed' THEN r.disputed_was ELSE r.verification_status END AS was
+SET r.verification_status = 'disputed', r.disputed_was = was, r.disputed_for = $why,
+    r.disputed_by = $disputed_by, r.disputed_at = datetime()
+RETURN r.edge_id AS edge_id, was
+"""
+
+
+async def _limits_on(run, asset_ids: Collection[str], *, ever: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """The limits in force on each of these assets. `run` is a session's or a transaction's."""
+    found: dict[str, list[dict[str, Any]]] = {a: [] for a in asset_ids}
+    async for record in await run(_LIMITS_IN_FORCE, asset_ids=list(asset_ids), ever=ever):
+        found[record["asset_id"]].append(_plain(record["r"]))
+    return found
+
+
 class GraphService:
     """
     Service layer for all Neo4j temporal graph operations.
@@ -89,24 +147,17 @@ class GraphService:
     confidence scores, and verification status on every edge write.
     """
 
-    _SAFETY_CRITICAL_KEYWORDS = {"pressure", "temperature", "inspection", "isolation", "material"}
-
     # Relationship types that record PROVENANCE or STRUCTURE, never a claim about the asset.
     # Two of these on one asset is the normal, expected state — an archive holding several
     # documents about a pump is what an archive IS, and a document mentioning two people is not
-    # a disagreement about who they are. `detect_conflict` must never fire on them.
+    # a disagreement about who they are.
     #
     # This mattered: 93 of 94 live conflicts were `DOCUMENTED_BY`, so the entire governance queue
     # was co-documentation reported as contradiction, and the one real engineering conflict
     # (HE-301, 18.5 bar against 16.2 bar) was pushed off the first page by the noise.
     #
-    # WHY THIS IS A TYPE LIST AND NOT A VALUE COMPARISON. The honest check would be "do these two
-    # edges assert different values", but a KNOWLEDGE_EDGE has no value property — the six
-    # mandatory props are validity, authority, document, confidence and verification status.
-    # There is nothing to compare, which is also why `source_a` carries no `value` for these rows.
-    # Adding one is a schema change plus a backfill of every existing edge, i.e. a cloud write,
-    # so the correct move at this scale is to stop asking the question of edges that cannot
-    # answer it. Revisit if edges ever carry their asserted value.
+    # Only limits (`record_limit`) carry the value they assert, so only they can contradict one another
+    # (`services/conflicts.py`). This list still says what counts as a fact on a page and in a search.
     NON_ASSERTING_RELATIONSHIPS = frozenset({
         "DOCUMENTED_BY",             # Asset → Document: provenance, not a claim
         "MENTIONS_PERSON",           # Document → Person: extraction provenance
@@ -156,25 +207,26 @@ class GraphService:
             a.created_at = $created_at
         RETURN a.asset_id AS asset_id
         """
-        parent_cypher = """
-        MATCH (parent:Asset {asset_id: $parent_asset_id})
-        MATCH (child:Asset {asset_id: $asset_id})
-        MERGE (parent)-[:PARENT_OF]->(child)
-        """
         async with self.driver.session(database=self.database) as session:
             params = {k: v for k, v in asset_data.items() if k != "parent_asset_id"}
             params["created_at"] = datetime.now(UTC).isoformat()
             result = await session.run(node_cypher, **params)
             record = await result.single()
             asset_id = record["asset_id"]
-
-            if asset_data.get("parent_asset_id"):
-                await self._write(
-                    session, parent_cypher,
-                    parent_asset_id=asset_data["parent_asset_id"],
-                    asset_id=asset_id,
-                )
+        if asset_data.get("parent_asset_id"):
+            await self.link_parent(asset_data["parent_asset_id"], asset_id)
         return asset_id
+
+    async def link_parent(self, parent_asset_id: str, asset_id: str) -> None:
+        async with self.driver.session(database=self.database) as session:
+            await self._write(
+                session, """
+                MATCH (parent:Asset {asset_id: $parent_asset_id})
+                MATCH (child:Asset {asset_id: $asset_id})
+                MERGE (parent)-[:PARENT_OF]->(child)
+                """,
+                parent_asset_id=parent_asset_id, asset_id=asset_id,
+            )
 
     async def get_asset(self, asset_id: str) -> dict[str, Any] | None:
         # The parent lives only as a PARENT_OF edge (`create_asset_node` does not keep it as a
@@ -190,25 +242,25 @@ class GraphService:
             record = await result.single()
             if not record:
                 return None
-            return {**dict(record["a"]), "parent_asset_id": record["parent_asset_id"]}
+            return {**_plain(record["a"]), "parent_asset_id": record["parent_asset_id"]}
 
-    async def existing_asset_ids(self, asset_ids: list[str]) -> set[str]:
-        """Which of these asset_ids already exist. One round-trip, not one per id.
+    async def existing_assets(self, asset_ids: list[str]) -> dict[str, str | None]:
+        """`{asset id: site}` for those of these ids that already exist. One round-trip, not one per id.
 
         UNWIND rather than a loop of `get_asset` calls: a golden-record import checks thousands
         of ids at once, and the per-id form turns an existence check into the slowest part of
         the import. Uses the `asset_id_unique` index, so each lookup is a seek.
         """
         if not asset_ids:
-            return set()
+            return {}
         cypher = """
         UNWIND $asset_ids AS aid
         MATCH (a:Asset {asset_id: aid})
-        RETURN a.asset_id AS asset_id
+        RETURN a.asset_id AS asset_id, a.site_id AS site_id
         """
         async with self.driver.session(database=self.database) as session:
             result = await session.run(cypher, asset_ids=asset_ids)
-            return {record["asset_id"] async for record in result}
+            return {record["asset_id"]: record["site_id"] async for record in result}
 
     async def list_assets(
         self,
@@ -256,7 +308,7 @@ class GraphService:
             excluded = count_record["excluded"] if count_record else 0
 
             list_result = await session.run(list_cypher, **params)
-            assets = [dict(record["a"]) async for record in list_result]
+            assets = [_plain(record["a"]) async for record in list_result]
 
         return {"assets": assets, "total": total, "excluded_test_assets": excluded}
 
@@ -292,10 +344,10 @@ class GraphService:
             asset = dict(asset_record["a"])
 
             anc_result = await session.run(ancestors_cypher, asset_id=asset_id)
-            ancestors = [dict(record["ancestor"]) async for record in anc_result]
+            ancestors = [_plain(record["ancestor"]) async for record in anc_result]
 
             ch_result = await session.run(children_cypher, asset_id=asset_id)
-            children = [dict(record["child"]) async for record in ch_result]
+            children = [_plain(record["child"]) async for record in ch_result]
 
         return {"asset": asset, "ancestors": ancestors, "children": children}
 
@@ -521,69 +573,6 @@ class GraphService:
             )
             return [dict(r) async for r in result]
 
-    async def detect_conflict(
-        self,
-        source_id: str,
-        source_label: str,
-        relationship_type: str,
-        new_document_id: str,
-        new_authority_level: int,
-    ) -> dict[str, Any] | None:
-        """
-        Checks for an active edge on the same (source, relationship_type) from a DIFFERENT document.
-        Returns conflict metadata dict for DSQL insert, or None if no conflict.
-
-        Only *asserting* relationship types are considered — see `NON_ASSERTING_RELATIONSHIPS`.
-        A second document documenting the same asset is not a contradiction, and treating it as
-        one made 93 of 94 conflicts noise.
-        """
-        if source_label not in self._LABEL_ID_FIELD:
-            return None
-        # Provenance and structural edges cannot contradict one another. Checked before the query
-        # so the common path also stops paying for a Neo4j round trip per ingested document.
-        if not self.is_asserting_relationship(relationship_type):
-            return None
-        src_field = self._LABEL_ID_FIELD[source_label]
-        # Safe: src_field and source_label come from validated whitelist
-        cypher = f"""
-        MATCH (src:{source_label} {{{src_field}: $source_id}})-[r:KNOWLEDGE_EDGE]->(existing)
-        WHERE r.relationship_type = $relationship_type
-          AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
-          AND r.document_id <> $new_document_id
-          AND NOT r.verification_status IN ['superseded', 'disputed']
-        RETURN r.edge_id AS edge_id, r.document_id AS document_id,
-               r.authority_level AS authority_level, r.confidence AS confidence
-        LIMIT 1
-        """
-        async with self.driver.session(database=self.database) as session:
-            result = await session.run(
-                cypher,
-                source_id=source_id,
-                relationship_type=relationship_type,
-                new_document_id=new_document_id,
-            )
-            record = await result.single()
-        if not record:
-            return None
-
-        param_lower = relationship_type.lower()
-        is_safety_param = any(kw in param_lower for kw in self._SAFETY_CRITICAL_KEYWORDS)
-        track = "engineering" if (new_authority_level <= 3 and is_safety_param) else "administrative"
-        sla_hours = 24 if track == "engineering" else 5 * 24
-        severity = "critical" if new_authority_level == 1 else ("major" if track == "engineering" else "minor")
-
-        return {
-            "parameter": relationship_type,
-            "track": track,
-            "severity": severity,
-            "source_a": {"edge_id": record["edge_id"], "document_id": record["document_id"],
-                         "authority_level": record["authority_level"], "confidence": record["confidence"]},
-            "source_b": {"document_id": new_document_id, "authority_level": new_authority_level},
-            "authority_a": record["authority_level"],
-            "authority_b": new_authority_level,
-            "sla_hours": sla_hours,
-        }
-
     # Sentinel: stored as valid_to when the edge has no expiry yet.
     # Neo4j drops null properties, so we use far-future to guarantee the key exists.
     _OPEN_VALID_TO = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
@@ -602,12 +591,13 @@ class GraphService:
         confidence: float,
         verification_status: str = "unverified",
         valid_to: datetime | None = None,
+        edge_id: str | None = None,
+        props: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         Creates a temporal knowledge edge with all six mandatory properties.
         Labels must be from the known node label set (validated against whitelist).
-        Returns {"edge_id": str, "conflict": dict|None} — conflict is non-None when
-        an existing active edge for the same (source, relationship_type) was found.
+        Returns {"edge_id": str, "written": bool}. `props` go on the edge beside the six.
         """
         if source_label not in self._LABEL_ID_FIELD or target_label not in self._LABEL_ID_FIELD:
             raise ValueError(f"Unknown label: {source_label!r} or {target_label!r}")
@@ -618,16 +608,7 @@ class GraphService:
 
         src_field = self._LABEL_ID_FIELD[source_label]
         tgt_field = self._LABEL_ID_FIELD[target_label]
-        edge_id = f"{source_id}_{relationship_type}_{target_id}_{valid_from.isoformat()}"
-
-        # Detect conflict before writing (labels come from validated whitelist — f-string safe)
-        conflict = await self.detect_conflict(
-            source_id=source_id,
-            source_label=source_label,
-            relationship_type=relationship_type,
-            new_document_id=document_id,
-            new_authority_level=authority_level,
-        )
+        edge_id = edge_id or f"{source_id}_{relationship_type}_{target_id}_{valid_from.isoformat()}"
 
         cypher = f"""
         MATCH (src:{source_label} {{{src_field}: $source_id}})
@@ -636,6 +617,7 @@ class GraphService:
         // edge_id is deterministic, so a Temporal retry of the same write finds the edge instead of
         // adding a duplicate. ON CREATE only: a retry must not reopen a window closed since.
         ON CREATE SET
+            r += $props,
             r.relationship_type = $relationship_type,
             r.valid_from = $valid_from,
             r.valid_to = $valid_to,
@@ -658,41 +640,167 @@ class GraphService:
                 document_id=document_id,
                 confidence=confidence,
                 verification_status=verification_status,
+                props=props or {},
             )
             record = await result.single()
 
         # `written` is False when either node was missing: MATCH found nothing, so no edge exists.
-        return {"edge_id": record["edge_id"] if record else edge_id, "conflict": conflict, "written": record is not None}
+        return {"edge_id": record["edge_id"] if record else edge_id, "written": record is not None}
 
-    async def close_validity_window(self, edge_id: str, valid_to: datetime) -> None:
-        """Closes the validity window on an edge (supersession, never deletion)."""
+    async def record_limit(
+        self, asset_id: str, parameter: str, value: str, quote: str, *, restated: bool, document_id: str,
+        valid_from: datetime, authority_level: int, confidence: float, verification_status: str = "unverified",
+    ) -> dict[str, Any]:
+        """Store that a document gives `value` as this limit of the asset.
+
+        The edge goes to a node for the limit, not to the document, so nothing that reads an asset's documents
+        (compliance evidence, interviews, the graph page) counts a limit as one more link to the paper.
+        `restated`: the document repeats a limit and does not set it, so it contradicts nobody.
+        """
+        concept_id = f"LIMIT-{parameter}"
+        await self.merge_concept_node(concept_id, {"type": "Limit", "name": parameter})
+        return await self.create_knowledge_edge(
+            source_id=asset_id, source_label="Asset", target_id=concept_id, target_label="Concept",
+            relationship_type=parameter, valid_from=valid_from, authority_level=authority_level,
+            document_id=document_id, confidence=confidence, verification_status=verification_status,
+            # The document and the value are in the id: two documents of one day share the node.
+            edge_id=f"{asset_id}_{parameter}_{document_id}_{value}_{valid_from.isoformat()}",
+            props={"value": value, "quote": quote, "restated": restated},
+        )
+
+    async def limits_in_force(self, asset_id: str, *, ever: bool = False) -> list[dict[str, Any]]:
+        """The limits current documents set for the asset, the highest authority first and then the newest. `ever`
+        adds those that were closed or marked wrong since."""
+        return (await self.limits_on([asset_id], ever=ever))[asset_id]
+
+    async def limits_on(self, asset_ids: Collection[str], *, ever: bool = False) -> dict[str, list[dict[str, Any]]]:
+        """`limits_in_force` of several assets, in one question."""
+        async with self.driver.session(database=self.database) as session:
+            return await _limits_on(session.run, asset_ids, ever=ever)
+
+    async def limits_of_document(self, document_id: str) -> list[dict[str, Any]]:
+        """The limits in force this document sets, each with its `asset_id`."""
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(_LIMITS_OF_DOCUMENT, document_id=document_id)
+            return [_plain(record["r"]) | {"asset_id": record["asset_id"]} async for record in result]
+
+    async def refused_limits(self, document_id: str) -> list[dict[str, Any]]:
+        """The limits this document gives that a person marked wrong, each with its `asset_id`."""
         cypher = """
-        MATCH ()-[r:KNOWLEDGE_EDGE {edge_id: $edge_id}]->()
-        WHERE r.valid_to IS NULL OR datetime(r.valid_to) > datetime()
-        SET r.valid_to = $valid_to, r.verification_status = 'superseded'
+        MATCH (a:Asset)-[r:KNOWLEDGE_EDGE {document_id: $document_id, verification_status: 'disputed'}]->(:Concept)
+        WHERE r.value IS NOT NULL
+        RETURN DISTINCT a.asset_id AS asset_id, r
         """
         async with self.driver.session(database=self.database) as session:
-            await self._write(session, cypher, edge_id=edge_id, valid_to=valid_to.isoformat())
+            result = await session.run(cypher, document_id=document_id)
+            return [_plain(record["r"]) | {"asset_id": record["asset_id"]} async for record in result]
+
+    async def documents_about(self, asset_id: str) -> list[str]:
+        """Every document with a fact about the asset, also a fact closed since: the paper still says it."""
+        cypher = """
+        MATCH (:Asset {asset_id: $asset_id})-[r:KNOWLEDGE_EDGE]->()
+        WHERE r.document_id IS NOT NULL AND r.verification_status <> 'disputed'
+        RETURN DISTINCT r.document_id AS document_id
+        """
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(cypher, asset_id=asset_id)
+            return [record["document_id"] async for record in result]
+
+    async def assets_of(self, document_id: str) -> list[str]:
+        """`documents_about` from the other end: every asset the document has a fact about."""
+        cypher = """
+        MATCH (a:Asset)-[r:KNOWLEDGE_EDGE {document_id: $document_id}]->()
+        WHERE r.verification_status <> 'disputed'
+        RETURN DISTINCT a.asset_id AS asset_id
+        """
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(cypher, document_id=document_id)
+            return [record["asset_id"] async for record in result]
+
+    async def verify_limit(self, edge_id: str) -> None:
+        """Mark a limit as confirmed by a person, unless it has been withdrawn or disputed."""
+        async with self.driver.session(database=self.database) as session:
+            await self._write(session, _VERIFY_LIMIT, edge_id=edge_id)
 
     async def close_validity_windows_for_document(self, document_id: str, valid_to: datetime) -> int:
         """
         Closes all active edges that reference a specific document (document supersession).
         Returns the count of edges closed. Never deletes — only sets valid_to + status.
         """
-        cypher = """
-        MATCH ()-[r:KNOWLEDGE_EDGE {document_id: $document_id}]-()
-        WHERE (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
-        SET r.valid_to = $valid_to, r.verification_status = 'superseded'
-        RETURN count(r) AS closed
-        """
         async with self.driver.session(database=self.database) as session:
-            result = await session.run(cypher, document_id=document_id, valid_to=valid_to.isoformat())
+            result = await session.run(_CLOSE_DOCUMENT, document_id=document_id, valid_to=valid_to.isoformat())
             record = await result.single()
             return record["closed"] if record else 0
 
+    async def replace_document(
+        self, document_id: str, valid_to: datetime, may: Callable[[list[dict[str, Any]], dict[str, list[dict[str, Any]]]], list[str] | None],
+    ) -> int | None:
+        """Close every open fact of a document that is being replaced, unless `may` says no. It gets the limits the
+        document sets and those in force on the same equipment, and answers with the facts to mark as confirmed, or None.
+
+        Read, decided and written in one transaction that holds the equipment: of two papers replaced at the same
+        moment each saw the other's limit still there, and none was left. Returns the count, or None when refused.
+        """
+        async def work(tx) -> int | None:
+            # A write lock lasts to the end of the transaction. In one order, so two of them cannot wait for each other.
+            await (await tx.run(
+                "MATCH (a:Asset)-[r:KNOWLEDGE_EDGE {document_id: $document_id}]->(:Concept) WHERE r.value IS NOT NULL "
+                "WITH DISTINCT a ORDER BY a.asset_id SET a.replacing = true REMOVE a.replacing", document_id=document_id,
+            )).consume()
+            own = [_plain(r["r"]) | {"asset_id": r["asset_id"]} async for r in await tx.run(_LIMITS_OF_DOCUMENT, document_id=document_id)]
+            if (confirmed := may(own, await _limits_on(tx.run, {f["asset_id"] for f in own}))) is None:
+                return None
+            for edge_id in confirmed:
+                await (await tx.run(_VERIFY_LIMIT, edge_id=edge_id)).consume()
+            record = await (await tx.run(_CLOSE_DOCUMENT, document_id=document_id, valid_to=valid_to.isoformat())).single()
+            return record["closed"] if record else 0
+
+        async with self.driver.session(database=self.database) as session:
+            return await session.execute_write(work)
+
+    async def settle_limits(
+        self, asset_id: str | None, at: datetime, decide: Callable[[list[dict[str, Any]]], dict[str, list] | None], *, by: str, why: str,
+    ) -> list[dict[str, Any]] | None:
+        """Decide between the limits of one asset, in one transaction that holds it, as `replace_document` does: an
+        approval looked, a paper was replaced, and the approval then closed the only limit that was left.
+
+        `decide` gets the limits in force and answers what to do, or None for nothing: `close` and `confirm` list facts
+        by id, `dispute` lists (document, kind of limit, id of the fact or None for all of that kind). Returns the facts
+        it disputed, or None when nothing was done. Doing the same again changes nothing.
+        """
+        async def work(tx) -> list[dict[str, Any]] | None:
+            limits = []
+            if asset_id:
+                await (await tx.run("MATCH (a:Asset {asset_id: $asset_id}) SET a.replacing = true REMOVE a.replacing", asset_id=asset_id)).consume()
+                limits = (await _limits_on(tx.run, [asset_id]))[asset_id]
+            if (todo := decide(limits)) is None:
+                return None
+            for edge_id in todo.get("close", []):
+                await (await tx.run(_CLOSE_FACT, edge_id=edge_id, valid_to=at.isoformat())).consume()
+            for edge_id in todo.get("confirm", []):
+                await (await tx.run(_VERIFY_LIMIT, edge_id=edge_id)).consume()
+            return [dict(r) for document_id, kind, edge_id in todo.get("dispute", []) async for r in await tx.run(
+                _DISPUTE_FACTS, document_id=document_id, asset_ids=[asset_id], disputed_by=by, why=why, relationship_type=kind,
+                take_over=True, edge_id=edge_id, leave=[],
+            )]
+
+        async with self.driver.session(database=self.database) as session:
+            return await session.execute_write(work)
+
+    async def isolates(self, document_id: str) -> list[str]:
+        """The parts of this drawing an engineer confirmed, each with what it is now: permits take isolation points from
+        them. One that was rejected since still counts, or one person could reject them all and replace the drawing."""
+        cypher = """
+        MATCH (:Document {document_id: $document_id})-[r:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]->(c)
+        WHERE (r.valid_to IS NULL OR datetime(r.valid_to) > datetime()) AND (r.verification_status = 'verified' OR r.was_verified)
+        RETURN c.concept_id + ' ' + r.verification_status AS part ORDER BY part
+        """
+        async with self.driver.session(database=self.database) as session:
+            return [r["part"] async for r in await session.run(cypher, document_id=document_id)]
+
     async def dispute_document_facts(
         self, document_id: str, asset_ids: list[str], disputed_by: str, *, why: str, relationship_type: str | None = None,
-        take_over: bool = False,
+        take_over: bool = False, edge_id: str | None = None, leave: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """Mark the open facts `document_id` states about these assets as disputed, on a reviewer's word.
 
@@ -700,23 +808,12 @@ class GraphService:
         any more. Returns each fact with the status it had. `why` is the review item or conflict that decided it:
         run again for the same one, the facts it marked are returned again, and those disputed for another
         reason are left out, unless `take_over`: then this reason replaces theirs, and only it can restore them.
-        `relationship_type` keeps it to one kind of fact.
-        """
-        cypher = """
-        MATCH (a:Asset)-[r:KNOWLEDGE_EDGE {document_id: $document_id}]-()
-        WHERE a.asset_id IN $asset_ids
-          AND (coalesce(r.verification_status, '') <> 'disputed' OR r.disputed_for = $why OR $take_over)
-          AND ($relationship_type IS NULL OR r.relationship_type = $relationship_type)
-          AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
-        WITH DISTINCT r, CASE WHEN r.verification_status = 'disputed' THEN r.disputed_was ELSE r.verification_status END AS was
-        SET r.verification_status = 'disputed', r.disputed_was = was, r.disputed_for = $why,
-            r.disputed_by = $disputed_by, r.disputed_at = datetime()
-        RETURN r.edge_id AS edge_id, was
+        `relationship_type` keeps it to one kind of fact, `edge_id` to one fact, and `leave` names facts not to touch.
         """
         async with self.driver.session(database=self.database) as session:
             result = await session.run(
-                cypher, document_id=document_id, asset_ids=asset_ids, disputed_by=disputed_by, why=why, relationship_type=relationship_type,
-                take_over=take_over,
+                _DISPUTE_FACTS, document_id=document_id, asset_ids=asset_ids, disputed_by=disputed_by, why=why, relationship_type=relationship_type,
+                take_over=take_over, edge_id=edge_id, leave=list(leave),
             )
             return [dict(r) async for r in result]
 
@@ -744,16 +841,46 @@ class GraphService:
         async with self.driver.session(database=self.database) as session:
             await self._write(session, cypher, asset_ids=asset_ids, why=why, still_wrong=still_wrong)
 
+    async def drawings_showing(self, labels: Collection[str]) -> list[dict[str, Any]]:
+        """The drawings that print one of these tags: {document_id, sure, label, status}. `sure` is False where the label
+        only may mean it ("20-P-101" for P-101), and where no engineer verified the label: a tag the model misread is
+        another machine's. What a drawing says about isolation comes from
+        `get_verified_topology_for_asset` alone.
+        shortcut: the query keeps what shares the letters and either the number or a list, and `tags.named_on` decides.
+        That reads some thousand labels; store the names a label gives with it past some hundred thousand."""
+        wanted = [{"name": n.upper(), "letters": m[1], "number": m[2]} if (m := re.search(r"([A-Z]+)[^A-Z]*?0*(\d+)[^\d]*$", n.upper())) else {"name": n.upper(), "letters": None, "number": None}
+                  for n in labels]
+        cypher = """
+        MATCH (d:Document)-[r:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]->(c:Concept)
+        WITH d.document_id AS document_id, toStringOrNull(c.label) AS printed, collect(DISTINCT r.verification_status) AS statuses
+        WITH document_id, printed, statuses, toUpper(printed) AS said
+        WHERE any(w IN $wanted WHERE said = w.name OR said CONTAINS w.letters AND (said CONTAINS w.number OR said =~ $several) OR printed =~ $wide)
+        RETURN document_id, printed, statuses
+        """
+        async with self.driver.session(database=self.database) as session:
+            result = await session.run(cypher, wanted=wanted, several=r"(?s).*\d\D+\d.*", wide="(?s).*[\uff01-\uff5e\u00b2\u00b3\u00b9].*")  # full-width print, which the query does not normalise
+            rows = [(r["document_id"], r["printed"], r["statuses"]) async for r in result]
+        found: dict[str, dict[str, Any]] = {}
+        for document, printed, statuses in rows:
+            status = next((s for s in ("verified", "disputed") if s in statuses), "unverified")
+            # A tank called "A" would be in every label.
+            read = [named_on(printed, w["name"]) if w["letters"] else printed.upper() == w["name"] for w in wanted]
+            sure = True in read and status == "verified"
+            if sure or (True in read or None in read) and document not in found:
+                found[document] = {"document_id": document, "sure": sure, "label": printed, "status": status}
+        return list(found.values())
+
     async def get_verified_topology_for_asset(
         self,
         asset_tag: str,
-        limit: int = 500,
+        limit: int = 5000,
         aliases: Collection[str] = (),
+        documents: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """Engineer-verified P&ID elements on the drawing that contains `asset_tag`, each once.
 
         `aliases` are the asset's confirmed aliases: a drawing often prints the plant's own tag ("P-101")
-        for an asset registered under another id ("EQ-101").
+        for an asset registered under another id ("EQ-101"). `documents` are drawings known to be about it some other way.
 
         `limit` is a ceiling no drawing should reach, and reaching it raises: it used to be 20, and the
         rows are ordered by type, so a larger drawing lost its isolation valves without a word.
@@ -773,12 +900,8 @@ class GraphService:
         which is why PTW briefs carried no isolation devices. Callers must share this one query.
         """
         cypher = """
-        MATCH (d:Document)-[:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]
-              ->(anchor:Concept)
-        WHERE toUpper(anchor.label) IN $labels
-        WITH DISTINCT d
-        MATCH (d)-[r:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]->(c:Concept)
-        WHERE r.verification_status = 'verified'
+        MATCH (d:Document)-[r:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]->(c:Concept)
+        WHERE d.document_id IN $documents AND r.verification_status = 'verified'
           AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime())
         // An element can carry several edges (a retried extraction wrote one per attempt).
         WITH d, c, head(collect(r)) AS r
@@ -794,8 +917,9 @@ class GraphService:
         LIMIT $limit
         """
         try:
+            shown = {d["document_id"] for d in await self.drawings_showing((asset_tag, *aliases)) if d["sure"]} | set(documents)
             async with self.driver.session(database=self.database) as session:
-                result = await session.run(cypher, labels=[t.upper() for t in (asset_tag, *aliases)], limit=limit)
+                result = await session.run(cypher, documents=sorted(shown), limit=limit)
                 rows = [dict(r) async for r in result]
             if len(rows) >= limit:
                 raise RuntimeError(f"more than {limit} verified elements; the list would be incomplete")
@@ -832,7 +956,8 @@ class GraphService:
               -[r:KNOWLEDGE_EDGE {relationship_type: 'CONTAINS_TOPOLOGY_ELEMENT'}]->
               (c:Concept)
         WHERE c.concept_id IN [$node_id, $element_id]
-        SET r.verification_status = $verification_status,
+        SET r.was_verified = coalesce(r.was_verified, false) OR r.verification_status = 'verified',
+            r.verification_status = $verification_status,
             r.verified_by = $verified_by,
             r.verified_at = datetime()
         RETURN count(r) AS updated
@@ -909,20 +1034,20 @@ class GraphService:
             record = await (await session.run(asset_cypher, id=asset_id)).single()
             if not record:
                 return {}
-            asset = dict(record["a"])
+            asset = _plain(record["a"])
             parent_rec = await (await session.run(parent_cypher, id=asset_id, **scope)).single()
-            children = [dict(r["c"]) async for r in await session.run(children_cypher, id=asset_id, n=max_children, **scope)]
-            documents = [(dict(r["d"]), dict(r["r"])) async for r in await session.run(documents_cypher, id=asset_id, now=now, n=max_documents)]
+            children = [_plain(r["c"]) async for r in await session.run(children_cypher, id=asset_id, n=max_children, **scope)]
+            documents = [(_plain(r["d"]), _plain(r["r"])) async for r in await session.run(documents_cypher, id=asset_id, now=now, n=max_documents)]
             doc_ids = [d["document_id"] for d, _ in documents]
             mentions = [
-                (r["doc"], dict(r["x"]), r["kind"], dict(r["r"]))
+                (r["doc"], _plain(r["x"]), r["kind"], _plain(r["r"]))
                 async for r in await session.run(mentions_cypher, docs=doc_ids, now=now)
             ] if doc_ids else []
             related = [
-                (r["doc"], dict(r["o"]), dict(r["r"]))
+                (r["doc"], _plain(r["o"]), _plain(r["r"]))
                 async for r in await session.run(related_cypher, docs=doc_ids, id=asset_id, **scope)
             ] if doc_ids else []
-            events = [dict(r["e"]) async for r in await session.run(events_cypher, id=asset_id, n=max_events, now=now)]
+            events = [_plain(r["e"]) async for r in await session.run(events_cypher, id=asset_id, n=max_events, now=now)]
 
         # Keep the people and organisations mentioned by the most of these documents, and the assets that
         # share the most of them: the connections that join one document to another.
@@ -946,10 +1071,14 @@ class GraphService:
         asset_id: str,
         as_of: datetime | None = None,
         authority_min: int = 5,
+        include_limits: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Returns all temporal graph edges for an asset, optionally scoped to a
         historical point-in-time.
+
+        The limits read out of documents are left out unless asked for: nobody has checked them, and as one more
+        source each they would push documents out of a search and lend their authority to a safety answer.
 
         There is no composite index on (asset_id, valid_from, valid_to) — that
         composite cannot exist, because asset_id is a node property and the
@@ -967,6 +1096,7 @@ class GraphService:
         WHERE datetime(r.valid_from) <= datetime($as_of)
           AND (r.valid_to IS NULL OR datetime(r.valid_to) > datetime($as_of))
           AND r.authority_level <= $authority_min
+          AND ($include_limits OR r.value IS NULL)
         RETURN r, target
         ORDER BY r.authority_level ASC, r.valid_from DESC
         """
@@ -976,6 +1106,7 @@ class GraphService:
                 asset_id=asset_id,
                 as_of=as_of_str,
                 authority_min=authority_min,
+                include_limits=include_limits,
             )
             # Dedupe by edge_id property: the graph can hold multiple physical KNOWLEDGE_EDGE
             # relationships that share one logical edge_id (Cypher DISTINCT can't collapse them
@@ -983,12 +1114,12 @@ class GraphService:
             seen: set[str] = set()
             facts: list[dict[str, Any]] = []
             async for record in result:
-                edge = dict(record["r"])
+                edge = _plain(record["r"])
                 edge_id = edge.get("edge_id")
                 if edge_id in seen:
                     continue
                 seen.add(edge_id)
-                facts.append({"edge": edge, "target": dict(record["target"])})
+                facts.append({"edge": edge, "target": _plain(record["target"])})
             return facts
 
     # -------------------------------------------------------------------------
@@ -1067,7 +1198,9 @@ class GraphService:
                     "source": _plain(record["source"]),
                     "target": _plain(record["target"]),
                 })
-            return {"document_id": document_id, "affected_count": len(affected), "affected": affected}
+            # An asset counts once, however many limits the document sets for it.
+            things = {a["source"].get("asset_id") or a["edge"].get("edge_id") or i for i, a in enumerate(affected)}
+            return {"document_id": document_id, "affected_count": len(things), "affected": affected}
 
     async def get_last_inspection_date(self, asset_id: str) -> str | None:
         """

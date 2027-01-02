@@ -9,7 +9,7 @@ import { getAuditPack } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { fmtPct } from "@/lib/format";
 import { frameworkLabel } from "@/lib/labels";
-import { Button, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
+import { Button, DataTable, EmptyState, FilterTabs, PageHeader, StatusBadge, type TableColumn, BackLink, ErrorState } from "@/components/ui";
 import { StatPills } from "@/components/stat-pills";
 
 // `key` must match the framework value stored on Neo4j regulation nodes (underscored). Only frameworks
@@ -193,10 +193,7 @@ function AuditPack() {
 
       <section data-testid="audit-pack-clauses" className="mt-4">
         {failed ? (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-10 text-center">
-            <p className="text-body text-muted">Could not assemble the audit pack.</p>
-            <Button variant="primary" onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState title="Could not assemble the audit pack" error={state.error} onRetry={state.retry} />
         ) : (
           <DataTable<ClauseRow>
             key={framework}

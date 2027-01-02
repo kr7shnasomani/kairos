@@ -126,7 +126,7 @@ describe("EventDetailPage", () => {
 
     await act(async () => render(<EventDetailPage params={Promise.resolve({ id: event.event_id })} />));
 
-    expect(await screen.findByText("HTTP 500")).toBeInTheDocument();
+    expect(await screen.findByText("HTTP 500.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { name: "Alarm" })).toBeInTheDocument();
   });

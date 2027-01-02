@@ -107,7 +107,7 @@ describe("ManagementPage", () => {
     vi.mocked(getComplianceDashboard).mockRejectedValueOnce(new Error("compliance down"));
     render(<ManagementPage />);
 
-    await waitFor(() => expect(screen.getByTestId("overview-needs-attention")).toHaveTextContent("Couldn't load compliance gaps."));
+    await waitFor(() => expect(screen.getByTestId("overview-needs-attention")).toHaveTextContent("Could not load compliance gaps"));
     expect(screen.getByTestId("overview-needs-attention")).not.toHaveTextContent("overdue items");
   });
 
@@ -117,11 +117,11 @@ describe("ManagementPage", () => {
     vi.mocked(getEvents).mockRejectedValueOnce(new TypeError("Failed to fetch"));
     render(<ManagementPage />);
 
-    await waitFor(() => expect(screen.getByTestId("overview-needs-attention")).toHaveTextContent("Couldn't load overdue items."));
+    await waitFor(() => expect(screen.getByTestId("overview-needs-attention")).toHaveTextContent("Could not load overdue items"));
     expect(screen.getByTestId("overview-needs-attention")).not.toHaveTextContent("Nothing needs attention");
     expect(screen.getByRole("link", { name: /overdue sla items/i })).toHaveTextContent("Unavailable");
-    expect(screen.getByText("Couldn't load the event counts.")).toBeInTheDocument();
-    expect(screen.getByTestId("overview-recent-signals")).toHaveTextContent("Couldn't load recent events.");
+    expect(screen.getByText("Could not load the event counts")).toBeInTheDocument();
+    expect(screen.getByTestId("overview-recent-signals")).toHaveTextContent("Could not load the recent events");
     expect(screen.getByTestId("overview-recent-signals")).not.toHaveTextContent("No recent events");
   });
 
@@ -131,7 +131,7 @@ describe("ManagementPage", () => {
     }
     render(<ManagementPage />);
 
-    await waitFor(() => expect(screen.getByTestId("overview-error")).toHaveTextContent("Can't reach the server."));
+    await waitFor(() => expect(screen.getByTestId("overview-error")).toHaveTextContent("The server could not be reached."));
   });
 
   it("offers View all with the SLA report's own total when the list is capped", async () => {

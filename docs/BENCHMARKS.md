@@ -18,6 +18,7 @@ Only the text under test varies: expect a question or two of difference between 
 | `run_cross_functional.py` | Which questions need documents from more than one department? | Embeddings |
 | `run_compliance_eval.py` | Are the compliance gaps the right ones? | No |
 | `run_kg_completeness.py` | Is every document linked into the graph? | No |
+| `run_limits_eval.py` | Are the limits a document sets read correctly, in wording the reader was not built on? | Yes, a free model |
 | `run_ocr_gate.py` | Did OCR read the key values in a scan? | No |
 | `verify_layers.py` | Does every layer answer? | Only with `--full` |
 | `run_load_test.py` | Where does it slow down as users are added? | Only with `--include-models` |

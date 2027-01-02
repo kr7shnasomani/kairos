@@ -1,0 +1,132 @@
+# A throwaway copy of Kairos for tests that write (docs/TESTS.md). It shares nothing with the normal stack: its own
+# project name, network and data, no .env and no AWS sign-in. sitecustomize.py says what stands in for AWS.
+#
+#   make copy-up      builds it, on http://localhost:3100 and http://localhost:8100
+#   make copy-down    deletes it with its data
+#
+# `make copy-up` writes .keys beside this file: the two free AI keys and new passwords for the made-up people.
+name: kairos-copy
+
+x-env: &env
+  PYTHONPATH: /app/tests/copy:/app
+  APP_ENV: development
+  APP_DEBUG: "false"        # like the live API: permissions fail closed
+  OTEL_SDK_DISABLED: "true"
+  KAIROS_SKIP_TEST_CLEANUP: "1"
+  API_BASE_URL: http://api:8000
+  CORS_ORIGINS: '["http://localhost:3100"]'
+  DSQL_ENDPOINT: tables.dsql.copy.on.aws
+  S3_VAULT_HOST: vault.s3.copy.amazonaws.com
+  COGNITO_USER_POOL_ID: copy_pool
+  COGNITO_CLIENT_ID: copy-client
+  NEO4J_URI: bolt://graph:7687
+  NEO4J_USERNAME: neo4j
+  NEO4J_PASSWORD: copy-password
+  QDRANT_URL: http://vectors:6333
+  ELASTICSEARCH_URL: http://words:9200
+  REDIS_URL: redis://cache:6379/0
+  CELERY_BROKER_URL: redis://cache:6379/1
+  CELERY_RESULT_BACKEND: redis://cache:6379/1
+  TEMPORAL_ADDRESS: temporal:7233
+  OPA_URL: http://opa:8181
+  GO_CONNECTOR_URL: http://connector:8090
+  OT_CONNECTOR_URL: http://connector:8090
+  OLLAMA_BASE_URL: ""
+  SHOWCASE_AUTO_REDATE: "false"
+
+x-backend: &backend
+  image: kairos-backend:local
+  user: root
+  environment: *env
+  env_file: [.keys]
+  volumes: &code
+    - ../../backend:/app
+    - ../../tests:/app/tests
+    - ../../db:/app/db:ro
+    - ../../dataset:/app/dataset:ro
+    - ../../fixtures:/app/fixtures:ro
+    - ../../pytest.ini:/app/pytest.ini:ro
+    - shared:/copy
+  depends_on:
+    prepare: {condition: service_completed_successfully}
+
+services:
+  tables:
+    image: postgres:16-alpine
+    environment: {POSTGRES_PASSWORD: copy}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"], interval: 3s, retries: 20}
+  graph:
+    image: neo4j:5.20-community
+    environment:
+      NEO4J_AUTH: neo4j/copy-password
+      NEO4J_dbms_memory_heap_initial__size: 512M
+      NEO4J_dbms_memory_heap_max__size: 512M
+      NEO4J_dbms_memory_pagecache_size: 128M
+    healthcheck: {test: ["CMD-SHELL", "cypher-shell -u neo4j -p copy-password 'RETURN 1'"], interval: 10s, timeout: 10s, retries: 20}
+  vectors:
+    image: qdrant/qdrant:latest
+    healthcheck: {test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6333'"], interval: 5s, retries: 20}
+  words:
+    image: elasticsearch:8.13.4
+    environment: {discovery.type: single-node, xpack.security.enabled: "false", ES_JAVA_OPTS: "-Xms512m -Xmx512m"}
+    healthcheck: {test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health"], interval: 5s, retries: 40}
+  cache:
+    image: redis:7.2-alpine
+  opa:
+    image: openpolicyagent/opa:0.65.0
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
+    volumes: ["../../infra/policies:/policies:ro"]
+  temporal-tables:
+    image: postgres:14-alpine
+    environment: {POSTGRES_USER: temporal, POSTGRES_PASSWORD: temporal, POSTGRES_DB: temporal}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U temporal -h 127.0.0.1"], interval: 3s, retries: 20}
+  temporal:
+    image: temporalio/auto-setup:1.24.2
+    environment: {DB: postgres12, DB_PORT: 5432, POSTGRES_USER: temporal, POSTGRES_PWD: temporal, POSTGRES_SEEDS: temporal-tables, DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/config/dynamicconfig.yaml}
+    volumes: ["../../infra/temporal/dynamicconfig.yaml:/etc/temporal/config/dynamicconfig.yaml:ro"]
+    depends_on: {temporal-tables: {condition: service_healthy}}
+    healthcheck: {test: ["CMD-SHELL", "temporal workflow list --address $$(hostname -i):7233 --namespace default"], interval: 5s, timeout: 10s, retries: 40}
+
+  prepare:
+    <<: *backend
+    command: ["sh", "-c", "touch /copy/is-the-copy && python tests/copy/prepare.py"]
+    depends_on:
+      tables: {condition: service_healthy}
+      graph: {condition: service_healthy}
+      vectors: {condition: service_healthy}
+      words: {condition: service_healthy}
+  api:
+    <<: *backend
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["127.0.0.1:8100:8000"]
+    healthcheck: {test: ["CMD", "curl", "-fsS", "http://localhost:8000/health/"], interval: 5s, timeout: 10s, retries: 30}
+  celery:
+    <<: *backend
+    command: ["celery", "-A", "workers.celery_app", "worker", "--concurrency=2", "--without-gossip", "--without-mingle", "--loglevel=info", "--queues=ingestion,extraction,attribution,transcription,validation,elicitation"]
+  pipeline:
+    <<: *backend
+    environment: {<<: *env, TEMPORAL_TASK_QUEUE: kairos-ingestion}
+    command: ["python", "-m", "workers.temporal_worker"]
+    depends_on: {temporal: {condition: service_healthy}, prepare: {condition: service_completed_successfully}}
+  interviews:
+    <<: *backend
+    environment: {<<: *env, TEMPORAL_TASK_QUEUE: kairos-elicitation}
+    command: ["python", "-m", "workers.elicitation_worker"]
+    depends_on: {temporal: {condition: service_healthy}, prepare: {condition: service_completed_successfully}}
+  connector:
+    image: kairos-connector:local
+    environment: {FASTAPI_URL: "http://api:8000", INTERNAL_API_KEY: kairos-internal-dev-key, CONNECTOR_SHARED_SECRET: kairos-connector-dev-secret, APP_ENV: development, EAM_FIXTURE_PATH: /app/fixtures/sample_assets.json, GO_CONNECTOR_PORT: 8090}
+  files:
+    image: kairos-backend:local
+    entrypoint: ["python", "-I", "-m", "http.server", "3190", "--directory", "/copy/files"]
+    volumes: ["shared:/copy:ro"]
+    ports: ["127.0.0.1:3190:3190"]
+    depends_on: {prepare: {condition: service_completed_successfully}}
+  website:
+    image: kairos-frontend:local
+    environment: {NODE_ENV: development, NEXT_PUBLIC_API_URL: "http://localhost:8100", API_INTERNAL_URL: "http://api:8000", NEXT_PUBLIC_AUTH_STRICT: "true"}
+    volumes: ["../../frontend/src:/app/src:ro", "../../frontend/public:/app/public:ro", "../../docs:/docs:ro"]
+    ports: ["127.0.0.1:3100:3000"]
+
+volumes:
+  shared:

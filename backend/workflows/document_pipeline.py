@@ -9,6 +9,7 @@ download directly from S3 — the vault is the source of truth.
 
 import asyncio
 import hashlib
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -136,7 +137,7 @@ def _get_es_client():
 # Temporal refuses a step whose input or result passes 2 MB, and the document's text travels between steps.
 _MAX_TEXT_BYTES = 1_900_000
 _ATTACHMENT_LIST_BYTES = 150_000  # at most 71 names of 255 characters, with the reason a file was not read
-_DRAWING_READ_ATTEMPTS = 3
+_READ_ATTEMPTS = 3  # of a step whose model did not answer, before it goes on with what it has
 
 
 # =============================================================================
@@ -342,7 +343,7 @@ async def run_ocr(
             if topology is None:
                 # Once stored, the stand-in stays with the drawing, so one bad moment of the model must not
                 # decide it: the first tries fail the step and Temporal runs it again.
-                if activity.in_activity() and activity.info().attempt < _DRAWING_READ_ATTEMPTS:
+                if activity.in_activity() and activity.info().attempt < _READ_ATTEMPTS:
                     raise ApplicationError(f"drawing {document_id} could not be read", type="DrawingUnread")
                 log.warning("pid.vlm_unavailable_using_fixture", document_id=document_id)
                 with open(fixture_path) as f:
@@ -389,7 +390,7 @@ async def run_ocr(
 
             # Merge Concept node so the KNOWLEDGE_EDGE MATCH succeeds
             await graph.merge_concept_node(node_id, {
-                "label": elem.get("tag") or elem.get("loop_id") or elem.get("boundary_id") or elem_id,
+                "label": str(elem.get("tag") or elem.get("loop_id") or elem.get("boundary_id") or elem_id),
                 "element_type": elem_group,
                 "source_document_id": document_id,
             })
@@ -481,7 +482,7 @@ async def run_ocr(
                 f"Page {result.get('page_unread')} of {result.get('page_count')} could not be read. "
                 "Release the document to read it again, or reject it and upload a clearer copy."
             ),
-            "low_ocr_confidence": result.get("error") or "OCR confidence below threshold (< 0.5)",
+            "low_ocr_confidence": result.get("error") or "This scan is hard to read. Check its text against the scan before releasing it.",
             "low_confidence_spans": (
                 f"OCR span-confidence gate: {low_confidence_spans} span(s) below 0.7 "
                 f"(min={min_span_confidence:.3f}, overall={overall_confidence:.3f})"
@@ -523,6 +524,7 @@ async def run_ocr(
                 "pipeline_stage": "ner_running",
                 "progress_pct": 30,
                 "ocr_confidence": overall_confidence,
+                "error": " ".join(result.get("not_read") or []) or None,  # shown on the document's page beside what was read
             }).eq("job_id", job_id).execute()
         )
         log.info(
@@ -545,12 +547,16 @@ async def run_ocr(
     }
 
 
-async def _register(db, group: str | None) -> tuple[dict[str, str], dict[str, str | None]]:
+async def _register(db, group: str | None, site: str | None = None, filed_for: Collection[str] = ()) -> tuple[dict[str, str | None], dict[str, str | None]]:
     """The equipment a document of `group` may name: (name -> asset id, asset id -> site).
 
     Confirmed aliases only: an unconfirmed one is this pipeline's own guess, and resolving later documents
     through it would turn one wrong guess into a standing link (the API side filters the same way). A
     showcase or public alias must not capture the same tag in another group's document.
+
+    `site` is the document's plant. A name can mean one asset only and two plants both have a P-101, so the tag that
+    equipment carries at this plant goes before any other meaning. On two machines of one plant it means the one the
+    document was filed for, else neither (None): a limit of the second P-101 was stored on the first.
     """
     from api.dsql import every_row
     from api.services.tenant import asset_group
@@ -558,9 +564,14 @@ async def _register(db, group: str | None) -> tuple[dict[str, str], dict[str, st
     aliases, assets = await asyncio.gather(
         asyncio.to_thread(every_row, db.table("asset_alias_map").select("alias, canonical_asset_id")
                           .eq("confirmed", True).order("alias")),
-        asyncio.to_thread(every_row, db.table("assets").select("asset_id, site_id").order("asset_id")),
+        asyncio.to_thread(every_row, db.table("assets").select("asset_id, site_id, tag_number").order("asset_id")),
     )
-    names: dict[str, str] = {}
+    here: dict[str, set[str]] = {}
+    for r in assets if site else ():
+        for name in {r["asset_id"], r.get("tag_number") or r["asset_id"]} if r.get("site_id") == site else ():
+            for form in {name, name.upper().replace(" ", "")}:
+                here.setdefault(form, set()).add(r["asset_id"])
+    names = {tag: next(iter(meant)) if len(meant := carry & set(filed_for) or carry) == 1 else None for tag, carry in here.items()}
     for name, asset in [(r["alias"], r["canonical_asset_id"]) for r in aliases] + [(r["asset_id"],) * 2 for r in assets]:
         if name == asset or asset_group(asset) in (None, group):
             names.setdefault(name, asset)
@@ -574,26 +585,60 @@ async def _register(db, group: str | None) -> tuple[dict[str, str], dict[str, st
 
 @activity.defn
 async def run_ner(document_id: str, text: str, job_id: str) -> dict[str, Any]:
-    """Step 3: NER entity extraction — NVIDIA NIM, degrades gracefully when model absent."""
+    """Step 3: NER entity extraction — NVIDIA NIM, degrades gracefully when model absent. The limits the document
+    sets are read beside it, from the whole text."""
+    from api.config import get_settings
+    from api.services import tenant
+    from api.services.limits import LIMITS_UNREAD, UNKNOWN_RE, limits_shared, limits_unknown, read_limits
     from api.services.ner import NERService
 
     db = _get_db()
     ner = NERService()
-    result = await ner.extract_entities(text)
-    names, _ = await _register(db, await _group_of(document_id, {}))
-    entities = result.get("entities", [])
-    entities += ner.registered_tags(text, names, entities)
+    row, filed = await asyncio.gather(
+        asyncio.to_thread(lambda: db.table("documents").select("access_tags").eq("document_id", document_id).limit(1).execute()),
+        asyncio.to_thread(lambda: db.table("document_asset_links").select("asset_id").eq("document_id", document_id).execute()),
+    )
+    doc = (row.data or [{}])[0]
+    site = (doc.get("access_tags") or {}).get("site_id")
+    names, sites = await _register(db, tenant.document_group(doc), site, [r["asset_id"] for r in filed.data or []])
+    shared = {n for n, a in names.items() if a is None}  # a tag on two machines
+    names = {n: a for n, a in names.items() if a and (not site or sites.get(a) in (None, site))}  # another plant's P-101 is not this one's
+    # The larger free model: the extraction model stored a normal reading or a waiting time as a limit (benchmark/run_limits_eval.py).
+    reader = NERService(get_settings().NVIDIA_NIM_MODEL)
+    silent, unknown = False, set()
 
+    async def ask(prompt: str) -> str | None:
+        nonlocal silent
+        reply = await reader.ask(prompt)
+        silent = silent or reply is None
+        return reply
+
+    result, (limits, all_read) = await asyncio.gather(ner.extract_entities(text), read_limits(text, names, ask, unknown))
+    if (silent or result.get("model") == "regex") and activity.in_activity() and activity.info().attempt < _READ_ATTEMPTS:
+        raise ApplicationError(f"no model answered for {document_id}", type="ModelSilent")  # Temporal runs the step again
+    entities = result.get("entities", [])
+    entities += ner.registered_tags(text, names | {t: t for t in shared}, entities)  # nobody knows which of two: a person is asked
+    for entity in entities:  # the model sometimes names equipment that the page does not
+        entity["printed"] = str(entity.get("text") or "").strip().upper() in text.upper()
+
+    twins = {t for t in unknown if t.upper().replace(" ", "") in shared}
+    missed = ([LIMITS_UNREAD] if not all_read else []) + ([limits_unknown(unknown - twins)] if unknown - twins else []) + ([limits_shared(twins)] if twins else [])
+    said = "" if not missed else ((await asyncio.to_thread(
+        lambda: db.table("extraction_jobs").select("error").eq("job_id", job_id).limit(1).execute()
+    )).data or [{}])[0].get("error") or ""  # what the reader left unread is said there already
     await asyncio.to_thread(
         lambda: db.table("extraction_jobs").update({
             "pipeline_stage": "graph_linking",
             "progress_pct": 50,
             "entity_count": len(entities),
+            # Said on the document's page, and the same file can then be sent again (POST /documents/ingest).
+            **({"error": " ".join([UNKNOWN_RE.sub("", said.replace(LIMITS_UNREAD, "")).strip(), *missed]).strip()} if missed else {}),
         }).eq("job_id", job_id).execute()
     )
-    log.info("activity.ner_complete", document_id=document_id, entity_count=len(entities))
+    log.info("activity.ner_complete", document_id=document_id, entity_count=len(entities), limits=len(limits), limits_read=all_read)
     return {
         "entities": entities,
+        "limits": limits,
         "requires_annotation": result.get("requires_annotation", False),
     }
 
@@ -609,14 +654,17 @@ async def link_to_graph(
     asset_id: str | None,
     authority_level: int,
     job_id: str,
+    limits: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Step 4: Resolve ASSET_TAG entities to canonical assets and write KNOWLEDGE_EDGE rows.
     Confidence >= 0.7 + resolved → unverified graph edge.
     Confidence < 0.7 or unresolved → quarantine_items (never auto-promotes to canonical graph).
+    `limits` (`services/limits.py`) are stored the same way, and one that contradicts another document raises a conflict.
     """
-    from api.services.conflicts import file_conflict
+    from api.services.conflicts import raise_conflicts
     from api.services.graph import GraphService
+    from api.services.limits import SETS_LIMITS, label, per_asset
     from api.services.ner import NERService
     from api.services.tenant import PIPELINE_SUBMITTER
 
@@ -635,8 +683,10 @@ async def link_to_graph(
     from api.services import tenant
 
     group = tenant.asset_group(asset_id) or tenant.document_group(doc_row)
-    alias_map, sites = await _register(db, group)
-    doc_site = sites.get(asset_id) or (doc_row.get("access_tags") or {}).get("site_id")
+    tagged_site = (doc_row.get("access_tags") or {}).get("site_id")
+    filed_for = (await asyncio.to_thread(lambda: db.table("assets").select("site_id").eq("asset_id", asset_id).limit(1).execute())).data if asset_id else None
+    doc_site = (filed_for[0].get("site_id") if filed_for else None) or tagged_site
+    alias_map, sites = await _register(db, group, doc_site, [asset_id] if asset_id else [])
 
     def may_link(cid: str | None) -> bool:
         """Only equipment of the document's own plant. Two plants both have a P-101, and a site that is not
@@ -668,6 +718,11 @@ async def link_to_graph(
         for e in entities
     ):
         candidate_ids.append(asset_id)
+
+    clear_limits, unclear_limits = (
+        [row for row in rows if may_link(row["asset_id"])] for rows in per_asset(limits or [], asset_id)
+    )
+    candidate_ids = list({*candidate_ids, *(row["asset_id"] for row in clear_limits)})
 
     asset_class_map: dict[str, str] = {}
     if candidate_ids:
@@ -915,14 +970,15 @@ async def link_to_graph(
             continue
 
         canonical_id = ner.resolve_asset_tag(raw_tag, alias_map)
-        if not may_link(canonical_id):
+        # A tag the page prints is this plant's, and not registered here. That another plant has one is not said.
+        if not (linkable := may_link(canonical_id)) and (group or not entity.get("printed")):
             # The extractor sometimes names an asset the page does not (its own prompt example, EQ-101, turned up
             # in 290 short showcase documents). A document never links to another plant's asset: no edge, and no
             # review item for a tag that is not in the document.
             log.info("link.cross_plant_skipped", document_id=document_id, tag=raw_tag, asset_id=canonical_id)
             continue
 
-        if canonical_id:
+        if canonical_id and linkable:
             # Resolved: write unverified edge — human must verify before it becomes canonical
             try:
                 result = await graph.create_knowledge_edge(
@@ -940,12 +996,6 @@ async def link_to_graph(
                 edges_created += result["written"]
                 if not result["written"]:  # trying again would not help
                     log.warning("link.asset_not_in_graph", asset_id=canonical_id, document_id=document_id)
-
-                conflict = result.get("conflict")
-                if conflict:
-                    await file_conflict(db, conflict, canonical_id, now, edge_id=result["edge_id"])
-                    log.info("link.conflict_detected", asset_id=canonical_id, track=conflict["track"],
-                             parameter=conflict["parameter"])
             except Exception as exc:
                 failed_links += 1
                 log.warning("link.edge_create_failed", asset_id=canonical_id, document_id=document_id, error=str(exc))
@@ -1023,6 +1073,35 @@ async def link_to_graph(
                 }).execute()
             )
             quarantine_count += 1
+
+    restated = doc_type not in SETS_LIMITS
+    for row in clear_limits:
+        try:
+            result = await graph.record_limit(
+                row["asset_id"], row["parameter"], row["value"], row["quote"], restated=restated, document_id=document_id,
+                valid_from=canonical_valid_from, authority_level=authority_level, confidence=row["confidence"],
+            )
+            edges_created += result["written"]
+            if result["written"] and not restated:
+                filed = await raise_conflicts(db, graph, row["asset_id"], result["edge_id"], now)
+                if filed:
+                    log.info("link.conflict_raised", asset_id=row["asset_id"], parameter=row["parameter"], conflicts=len(filed))
+        except Exception as exc:
+            failed_links += 1
+            log.warning("link.limit_failed", asset_id=row["asset_id"], document_id=document_id, error=str(exc))
+    for row in unclear_limits if group != "public" else []:  # nobody reviews a public record
+        also = f" The same document also gives {', '.join(row['others'])}." if row["others"] else ""
+        quarantine_count += await _quarantine_once(db, {
+            "asset_id": row["asset_id"],
+            "content": f"Limit to check: {label(row['parameter']).lower()} of {row['asset_id']} is {row['value']}.{also} "
+                       f"The document reads: \"{row['quote']}\"",
+            "input_type": "deviation_flag",
+            "submitted_by": PIPELINE_SUBMITTER,
+            "session_context": {"document_id": document_id, "limit": {
+                **{k: row[k] for k in ("parameter", "value", "quote")},
+                "restated": restated, "valid_from": canonical_valid_from.isoformat(),
+            }},
+        }, "document_id", document_id)
 
     # Persist edge count so GET /documents/{id}/status can report it
     await asyncio.to_thread(
@@ -1320,14 +1399,15 @@ class DocumentIngestionWorkflow:
         ner_result = await workflow.execute_activity(
             run_ner,
             args=[document_id, ocr_result["text"], job_id],
-            start_to_close_timeout=timedelta(minutes=5),
+            start_to_close_timeout=timedelta(minutes=10),
             retry_policy=DEFAULT_RETRY,
         )
 
         # ── Step 4: Graph linking ────────────────────────────────────────────
         graph_result = await workflow.execute_activity(
             link_to_graph,
-            args=[document_id, ner_result["entities"], asset_id, authority_level, job_id],
+            # A run started before limits were read has no such key.
+            args=[document_id, ner_result["entities"], asset_id, authority_level, job_id, ner_result.get("limits")],
             start_to_close_timeout=timedelta(minutes=5),
             retry_policy=DEFAULT_RETRY,
         )

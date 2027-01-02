@@ -204,8 +204,8 @@ def ingest_documents(client: httpx.Client, headers: dict, docs: list[DocFile], a
 def wait_for_pipelines(sb, document_ids: list[str], timeout_s: float = 3600.0) -> None:
     deadline = time.monotonic() + timeout_s
     while True:
-        rows = sb.table("extraction_jobs").select("document_id, pipeline_stage, error").in_("document_id", document_ids).execute().data or []
-        pending = [r for r in rows if r.get("pipeline_stage") not in _TERMINAL_STAGES and not r.get("error")]
+        rows = sb.table("extraction_jobs").select("document_id, pipeline_stage").in_("document_id", document_ids).execute().data or []
+        pending = [r for r in rows if r.get("pipeline_stage") not in _TERMINAL_STAGES]
         if not pending:
             log.info("showcase.pipelines_settled", jobs=len(rows), stages=dict(Counter(r["pipeline_stage"] for r in rows)))
             return

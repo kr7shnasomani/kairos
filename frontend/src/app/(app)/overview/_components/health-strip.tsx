@@ -1,5 +1,5 @@
 import { Skeleton } from "@/components/skeleton";
-import { Button, StatusBadge } from "@/components/ui";
+import { StatusBadge, ErrorState } from "@/components/ui";
 import type { HealthDetailed, ServiceHealth } from "@/lib/types";
 import { capitalize } from "@/lib/utils";
 
@@ -27,10 +27,7 @@ export function HealthStrip({ health, loading = false, onRetry }: { health: Heal
           {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-9 w-32 rounded-md" />)}
         </div>
       ) : services.length === 0 ? (
-        <div className="flex flex-wrap items-center gap-3 p-3">
-          <p className="text-caption text-muted">Live service status is unavailable.</p>
-          {onRetry && <Button onClick={onRetry}>Retry</Button>}
-        </div>
+        <ErrorState size="row" className="p-3" title="Could not load the live service status" onRetry={onRetry} />
       ) : (
         // Cell mesh, as the landing lays out its system grid: one service per cell.
         <div className="mesh grid-cols-1 border-0! sm:grid-cols-2 xl:grid-cols-3">

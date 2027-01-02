@@ -197,7 +197,7 @@ def event_rows(site: Site) -> list[dict]:
     out: list[dict] = []
     for e in sorted(site.events, key=lambda e: when(e["occurred_at"])):
         at, family = when(e["occurred_at"]), failure_family(e["failure_code"])
-        repeat = any(
+        repeat = bool(family) and any(
             p["asset_id"] == e["asset_id"] and failure_family(p["payload"]["failure_code"]) == family
             and p["payload"]["work_order_id"] != e["work_order_id"]
             and at - datetime.fromisoformat(p["occurred_at"]) <= timedelta(days=90)

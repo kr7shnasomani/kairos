@@ -31,6 +31,7 @@ WHAT THIS DELIBERATELY DOES NOT DO
 """
 
 import asyncio
+import json
 import time
 import uuid
 from collections.abc import Mapping
@@ -220,17 +221,18 @@ def guard_person(user: Mapping | None, personnel_id: str | None) -> None:
         _deny()
 
 
-async def work_order_asset(db, work_order_id: str, writer: Mapping | None = None) -> str | None:
+async def work_order_asset(db, work_order_id: str, writer: Mapping | None = None, pinned: str | None = None) -> str | None:
     """The asset a work-order id or tag resolves to (work-order event, then asset id, then confirmed alias).
-    With the `writer` of a note, a showcase alias does not capture a real tag (`takes_real_tag`)."""
+    With the `writer` of a note, a showcase alias does not capture a real tag (`takes_real_tag`), and with the site
+    the writer is `pinned` to, a work order of another plant with the same number does not count."""
     tag = (work_order_id or "").strip()
 
     def lookup() -> str | None:
         wo = (
             # The work order's first event decides: with no order, two screens resolved one
-            # work order to different assets.
-            db.table("operational_events").select("asset_id")
-            .filter("payload->>work_order_id", "eq", tag).order("occurred_at").limit(1).execute()
+            # work order to different assets. First by our clock, because the sender writes the other.
+            pin_site(db.table("operational_events").select("asset_id"), writer, pinned)
+            .filter("payload->>work_order_id", "eq", tag).order("received_at").limit(1).execute()
         )
         if wo.data and wo.data[0].get("asset_id"):
             return wo.data[0]["asset_id"]
@@ -416,8 +418,11 @@ def scope_site(query, user: Mapping | None, column: str = "site_id", *, nullable
     return query.not_.in_(column, list(GUEST_SITES))
 
 
-def scope_document_site(query, user: Mapping | None):
-    """Hide showcase documents (`access_tags.site_id`) from a real caller."""
+def scope_document_site(query, user: Mapping | None, pinned: str | None = None):
+    """Hide showcase documents (`access_tags.site_id`) from a real caller, and another plant's from one `pinned` to a site."""
+    if pinned:
+        sites = ",".join([pinned, *(GUEST_SITES if sees_showcase(user) else ())])
+        query = query.or_(f"access_tags->>site_id.is.null,access_tags->>site_id.in.({sites})")
     if sees_showcase(user):
         return query
     col = "access_tags->>site_id"
@@ -456,6 +461,75 @@ def pin_site(query, user: Mapping | None, pinned: str | None, column: str = "sit
     if sees_showcase(user):
         return query.or_(f"{column}.eq.{pinned},{column}.in.{_SITES_IN}")
     return query.eq(column, pinned)
+
+
+# Records without a site column of their own: the by-id parameter that names one, and its table.
+SITED_BY_LINK = {k: READ_BY_ID_TABLE[k] for k in ("document_id", "conflict_id", "moc_id", "item_id")}
+_LINKED_DOCUMENT = {"quarantine_items": "session_context", "moc_items": "conflicting_sources"}
+# The same document, for a filter. Only the change that replaces a document has no equipment, and it names the old one.
+# A part of a drawing names its drawing as `source_document_id`.
+_LINKED_DOCUMENT_ID = {"quarantine_items": ("session_context->>document_id", "session_context->>source_document_id"),
+                       "moc_items": ("conflicting_sources->0->>old",)}
+
+
+def _document_behind(table: str, row: Mapping) -> str | None:
+    """The document a review item or a change without equipment is about."""
+    held = row.get(_LINKED_DOCUMENT[table])
+    if table == "moc_items":
+        held = held[0] if isinstance(held, list) and held else None
+    return (held.get("document_id") or held.get("source_document_id") or held.get("old")) if isinstance(held, dict) else None
+
+
+async def record_site(db, table: str, key) -> str | None:
+    """The site a record belongs to: its equipment's, else the one a review item names, else its document's. None when there is no such record, or
+    nothing on it names a site."""
+    def first(name: str, columns: str, column: str, value) -> dict | None:
+        return (db.table(name).select(columns).eq(column, value).limit(1).execute().data or [None])[0]
+
+    def lookup(table: str, key) -> str | None:
+        if table == "documents" and str(key).startswith("PROMOTED-"):
+            table, key = "quarantine_items", str(key).removeprefix("PROMOTED-")
+        if table == "documents":
+            row = first(table, "access_tags", "document_id", key)
+            if not row or (site := (row.get("access_tags") or {}).get("site_id")):
+                return row and site
+            # Filed by an account with no site: the plant of the equipment it is about, when that is one plant.
+            linked = [r["asset_id"] for r in db.table("document_asset_links").select("asset_id").eq("document_id", key).execute().data or []]
+            sites = {r["site_id"] for r in db.table("assets").select("site_id").in_("asset_id", linked).execute().data or []} if linked else set()
+            return sites.pop() if len(sites) == 1 else None
+        if table != "moc_items":
+            try:
+                uuid.UUID(str(key))
+            except ValueError:  # the column is a uuid, and would answer anything else with an error
+                return None
+        extra = _LINKED_DOCUMENT.get(table)
+        row = first(table, f"asset_id, {extra}" if extra else "asset_id", _ROW_MARKERS[table][0], key)
+        if not row:
+            return None
+        if row.get("asset_id"):
+            return (first("assets", "site_id", "asset_id", row["asset_id"]) or {}).get("site_id")
+        if table == "quarantine_items" and (site := (row["session_context"] or {}).get("site_id")):
+            return site
+        document_id = _document_behind(table, row) if extra else None
+        return lookup("documents", document_id) if document_id else None
+
+    return await asyncio.to_thread(lookup, table, key)
+
+
+def pin_records(query, user: Mapping | None, pinned: str | None, table: str, *, guests: bool = True):
+    """`pin_site` for a table without a site column: leaves out what belongs to another plant's equipment or document.
+    A row that names neither stays, as it does by id (`record_site`). Without `guests` the showcase goes too: what is
+    told about one plant counts only its own."""
+    if not pinned:
+        return query
+    sites = "(" + ",".join(json.dumps(s, ensure_ascii=False) for s in (pinned, *(GUEST_SITES if guests and sees_showcase(user) else ()))) + ")"
+    query = query.not_.filter("asset_id", "asset_elsewhere", sites)
+    for path in _LINKED_DOCUMENT_ID.get(table, ()):
+        query = query.or_(f"asset_id.not.is.null,{path}.not.document_elsewhere.{sites}")
+    if table == "quarantine_items":
+        path = "session_context->>site_id"
+        query = query.or_(f"asset_id.not.is.null,{path}.is.null,{path}.in.{sites}")
+    return query
 
 
 def present_asset(row: dict) -> dict:

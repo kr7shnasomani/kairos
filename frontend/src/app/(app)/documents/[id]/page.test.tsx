@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getDocument, getDocumentStatus } from "@/lib/api";
+import { getDocument, getDocumentStatus, getOldValues } from "@/lib/api";
 import DocumentDetailPage from "./page";
 
 vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("NEXT_NOT_FOUND"); } }));
@@ -12,6 +12,7 @@ vi.mock("@/lib/api", () => ({
     data: { document_id: "DOC-1", stage: "complete", updated_at: "2026-07-15T08:00:00Z", details: null },
     source: "live",
   }),
+  getOldValues: vi.fn().mockResolvedValue({ data: [], source: "live" }),
   getDocument: vi.fn().mockResolvedValue({
     data: {
       document_id: "DOC-1", file_name: "P-101 inspection.pdf", document_type: "inspection_report",
@@ -27,6 +28,7 @@ vi.mock("@/lib/api", () => ({
 vi.mock("./extraction-panel", () => ({ ExtractionPanel: () => <div>Extraction</div> }));
 vi.mock("./ocr-review-actions", () => ({ OcrReviewActions: () => <div>Review actions</div> }));
 vi.mock("./redacted-export", () => ({ RedactedExport: () => <div>Redacted export</div> }));
+vi.mock("@/components/use-role", () => ({ useRole: () => "engineer", routeAllowed: () => true }));
 vi.mock("@/components/demo-fence", () => ({ DemoFence: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 vi.mock("./extract-form-action", () => ({ ExtractFormAction: () => <button>Read form fields</button> }));
 vi.mock("@/components/lazy", () => ({
@@ -47,6 +49,33 @@ describe("DocumentDetailPage", () => {
     expect(screen.getByTestId("document-context")).toHaveClass("lg:sticky");
     expect(screen.getByTestId("document-context")).toHaveTextContent("Linked assets");
     expect(screen.queryByTestId("ocr-review-held")).not.toBeInTheDocument();
+  });
+
+  it("says it needs review while it gives a replaced value, once for all the equipment", async () => {
+    const value = { parameter: "MAX_OPERATING_PRESSURE", old_value: "18.5 bar", new_value: "16.2 bar", decided: true, quote: "Maximum operating pressure 18.5 bar" };
+    vi.mocked(getOldValues).mockResolvedValueOnce({
+      data: ["HE-301", "HE-302"].map((asset_id) => ({ ...value, asset_id, conflict_id: `c-${asset_id}` })), source: "live",
+    });
+    render(await DocumentDetailPage({ params: Promise.resolve({ id: "DOC-1" }) }));
+    const notice = screen.getByTestId("old-values");
+    expect(notice).toHaveTextContent("Max operating pressure 18.5 bar was replaced by 16.2 bar on HE-301 and HE-302.");
+    expect(screen.getAllByText(/This document says/)).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "HE-302" })).toHaveAttribute("href", "/governance/conflicts/c-HE-302");
+  });
+
+  it("says that a reviewer refused a value, and links the equipment", async () => {
+    vi.mocked(getOldValues).mockResolvedValueOnce({
+      data: [{ conflict_id: null, asset_id: "HE-301", parameter: "MAX_OPERATING_PRESSURE", old_value: "88.8 bar", new_value: "16.2 bar", decided: true, refused: true, quote: "88.8 bar" }], source: "live",
+    });
+    render(await DocumentDetailPage({ params: Promise.resolve({ id: "DOC-1" }) }));
+    expect(screen.getByTestId("old-values")).toHaveTextContent("Max operating pressure 88.8 bar was marked as wrong by a reviewer on HE-301. 16.2 bar applies.");
+    expect(screen.getByRole("link", { name: "HE-301" })).toHaveAttribute("href", "/assets/HE-301");
+  });
+
+  it("never reads a failed check as nothing found", async () => {
+    vi.mocked(getOldValues).mockRejectedValueOnce(new Error("HTTP 500"));
+    render(await DocumentDetailPage({ params: Promise.resolve({ id: "DOC-1" }) }));
+    expect(screen.getByTestId("old-values-unchecked")).toBeInTheDocument();
   });
 
   it("says plainly when the OCR gate held the document for review", async () => {

@@ -3,14 +3,14 @@
 import { useMemo } from "react";
 import type { CircuitBreakerEntry } from "@/lib/types";
 import { getCircuitBreaker } from "@/lib/api";
-import { Button, DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink } from "@/components/ui";
+import { DataTable, EmptyState, KpiCard, PageHeader, StatusBadge, type TableColumn, BackLink, ErrorState } from "@/components/ui";
 import { Card } from "@/components/ui-card";
 import { BarList } from "@/components/charts/bar-list";
 import { ChartSkeleton } from "@/components/skeleton";
 import { useFetch } from "@/lib/use-fetch";
 import { fmtNum } from "@/lib/format";
 import { label } from "@/lib/labels";
-import { plainError, triggerLabel } from "@/lib/utils";
+import { triggerLabel } from "@/lib/utils";
 
 
 // DataTable needs an index signature; Pick over the interface provides one.
@@ -52,11 +52,7 @@ export default function CircuitBreakerPage() {
 
       {state.status === "error" ? (
         // An error says only that: the empty-state copy ("every path is open") is a claim about data we do not have.
-        <section data-testid="circuit-error" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load the circuit breaker.</p>
-          <p className="mt-1 text-caption text-muted">{plainError(state.error)}</p>
-          <Button className="mt-4" onClick={state.retry}>Retry</Button>
-        </section>
+        <ErrorState data-testid="circuit-error" className="mt-6" title="Could not load the circuit breaker" error={state.error} onRetry={state.retry} />
       ) : (
       <>
       <div data-testid="circuit-summary" className="mt-5 mesh grid-cols-2 lg:grid-cols-4">

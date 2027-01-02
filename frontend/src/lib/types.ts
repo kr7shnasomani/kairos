@@ -60,6 +60,8 @@ export interface Brief {
   countersigned_by_name?: string | null;
   /** Set by GET /briefs/{id}: whether the caller may give the first signature. */
   can_ack?: boolean;
+  /** Set by GET /briefs/{id}: the newer brief of the same permit, which was changed since. This one cannot be signed any more. */
+  replaced_by?: string | null;
   /** Ids of unverified (quarantined) items the brief draws on, whether or not one is a cited source. */
   quarantine_flags?: string[];
 }
@@ -254,20 +256,44 @@ export interface AssetDetail extends AssetSummary {
 export type ConflictTrack = "administrative" | "engineering";
 export type ConflictStatus = "open" | "pending_moc" | "resolved";
 
-/** A conflict source is a JSON blob, and the two producers write different keys.
- *  `services/graph.py detect_conflict` writes `document_id` / `authority_level` / `edge_id` /
- *  `confidence` and **no `value`** — it never compares what the edges assert, so there is no
- *  contradicting value to record. The seeded engineering conflict (HE-301 pressure limit) does
- *  carry `value` and a human-readable `source`. Every field is therefore optional, and the UI
- *  has to degrade rather than assume. */
+/** A conflict source is a JSON blob, and its producers write different keys. `services/conflicts.py` writes the
+ *  document, its authority and the `value` it sets; the seeded conflicts add a human-readable `source`; rows
+ *  filed before values were compared have no `value`. Every field is therefore optional, and the UI has to
+ *  degrade rather than assume. */
 export interface ConflictSource {
   document_id?: string;
-  /** The contradicting value, e.g. "18.5 bar". Absent on auto-detected conflicts. */
+  /** The contradicting value, e.g. "18.5 bar". Absent on rows filed before values were compared. */
   value?: string;
-  /** Human-readable provenance, e.g. "Meridian OEM Manual (2019)". Absent on auto-detected. */
+  /** Human-readable provenance, e.g. "Meridian OEM Manual (2019)". Seeded conflicts only. */
   source?: string;
+  /** Other documents in force that give the same value (the conflict's own page only). */
+  also?: Array<{ document_id: string; file_name: string }>;
   authority_level?: number;
   [key: string]: unknown;
+}
+
+/** The current documents that still give a value a change replaces. `documents` is null when they could not be looked up. */
+export interface StillStated {
+  value: string;
+  documents: Array<{ document_id: string; file_name: string; document_type: string; /** Where it says so. */ quote: string }> | null;
+  /** File names whose text the search index does not hold, so nobody looked. */
+  unread: string[];
+}
+
+/** A replaced or refused value one document still gives (GET /documents/{id}/old-values). */
+export interface OldValue {
+  /** Null for a value a reviewer refused: no conflict replaced it. */
+  conflict_id: string | null;
+  asset_id: string;
+  parameter: string;
+  old_value: string;
+  /** Null when no other value is in force. */
+  new_value: string | null;
+  /** A reviewer marked the value as wrong. */
+  refused?: boolean;
+  /** False while the change is still waiting for a decision. */
+  decided: boolean;
+  quote: string;
 }
 
 export interface Conflict {
@@ -287,6 +313,10 @@ export interface Conflict {
   /** Detail only: who closed it and when. */
   resolved_at?: string | null;
   resolved_by_name?: string | null;
+  /** Detail only: null when the conflict replaces no value. */
+  still_stated?: StillStated | null;
+  /** Detail only: the two sides name different limits, so a rejected change leaves both in force. */
+  both_can_stand?: boolean;
 }
 
 export interface ConflictsResponse {
@@ -323,7 +353,7 @@ export interface BriefRecheck {
   headline: string;
   sources: { document_id: string; title: string }[];
   reports: { by: string; note: string | null; at: string }[];
-  outcome?: { wrong_document_ids: string[]; facts_disputed: number; note: string | null };
+  outcome?: { wrong_document_ids: string[]; facts_disputed: number; limits_kept?: number; note: string | null };
 }
 
 /** One reviewer question on an item, and the submitter's answer once it is given. */
@@ -513,6 +543,8 @@ export interface MocItem {
   /** The document whose dependants the change reaches; the blast count is measured from it. */
   blast_document_id?: string | null;
   blast_radius_count?: number;
+  /** Detail only: null when the change replaces no value. */
+  still_stated?: StillStated | null;
   draft_content?: string | null;
   /** Drafted document changes (`POST /governance/moc/{id}/draft`), or null before the first draft. */
   draft?: MocDraft | null;
@@ -750,6 +782,8 @@ export interface GovernorEventState {
 export type DocumentPipelineStage =
   | "queued" | "ocr" | "ner" | "graph_linking" | "indexing"
   | "complete" | "review_required" | "rejected" | "failed";
+/** The stages after which nothing more is read from the document. */
+export const TERMINAL_STAGES: DocumentPipelineStage[] = ["complete", "review_required", "rejected", "failed"];
 
 export interface DocumentStatus {
   document_id: string;

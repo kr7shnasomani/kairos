@@ -100,7 +100,7 @@ async def test_resolve_administrative_conflict(admin_client):
 
 async def test_resolve_engineering_track_conflict_rejected(admin_client):
     """Engineering-track conflicts must go through MoC webhook → 400."""
-    r = await admin_client.get("/governance/conflicts", params={"track": "engineering"})
+    r = await admin_client.get("/governance/conflicts", params={"track": "engineering", "status": "pending_moc"})
     assert r.status_code == 200
     items = r.json()["items"]
     if not items:
@@ -159,10 +159,14 @@ async def test_promote_quarantine_item(admin_client, fresh_asset_id):
     item_id = r.json()["quarantine_item_id"]
     assert item_id is not None
 
+    # As evidence that closes a clause it takes somebody else: here the one who filed it also confirms it.
+    own = await admin_client.post(f"/governance/quarantine/{item_id}/promote", json={"relationship_type": "DOCUMENTED_BY", "authority_level": 4, "document_type": "inspection_report"})
+    assert own.status_code == 403
+
     r2 = await admin_client.post(f"/governance/quarantine/{item_id}/promote", json={
         "relationship_type": "DOCUMENTED_BY",
         "authority_level": 4,
-        "document_type": "inspection_report",
+        "document_type": "field_observation",
         "notes": "Promoted by integration test",
     })
     assert r2.status_code == 200
@@ -196,32 +200,16 @@ async def test_dispute_quarantine_item(admin_client, fresh_asset_id):
     assert r2.json()["status"] == "disputed"
 
 
-async def test_request_quarantine_info_is_audited(admin_client, fresh_asset_id):
-    """Layer 6 fourth review action: request more info leaves the item pending."""
+async def test_request_quarantine_info_needs_a_person_to_ask(admin_client, fresh_asset_id):
+    """An inspection sent by a plant system has no person behind it, so the question is refused and the item stays."""
     now = datetime.now(timezone.utc).isoformat()
     r = await admin_client.post("/events/inspection-complete", json={
-        "event_id": uid(),
-        "source_system": "test",
-        "site_id": "SITE_001",
-        "occurred_at": now,
-        "received_at": now,
-        "asset_id": fresh_asset_id,
-        "inspection_type": "visual",
-        "result": "conditional",
-        "performed_by": "TECH-TEST",
-        "confidence": 0.4,
+        "event_id": uid(), "source_system": "test", "site_id": "SITE_001", "occurred_at": now, "received_at": now,
+        "asset_id": fresh_asset_id, "inspection_type": "visual", "result": "conditional", "performed_by": "TECH-TEST", "confidence": 0.4,
     })
     item_id = r.json()["quarantine_item_id"]
-
-    response = await admin_client.post(
-        f"/governance/quarantine/{item_id}/request-info",
-        json={"note": "Please attach the calibration record."},
-    )
-
-    assert response.status_code == 200
-    assert response.json() == {"status": "requested", "item_id": item_id}
-
-    # Item stays pending (still actionable), so it can still be promoted/disputed after.
+    response = await admin_client.post(f"/governance/quarantine/{item_id}/request-info", json={"note": "Please attach the calibration record."})
+    assert response.status_code == 409 and "nobody to ask" in response.json()["detail"]
     listing = await admin_client.get("/governance/quarantine", params={"review_status": "pending"})
     assert any(it["item_id"] == item_id for it in listing.json()["items"])
 
@@ -242,7 +230,7 @@ async def test_double_promote_returns_409(admin_client, fresh_asset_id):
     })
     item_id = r.json()["quarantine_item_id"]
 
-    promote = {"relationship_type": "DOCUMENTED_BY", "authority_level": 4, "document_type": "inspection_report"}
+    promote = {"relationship_type": "DOCUMENTED_BY", "authority_level": 4, "document_type": "field_observation"}
     r1 = await admin_client.post(f"/governance/quarantine/{item_id}/promote", json=promote)
     r2 = await admin_client.post(f"/governance/quarantine/{item_id}/promote", json=promote)
     assert r1.status_code == 200

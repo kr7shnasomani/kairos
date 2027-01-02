@@ -61,7 +61,7 @@ describe("ElicitationPage", () => {
 
     vi.mocked(getElicitationQuestions).mockRejectedValueOnce(new TypeError("Failed to fetch"));
     render(<ElicitationPage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the questions");
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     cleanup();
 

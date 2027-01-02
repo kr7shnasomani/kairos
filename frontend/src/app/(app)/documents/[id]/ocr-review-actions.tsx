@@ -72,7 +72,7 @@ export function OcrReviewActions({ documentId }: { documentId: string }) {
           </label>
           {error && <p role="alert" className="mt-3 text-caption text-danger">{error}</p>}
           <div className="mt-4 flex justify-end gap-2">
-            <Button onClick={() => setOpen(null)} disabled={busy}>Cancel</Button>
+            <Button variant="cancel" onClick={() => setOpen(null)} disabled={busy}>Cancel</Button>
             <Button variant={open === "reject" ? "danger" : "primary"} onClick={() => decide(open)} disabled={busy}>
               {busy ? "Saving…" : COPY[open].confirm}
             </Button>

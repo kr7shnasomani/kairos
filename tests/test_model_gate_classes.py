@@ -146,7 +146,7 @@ def link(monkeypatch):
 
         async def create_knowledge_edge(self, **kw):
             edges.append(kw["source_id"])
-            return {"edge_id": "e", "conflict": None, "written": True}
+            return {"edge_id": "e", "written": True}
 
     async def quiet(*_a, **_k):
         return None

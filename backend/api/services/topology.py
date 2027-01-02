@@ -103,7 +103,7 @@ async def trusted_topology(db, asset_tag: str, rows: list[dict]) -> list[dict] |
         if d.get("status") == "superseded" or tenant.document_group(d) != tenant.asset_group(asset_tag):
             continue
         # A drawing filed by an account with no site of its own carries none, so only a known mismatch counts.
-        if not tenant.is_demo_id(asset_tag) and site and asset_site and site != asset_site:
+        if site and asset_site and site != asset_site:
             continue
         sites[d["document_id"]] = site
     return [{**r, "site_id": sites[r["document_id"]]} for r in rows if r.get("document_id") in sites]
@@ -143,10 +143,8 @@ def as_fixture(summary: dict[str, Any], statuses: dict[str, dict[str, Any]]) -> 
     }, unverified
 
 # An engineer's decision → the quarantine lifecycle state it maps onto.
-# "corrected" is a confirmation carrying an edit, so it promotes like "confirmed".
 _DECISION_TO_REVIEW_STATUS = {
     "confirmed": "promoted",
-    "corrected": "promoted",
     "rejected": "disputed",
 }
 

@@ -3,7 +3,7 @@
 // What extraction wrote for this document: entities linked into the graph, plus the
 // low-confidence ones held in quarantine instead.
 import Link from "next/link";
-import { Button, StatusBadge } from "@/components/ui";
+import { StatusBadge, ErrorState } from "@/components/ui";
 import { Panel } from "@/components/ui-card";
 import { getDocumentExtraction } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
@@ -12,6 +12,7 @@ import { LinkArrow } from "@/components/icon";
 
 const TYPE_LABEL: Record<string, string> = {
   asset_tag: "Asset",
+  limit: "Limit",
   person: "Person",
   organisation: "Organisation",
   topology_element: "Topology element",
@@ -25,11 +26,7 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
       <div className="p-4 sm:px-5">
         {state.status === "loading" && <div className="space-y-3" aria-hidden="true"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
         {state.status === "error" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
-            {/* A network failure reads "Failed to fetch"; only a server reason is worth showing. */}
-            <span className="text-muted">Couldn&apos;t load extraction results.{state.error instanceof TypeError ? "" : ` ${state.error.message}`}</span>
-            <Button onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState size="row" title="Could not load the extraction results" error={state.error} onRetry={state.retry} />
         )}
         {state.status === "live" && (() => {
           const x = state.data;
@@ -43,6 +40,16 @@ export function ExtractionPanel({ documentId }: { documentId: string }) {
               {x.characters_read != null && x.characters_total != null && x.characters_read < x.characters_total && (
                 <p data-testid="read-in-part" className="mt-3 text-caption text-muted">
                   <span className="font-semibold text-caution-ink">Read in part.</span> Names and equipment tags were looked for in the first {x.characters_read.toLocaleString("en-GB")} of {x.characters_total.toLocaleString("en-GB")} characters. Search and the Copilot use the whole text.
+                </p>
+              )}
+              {x.limits_unread && (
+                <p data-testid="limits-unread" className="mt-3 text-caption text-muted">
+                  <span className="font-semibold text-caution-ink">Limits not read.</span> The model did not answer, so this document&apos;s limits are not stored or compared. Upload the same file again to retry.
+                </p>
+              )}
+              {x.not_read && (
+                <p data-testid="not-read" className="mt-3 text-caption text-muted">
+                  <span className="font-semibold text-caution-ink">Not everything was read.</span> {x.not_read}
                 </p>
               )}
               {x.entities.length === 0 ? (

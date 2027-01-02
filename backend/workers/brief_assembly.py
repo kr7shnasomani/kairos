@@ -82,6 +82,8 @@ async def _assemble(event_type: str, event_dict: dict) -> str:
             brief = await engine.assemble_tag_out_brief(event_dict)
         elif event_type == "inspection_complete":
             brief = await engine.assemble_inspection_brief(event_dict)
+        elif event_type == "alarm_acknowledged":
+            brief = await engine.assemble_alarm_brief(event_dict)
         else:
             log.warning("brief_assembly.unknown_event_type", event_type=event_type)
             return ""

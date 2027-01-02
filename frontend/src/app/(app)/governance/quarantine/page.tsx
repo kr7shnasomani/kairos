@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import type { QuarantineItem } from "@/lib/types";
 import { getQuarantine, promoteQuarantine } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { Button, DataTable, EmptyState, FilterTabs, PageHeader, BackLink } from "@/components/ui";
+import { DataTable, EmptyState, FilterTabs, PageHeader, BackLink, ErrorState } from "@/components/ui";
 import { useRole, PROMOTE_ROLES, visibleTo } from "@/components/use-role";
 import { QueuePills } from "@/components/stat-pills";
 import { ItemPanel } from "./_components/item-panel";
@@ -177,10 +177,7 @@ function QuarantineWorkspace() {
 
       <section data-testid="quarantine-queue" className="mt-4">
         {state.status === "error" ? (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-4 py-10 text-center">
-            <p className="text-body text-muted">Could not load the quarantine queue.</p>
-            <Button variant="primary" onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState title="Could not load the quarantine queue" error={state.error} onRetry={state.retry} />
         ) : !loading && items.length === 0 ? (
           <EmptyState message="Quarantine is clear." />
         ) : (

@@ -8,7 +8,7 @@ import { enqueueWrite } from "@/lib/idb";
 import type { ElicitationQuestion } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
 import { cn, decodeSegment, plainError } from "@/lib/utils";
-import { Button, ButtonLink, EmptyState, PageHeader } from "@/components/ui";
+import { Button, ButtonLink, EmptyState, PageHeader, ErrorState } from "@/components/ui";
 
 import { Icon } from "@/components/icon";
 import { RouteSkeleton } from "@/components/route-skeleton";
@@ -132,10 +132,7 @@ export default function ElicitationPage() {
   }
   if (state.status === "error") {
     return frame(
-      <div className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-5 py-10 text-center shadow-sm">
-        <p role="alert" className="text-body text-muted">The questions could not be loaded. {plainError(state.error)}</p>
-        <Button onClick={state.retry}>Retry</Button>
-      </div>,
+      <ErrorState title="Could not load the questions" error={state.error} onRetry={state.retry} />,
     );
   }
 

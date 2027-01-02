@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import type { VaultDocument } from "@/lib/types";
 import { getDocument, isNotFound } from "@/lib/api";
 import { label as humanLabel } from "@/lib/labels";
-import { AuthorityBadge, Button, EmptyState, StatusBadge, statusTone, PageHeader, BackLink } from "@/components/ui";
+import { AuthorityBadge, Button, EmptyState, StatusBadge, statusTone, PageHeader, BackLink, ErrorState } from "@/components/ui";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { authorityLabel, triggerLabel, relativeTime } from "@/lib/utils";
 import { LinkArrow } from "@/components/icon";
@@ -98,10 +98,7 @@ function ComparePage() {
       </div>
 
       {error && (
-        <div role="alert" className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-4 py-3 text-caption">
-          <span className="text-muted">{error}</span>
-          <Button onClick={() => void load(idA, idB)}>Retry</Button>
-        </div>
+        <ErrorState size="row" className="mt-6 border border-line bg-surface p-4" title="Could not load the documents" error={error} onRetry={() => void load(idA, idB)} />
       )}
       {docA || docB ? (
         <CompareMatrix docA={docA === "missing" ? null : docA} docB={docB === "missing" ? null : docB} />

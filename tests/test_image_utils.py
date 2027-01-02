@@ -72,5 +72,31 @@ def test_ocr_and_pid_share_the_helper_and_keep_their_return_shapes():
 
 def test_an_image_too_large_to_decode_safely_is_refused_from_its_header():
     """A uniform 13,000 px square PNG is half a megabyte on disk and about 0.7 GB once decoded."""
-    img = Image.new("1", (5000, 4000))  # 20 M pixels, over the 16 M page cap, tiny as a 1-bit PNG
-    assert shrink_image_for_nim(_encode(img, "PNG")) is None
+    assert shrink_image_for_nim(_encode(Image.new("1", (8000, 7000)), "PNG")) is None
+    # An A4 page scanned at 600 dpi is over the page cap and harmless: it is made smaller.
+    assert shrink_image_for_nim(_encode(Image.new("1", (4960, 7016)), "PNG"))
+
+
+def _seen(data: bytes) -> Image.Image:
+    return Image.open(io.BytesIO(image_utils.as_seen(data, "image/png")[0])).convert("RGB")
+
+
+def test_a_picture_reaches_the_reader_as_a_person_sees_it():
+    """A portrait photo came out on its side, a 16-bit scan all white, and black words on a clear picture black on black."""
+    tall = Image.new("RGB", (40, 20), "white")
+    exif = tall.getexif()
+    exif[0x0112] = 6
+    out = io.BytesIO()
+    tall.save(out, format="JPEG", exif=exif)
+    assert _seen(out.getvalue()).size == (20, 40)
+
+    deep = Image.new("I;16", (20, 20), 65535)
+    deep.paste(0, (0, 0, 10, 20))
+    deep = _seen(_encode(deep, "PNG"))
+    assert deep.getpixel((2, 2)) == (0, 0, 0) and deep.getpixel((15, 2)) == (255, 255, 255)
+
+    clear = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+    clear.paste((0, 0, 0, 255), (0, 0, 10, 20))
+    clear = _seen(_encode(clear, "PNG"))
+    assert clear.getpixel((2, 2)) == (0, 0, 0) and clear.getpixel((15, 2)) == (255, 255, 255)
+    assert Image.open(io.BytesIO(image_utils.clean_photo(_encode(Image.new("RGBA", (20, 20), (0, 0, 0, 0)), "PNG")))).getpixel((5, 5)) == (255, 255, 255)

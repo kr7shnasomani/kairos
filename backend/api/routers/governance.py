@@ -26,7 +26,9 @@ from api.dependencies import (
     allowed_authority,
     demo_llm_budget,
     demo_promote_cap,
+    refuse_unstorable,
     require_role,
+    site_scope,
 )
 from api.models.document import (
     PromoteQuarantineRequest,
@@ -36,15 +38,25 @@ from api.models.document import (
 )
 from api.services import field_notes, tenant
 from api.services.brief_recheck import is_recheck, settle_recheck
-from api.services.conflicts import conflict_id_of, file_conflict
+from api.services.conflicts import (
+    both_can_stand,
+    brought_in,
+    brought_in_version,
+    closing,
+    holding,
+    raise_conflicts,
+    refused,
+    repeats,
+    setting,
+)
 from api.services.corpus import TEST_QUARANTINE_CONTENT, document_rows, real_assets
 from api.services.event_bus import governor_exempt
 from api.services.graph import GraphService
 from api.services.identity import display_names, readable_signer
 from api.services.info_requests import ask_submitter
 from api.services.llm import LLMService
-from api.services.metrics import conflicts_open
 from api.services.moc_draft import draft_moc_change
+from api.services.old_values import change_rejected, sides, still_stated
 from api.services.review_items import changed, refuse_unseen, still
 from api.services.search_engine import SearchEngineService
 from api.services.timeline import as_utc
@@ -77,7 +89,7 @@ async def list_conflicts(
     ),
     overdue: bool = Query(False, description="Only undecided conflicts past their SLA deadline"),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
 ) -> dict:
     """Documents that disagree. The `administrative` track is for small inconsistencies, due in 5 days; the
     `engineering` track needs a change approval, due in 24 hours on critical equipment.
@@ -97,6 +109,7 @@ async def list_conflicts(
     # used to drop them in the browser from an older, shorter prefix list, after the page was cut.
     query = real_assets(query, "asset_id")
     query = tenant.scope(query, current_user, "asset_id", nullable=True)
+    query = tenant.pin_records(query, current_user, site_scope(current_user, None), "knowledge_conflicts")
     if overdue:
         query = query.lt("sla_deadline", now.isoformat()).neq("status", "resolved")
     if track:
@@ -127,8 +140,12 @@ async def get_conflict(
     current_user: CurrentUserDep,
     db: DbDep,
     driver: Neo4jDep,
+    es: ElasticsearchDep,
+    settings: SettingsDep,
 ) -> dict:
-    """Returns full conflict detail including both conflicting sources and blast-radius impact."""
+    """Returns full conflict detail including both conflicting sources and blast-radius impact. `still_stated`
+    lists the current documents that still give the value being replaced (`services/old_values.py`). `both_can_stand`
+    says that the two sides name different limits, so a rejected change leaves both in force."""
     result = await asyncio.to_thread(
         lambda: db.table("knowledge_conflicts")
         .select("*")
@@ -144,17 +161,27 @@ async def get_conflict(
         names = await display_names(db, [conflict["resolved_by"]])
         conflict["resolved_by_name"] = names.get(conflict["resolved_by"])
     sources = [s for s in (conflict.get("source_a"), conflict.get("source_b")) if isinstance(s, dict)]
-    files = {r["document_id"]: r.get("file_name") for r in await document_rows(db, [s.get("document_id") for s in sources])}
+    stated = await still_stated(db, GraphService(driver), SearchEngineService(es, settings), conflict)
+    listed = {d["document_id"] for d in (stated or {}).get("documents") or []}
+    # Other documents in force that set the same value: a decision closes theirs too. Not the ones already listed.
+    in_force = await GraphService(driver).limits_in_force(conflict["asset_id"]) if conflict.get("asset_id") and any(s.get("edge_id") and s.get("value") for s in sources) else []
+    also = {
+        id(s): sorted({f["document_id"] for f in repeats(in_force, s, conflict["parameter"])} - listed - {s.get("document_id")}) if s.get("edge_id") and s.get("value") else []
+        for s in sources
+    }
+    files = {r["document_id"]: r.get("file_name") for r in await document_rows(
+        db, [s.get("document_id") for s in sources] + [d for ids in also.values() for d in ids])}
     for s in sources:
         if not s.get("file_name") and files.get(s.get("document_id")):
             s["file_name"] = files[s["document_id"]]
+        s["also"] = [{"document_id": d, "file_name": files.get(d) or d} for d in also[id(s)]]
     # Compute blast-radius from the older document (source_a)
     source_a_doc_id = (conflict.get("source_a") or {}).get("document_id")
     blast = {}
     if source_a_doc_id:
         blast = await GraphService(driver).get_blast_radius(source_a_doc_id)
 
-    return {"conflict": conflict, "blast_radius": blast}
+    return {"conflict": conflict, "blast_radius": blast, "still_stated": stated, "both_can_stand": both_can_stand(conflict)}
 
 
 @router.post("/conflicts/{conflict_id}/resolve", summary="Resolve an administrative conflict")
@@ -169,15 +196,17 @@ async def resolve_conflict(
     Closes a conflict on the administrative track. One on the engineering track is closed by
     approving its change (MoC), here or from the plant's own system, and can be closed here only once
     that change was rejected: the old value stands and there is no approval left to wait for. The facts the
-    rejected source states about that parameter are then marked disputed, so they stop counting as verified.
+    rejected source states about that parameter are then marked disputed, so they stop counting as verified, unless
+    the two sides name different limits (`both_can_stand`): then neither is touched.
+    Whoever brought in a document that sets the value that would stand cannot do it (403), except in the demo login.
     """
-    if len(json.dumps(resolution, default=str)) > 4000:
+    if len(json.dumps(resolution, default=str, ensure_ascii=False)) > 4000:
         # Stored whole in the audit row, which is permanent.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Resolution is too long.")
     await tenant.guard_row(db, current_user, "knowledge_conflicts", conflict_id)
     result = await asyncio.to_thread(
         lambda: db.table("knowledge_conflicts")
-        .select("conflict_id, track, status, asset_id, parameter, source_b")
+        .select("conflict_id, track, status, asset_id, parameter, source_a, source_b, authority_a, authority_b")
         .eq("conflict_id", conflict_id)
         .execute()
     )
@@ -185,7 +214,7 @@ async def resolve_conflict(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Conflict '{conflict_id}' not found")
 
     conflict = result.data[0]
-    if conflict["track"] == "engineering" and not await _change_rejected(db, conflict_id):
+    if conflict["track"] == "engineering" and not await change_rejected(db, conflict_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Engineering-track conflicts are closed by deciding their MoC, here or in the plant's MoC system.",
@@ -194,16 +223,42 @@ async def resolve_conflict(
     if conflict["status"] == "resolved":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Conflict already resolved.")
 
-    disputed: list[dict] = []
-    rejected_document = (conflict.get("source_b") or {}).get("document_id")
-    if conflict["track"] == "engineering" and rejected_document and conflict.get("asset_id"):
-        # First, so a failure leaves the conflict open; marking the same facts again changes nothing.
-        disputed = await GraphService(driver).dispute_document_facts(
-            rejected_document, [conflict["asset_id"]], current_user.get("user_id", "unknown"),
-            why=conflict_id, relationship_type=conflict["parameter"], take_over=True,
+    administrative = conflict["track"] == "administrative"
+    lost, stands = sides(conflict) if administrative else (conflict.get("source_b") or {}, conflict.get("source_a") or {})
+    graph, asset_id, rejected_document = GraphService(driver), conflict.get("asset_id"), lost.get("document_id")
+    side = "source_b" if stands is conflict.get("source_b") else "source_a"
+    if not tenant.is_demo_user(current_user) and await brought_in(db, graph, conflict, side, current_user.get("user_id", "unknown")):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your own document is the one that would stand. Someone else has to resolve this conflict.",
         )
+
+    named = bool(asset_id and stands.get("edge_id") and stands.get("value"))
+    # The other value stays when the one that would stand is no longer in force, replaced or marked wrong since: the
+    # equipment would have none left, or lose one that was approved in its place.
+    def decide(limits: list[dict]) -> dict[str, list] | None:
+        if named and not setting(limits, stands, conflict["parameter"]):
+            return None
+        if administrative:
+            # A conflict about dates, or an older one, holds no value to close.
+            return {"close": closing(limits, lost, stands, conflict["parameter"])} if lost.get("value") else None
+        if not rejected_document or not asset_id or both_can_stand(conflict):
+            return None
+        # Every paper that sets the refused value, because a second one files no conflict of its own. A limit is one
+        # fact: the same paper can hold a sound value beside the refused one.
+        return {"dispute": [(f["document_id"], f["relationship_type"], f["edge_id"]) for f in refused(limits, lost, stands, conflict["parameter"])]
+                + [(rejected_document, conflict["parameter"], lost.get("edge_id") if lost.get("value") else None)]}
+
+    # First, so a failure leaves the conflict open; doing the same again changes nothing.
+    disputed = await graph.settle_limits(asset_id, datetime.now(UTC), decide, by=current_user.get("user_id", "unknown"), why=conflict_id)
+    if disputed is not None and not administrative:
         await field_notes.withdraw(db, rejected_document, why=conflict_id, take_over=True)
 
+    async def ask_again() -> None:
+        if named and not both_can_stand(conflict) and (kept := await holding(graph, asset_id, stands, conflict["parameter"])):
+            await raise_conflicts(db, graph, asset_id, kept["edge_id"], datetime.now(UTC), settled=conflict_id)
+
+    await ask_again()
     now = datetime.now(UTC).isoformat()
     # Conditional: a second resolve overwrote who resolved it and when.
     claim = await asyncio.to_thread(
@@ -224,6 +279,8 @@ async def resolve_conflict(
             "details": {"resolution": resolution, "track": conflict["track"], **({"facts": disputed[:200]} if disputed else {})},
         }).execute()
     )
+    # Once more: a paper with the refused value that was stored in between saw this conflict still open, and filed none.
+    await ask_again()
     log.info("conflict.resolved", conflict_id=conflict_id, resolver=current_user.get("user_id"))
     return {"status": "resolved", "conflict_id": conflict_id}
 
@@ -261,7 +318,7 @@ async def list_quarantine(
     reviewer_id: str | None = Query(None),
     review_status: str | None = Query(None, description="pending, promoted, disputed, archived"),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
 ) -> dict:
     """
     Returns unverified field inputs awaiting review.
@@ -280,6 +337,7 @@ async def list_quarantine(
     # Items the e2e harness wrote are hidden, not deleted, and counted below (`corpus`).
     query = query.not_.like("content", TEST_QUARANTINE_CONTENT)
     query = tenant.scope(query, current_user, "asset_id", nullable=True)
+    query = tenant.pin_records(query, current_user, site_scope(current_user, None), "quarantine_items")
     if asset_id:
         query = query.eq("asset_id", asset_id)
     if reviewer_id:
@@ -355,7 +413,9 @@ async def promote_quarantine_item(
     """
     Human authority promotes an unverified field input to the canonical temporal graph.
     Requires reliability or admin role — matches OPA `promote_quarantine` and the
-    frontend PROMOTE_ROLES. Engineers resolve conflicts/MoC but do not promote quarantine.
+    frontend PROMOTE_ROLES. Engineers resolve conflicts/MoC but do not promote quarantine. Whoever uploaded the
+    document of a limit to check cannot promote it (403). Nobody promotes what they sent, or what a document they uploaded
+    says, at levels 1 to 3, nor what they sent as more than a field observation. The demo login is exempt.
 
     The words of a voice note, an interview or a field observation are then indexed, so search and the Copilot
     find them. `searchable` is false when that step failed: the promotion holds, and sending the request again
@@ -402,6 +462,15 @@ async def promote_quarantine_item(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quarantine item has no asset_id — cannot link to graph.")
 
     ctx = item.get("session_context") or {}
+    if item.get("submitted_by") == current_user.get("user_id") and (payload.authority_level <= 3 or payload.document_type != "field_observation") and not tenant.is_demo_user(current_user):
+        # One person reported an inspection, confirmed it at level 1 and so closed a compliance gap.
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You sent this yourself. Someone else has to confirm it at levels 1 to 3, or as more than a field observation.")
+    if (ctx.get("limit") or payload.authority_level <= 3) and ctx.get("document_id") and not tenant.is_demo_user(current_user):
+        # As for a change: nobody puts the limit of their own paper in force alone, nor makes an authority of what it says.
+        own = await asyncio.to_thread(lambda: db.table("documents").select("document_id").eq("document_id", ctx.get("document_id"))
+                                      .eq("ingested_by", current_user.get("user_id", "unknown")).limit(1).execute())
+        if own.data:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You uploaded the document this comes from. Someone else has to confirm it.")
     document_id = ctx.get("document_id") or f"PROMOTED-{item_id}"
     # Repeating a promotion keeps its first time: the edge's id is made from it, so the edge is found, not doubled.
     now = as_utc(item["reviewed_at"]) if unfinished else datetime.now(UTC)
@@ -417,20 +486,22 @@ async def promote_quarantine_item(
             }).eq("item_id", item_id).eq("review_status", "promoted").eq("reviewed_at", now_iso).execute()
         ), item_id=item_id)
 
-    if ctx.get("document_id"):
+    async def refuse_replaced_source(*, written: bool) -> None:
         # A superseded source stays superseded: promoting its leftover item wrote an open, verified
         # edge citing it, and it counted as compliance evidence again.
         source = await asyncio.to_thread(
             lambda: db.table("documents").select("status").eq("document_id", document_id).execute()
-        )
-        if source.data and source.data[0].get("status") == "superseded":
-            if unfinished:  # the first try may have written the fact after the source was replaced
+        ) if ctx.get("document_id") else None
+        if source and source.data and source.data[0].get("status") == "superseded":
+            if written:
                 await graph.close_validity_windows_for_document(document_id, datetime.now(UTC))
                 await release_claim()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Its source document '{document_id}' has been superseded. Dispute the item instead.",
             )
+
+    await refuse_replaced_source(written=bool(unfinished))  # the first try may have written the fact
     user_id = current_user.get("user_id", "unknown")
     if unfinished:
         # What was approved, and by whom, not what this request says: the button that finishes it knows neither.
@@ -463,21 +534,31 @@ async def promote_quarantine_item(
             status_code=status.HTTP_409_CONFLICT, detail="This item changed or was reviewed by someone else first. Reload it.",
         )
 
+    # A limit the pipeline was unsure of is promoted as that limit, with its value, whatever kind of link was asked for.
+    limit = ctx.get("limit")
+    relationship_type = limit["parameter"] if limit else payload.relationship_type
     try:
-        # Ensure Document node exists
-        await graph.merge_document_node(document_id, {"authority_level": authority_level, "document_type": payload.document_type})
-        edge_result = await graph.create_knowledge_edge(
-            source_id=asset_id,
-            source_label="Asset",
-            target_id=document_id,
-            target_label="Document",
-            relationship_type=payload.relationship_type,
-            valid_from=now,
-            authority_level=authority_level,
-            document_id=document_id,
-            confidence=1.0,  # human-verified
-            verification_status="verified",
-        )
+        if limit:
+            edge_result = await graph.record_limit(
+                asset_id, limit["parameter"], limit["value"], limit["quote"], restated=limit["restated"], document_id=document_id,
+                valid_from=as_utc(limit["valid_from"]), authority_level=authority_level, confidence=1.0, verification_status="verified",
+            )
+            await graph.verify_limit(edge_result["edge_id"])  # a second reading may have stored it already, as unverified
+        else:
+            # Ensure Document node exists
+            await graph.merge_document_node(document_id, {"authority_level": authority_level, "document_type": payload.document_type})
+            edge_result = await graph.create_knowledge_edge(
+                source_id=asset_id,
+                source_label="Asset",
+                target_id=document_id,
+                target_label="Document",
+                relationship_type=relationship_type,
+                valid_from=now,
+                authority_level=authority_level,
+                document_id=document_id,
+                confidence=1.0,  # human-verified
+                verification_status="verified",
+            )
     except Exception:
         if not unfinished:  # the first try may have written the edge: the item stays promoted, to be finished later
             await release_claim()
@@ -489,18 +570,17 @@ async def promote_quarantine_item(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Asset '{asset_id}' is not in the knowledge graph, so the item cannot be linked to it.",
         )
+    await refuse_replaced_source(written=True)  # replaced while this was being written
+    if limit and not limit["restated"] and not unfinished and edge_result["edge_id"] not in {f["edge_id"] for f in await graph.limits_in_force(asset_id)}:
+        await release_claim()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="This value was replaced or marked wrong since. Dispute the item instead.",
+        )
 
-    conflict = edge_result.get("conflict")
     logged = unfinished and (await asyncio.to_thread(
-        lambda: db.table("audit_log").select("details").eq("action", "quarantine_promoted").eq("entity_id", item_id)
-        .order("timestamp", desc=True).limit(1).execute()
+        lambda: db.table("audit_log").select("entity_id").eq("action", "quarantine_promoted").eq("entity_id", item_id).limit(1).execute()
     )).data
-    if logged and not logged[0]["details"].get("conflict_id"):
-        # It had no conflict when it was approved. The one found now is with a later fact, whose promotion filed it.
-        conflict = None
-    conflict_id = conflict_id_of(edge_result["edge_id"]) if conflict else None
     if not logged:
-        # Before the conflict and its MoC: an approval reads here who caused the change, so neither exists without it.
         await asyncio.to_thread(lambda: db.table("audit_log").insert({
             "action": "quarantine_promoted",
             "entity_type": "quarantine_item",
@@ -509,16 +589,14 @@ async def promote_quarantine_item(
             "details": {
                 "edge_id": edge_result["edge_id"],
                 "asset_id": asset_id,
-                "relationship_type": payload.relationship_type,
+                "relationship_type": relationship_type,
                 "authority_level": authority_level,
                 "requested_authority_level": payload.authority_level,
                 "notes": payload.notes,
-                "conflict_id": conflict_id,
                 **({"finished_by": user_id} if unfinished else {}),
             },
         }).execute())
-    if conflict:
-        await file_conflict(db, conflict, asset_id, now, edge_id=edge_result["edge_id"])
+    conflicts = await raise_conflicts(db, graph, asset_id, edge_result["edge_id"], datetime.now(UTC)) if limit else []
 
     ctx = {**ctx, "promotion": {**ctx["promotion"], "recorded": True}}
     await asyncio.to_thread(
@@ -546,8 +624,6 @@ async def promote_quarantine_item(
         except Exception as exc:
             log.warning("validation_corpus.insert_failed", item_id=item_id, error=str(exc))
 
-    if conflict is not None:
-        conflicts_open.add(1, {"track": conflict.get("track", "unknown")})
     log.info("quarantine.promoted", item_id=item_id, asset_id=asset_id, edge_id=edge_result["edge_id"])
     # Last, and before the reply: the host freezes the process once the reply is sent.
     searchable = await make_searchable({**item, "review_status": "promoted", "session_context": ctx}) if has_words else None
@@ -556,8 +632,8 @@ async def promote_quarantine_item(
         "item_id": item_id,
         "edge_id": edge_result["edge_id"],
         "authority_level": authority_level,
-        "conflict_detected": conflict is not None,
-        "conflict_id": conflict_id,
+        "conflict_detected": bool(conflicts),
+        "conflict_id": conflicts[0] if conflicts else None,
         "searchable": searchable,
     }
 
@@ -569,7 +645,10 @@ async def dispute_quarantine_item(
     db: DbDep,
     reason: dict = Body(...),
 ) -> dict:
-    """Flags a quarantine item as disputed with a reason. Does not delete it."""
+    """Flags a quarantine item as disputed with a reason of at most 4,000 characters. Does not delete it."""
+    if len(json.dumps(reason, default=str, ensure_ascii=False)) > 4000:
+        # Stored whole in the audit row, which is permanent.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Reason is too long.")
     await tenant.guard_row(db, current_user, "quarantine_items", item_id)
     result = await asyncio.to_thread(
         lambda: db.table("quarantine_items")
@@ -637,7 +716,10 @@ async def settle_brief_recheck(
     current_user: dict = Depends(require_role("reliability", "admin")),
 ) -> dict:
     """The reviewer's answer. Naming a cited document as wrong marks the facts it states about the brief's
-    assets as disputed, so they no longer count as verified; naming none records that the brief was right."""
+    assets as disputed, so they no longer count as verified; naming none records that the brief was right.
+
+    Whoever reported the brief cannot be the one who settles it (403), except in the demo login. A limit the document
+    sets stays in force, counted in `limits_kept`: it changes by replacing the document, which takes a second person."""
     await tenant.guard_row(db, current_user, "quarantine_items", item_id)
     found = await asyncio.to_thread(
         lambda: db.table("quarantine_items").select("item_id, review_status, session_context").eq("item_id", item_id).execute()
@@ -650,8 +732,11 @@ async def settle_brief_recheck(
     if item["review_status"] != "pending":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Item is already '{item['review_status']}'.")
     refuse_unseen(item.get("session_context"), payload.rev)
+    user_id = current_user.get("user_id", "unknown")
+    if not tenant.is_demo_user(current_user) and {r.get("by") for r in item["session_context"].get("reports") or []} == {user_id}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You reported this brief, so someone else has to settle it.")
     return await settle_recheck(
-        db, GraphService(driver), item, payload.wrong_document_ids, current_user.get("user_id", "unknown"), payload.note
+        db, GraphService(driver), item, payload.wrong_document_ids, user_id, payload.note
     )
 
 
@@ -722,8 +807,9 @@ async def get_sla_report(
 
     # The same filters as the conflict and quarantine lists, so this report, the hub's Overdue tile and
     # each list's overdue view count the same rows: no provenance edges, no test assets, no e2e items.
-    overdue_conflicts = await asyncio.to_thread(
-        lambda: tenant.scope(
+    pinned = site_scope(current_user, None)
+    late_conflicts = tenant.pin_records(
+        tenant.scope(
             real_assets(
                 db.table("knowledge_conflicts")
                 .select("conflict_id, track, asset_id, parameter, sla_deadline, escalated_at, status", count="exact")
@@ -734,10 +820,11 @@ async def get_sla_report(
                 "asset_id",
             ),
             current_user, "asset_id", nullable=True,
-        ).execute()
+        ),
+        current_user, pinned, "knowledge_conflicts",
     )
-    overdue_quarantine = await asyncio.to_thread(
-        lambda: tenant.scope(
+    late_items = tenant.pin_records(
+        tenant.scope(
             db.table("quarantine_items")
             .select("item_id, asset_id, input_type, content, submitted_by, sla_due_at, escalated_at", count="exact")
             .order("sla_due_at")
@@ -747,7 +834,11 @@ async def get_sla_report(
             .not_.like("content", "PID_TOPOLOGY_MANIFEST:*")
             .not_.like("content", TEST_QUARANTINE_CONTENT),
             current_user, "asset_id", nullable=True,
-        ).execute()
+        ),
+        current_user, pinned, "quarantine_items",
+    )
+    overdue_conflicts, overdue_quarantine = await asyncio.gather(
+        asyncio.to_thread(late_conflicts.execute), asyncio.to_thread(late_items.execute),
     )
 
     return {
@@ -804,6 +895,7 @@ async def list_moc(
         count="exact",
     )
     query = tenant.scope(query, current_user, "asset_id", nullable=True)
+    query = tenant.pin_records(query, current_user, site_scope(current_user, None), "moc_items")
     if moc_status:
         query = query.eq("status", moc_status)
     result = await asyncio.to_thread(
@@ -875,32 +967,58 @@ async def _resolve_moc_conflict(db, driver, moc: dict, approved_by: str, now: da
     The approver's name goes on the MoC before anything else, while it is still undecided. From then on it cannot be
     rejected (`_decide_moc`), only finished: a rejection arriving at the same moment was recorded, and the old value closed.
     """
-    conflict_id = moc.get("conflict_id")
-    if not conflict_id:
+    conflict_id, conflict = moc.get("conflict_id"), await _conflict_of(db, moc)
+    if not conflict:
         return
-    conflict_result = await asyncio.to_thread(
-        lambda: db.table("knowledge_conflicts").select("*").eq("conflict_id", str(conflict_id)).execute()
-    )
-    if not conflict_result.data:
-        return
-    conflict = conflict_result.data[0]
     old_edge_id = (conflict.get("source_a") or {}).get("edge_id")
     new_document = (conflict.get("source_b") or {}).get("document_id")
     graph = GraphService(driver)
+    change = conflict.get("source_b") or {}
+    sets_value = bool(change.get("edge_id") and change.get("value"))
+    # The document may have been issued again since, saying the same.
+    accepted = await holding(graph, conflict["asset_id"], change, conflict["parameter"]) if sets_value else None
     if (
-        old_edge_id and new_document and conflict.get("status") != "resolved"
+        old_edge_id and new_document and conflict.get("status") != "resolved" and not accepted
         and await graph.is_fact_disputed(new_document, conflict.get("asset_id"), conflict.get("parameter"))
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A reviewer has marked what {new_document} says as wrong since. Reject this change instead.",
         )
+    if sets_value and not accepted and conflict.get("status") != "resolved":
+        # Closing the old value for one that was withdrawn would leave the equipment with no limit at all.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{new_document} no longer sets {change['value']}. Reject this change instead.",
+        )
+    if moc.get("approved_by") not in (None, approved_by) and moc.get("approved_at") and now - as_utc(moc["approved_at"]) < _PROMOTION_RUNS_FOR:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Someone else is approving this change right now. Reload it in a minute.")
     begun = {"approved_by": approved_by, "approved_at": now_iso}
-    claim = await asyncio.to_thread(
-        lambda: db.table("moc_items").update(begun).eq("moc_id", moc["moc_id"]).eq("status", moc["status"]).execute()
-    )
+
+    def begin():
+        query = db.table("moc_items").update(begun).eq("moc_id", moc["moc_id"]).eq("status", moc["status"])
+        # Of two people approving at once one goes on, or the conflict and its change would each name another of them.
+        return (query.eq("approved_by", moc["approved_by"]) if moc.get("approved_by") else query.is_("approved_by", "null")).execute()
+
+    claim = await asyncio.to_thread(begin)
     if not claim.data:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This MoC was decided by someone else first. Reload it.")
+
+    def decide(limits: list[dict]) -> dict[str, list] | None:
+        keep = setting(limits, change, conflict["parameter"]) if sets_value else None
+        if sets_value and not keep:
+            return None
+        return {"close": closing(limits, conflict["source_a"], change, conflict["parameter"]) if old_edge_id else [], "confirm": [keep["edge_id"]] if keep else []}
+
+    # Before the conflict is marked: when the new value was replaced a moment ago, nothing is closed and the change waits again.
+    if await graph.settle_limits(conflict.get("asset_id"), now, decide, by=approved_by, why=str(conflict_id)) is None and conflict.get("status") != "resolved":
+        await undo(lambda: asyncio.to_thread(
+            lambda: db.table("moc_items").update({"approved_by": None, "approved_at": None})
+            .eq("moc_id", moc["moc_id"]).eq("status", moc["status"]).eq("approved_by", approved_by).execute()
+        ), moc_id=moc["moc_id"])
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=f"{new_document} no longer sets {change['value']}. Reject this change instead.",
+        )
     moc.update(begun)  # what `_record_decision` puts back if the last step fails
     await asyncio.to_thread(
         lambda: db.table("knowledge_conflicts").update({
@@ -909,8 +1027,9 @@ async def _resolve_moc_conflict(db, driver, moc: dict, approved_by: str, now: da
             "resolved_at": now_iso,
         }).eq("conflict_id", str(conflict_id)).execute()
     )
-    if old_edge_id:
-        await graph.close_validity_window(old_edge_id, now)
+    if sets_value and (accepted := await holding(graph, conflict["asset_id"], change, conflict["parameter"])):
+        # A narrower limit ("cylinder discharge temperature") can still give the old value: that needs its own decision.
+        await raise_conflicts(db, graph, conflict["asset_id"], accepted["edge_id"], now, settled=str(conflict_id))
 
 
 async def _reopen_moc_conflict(db, moc: dict) -> None:
@@ -942,14 +1061,6 @@ async def _record_decision(db, moc: dict, values: dict, audit: dict) -> None:
             .eq("moc_id", moc["moc_id"]).eq("status", values["status"]).execute()
         ), moc_id=moc["moc_id"])
         raise
-
-
-async def _change_rejected(db, conflict_id: str) -> bool:
-    """Whether every change (MoC) raised for this conflict was rejected, and there was at least one."""
-    found = await asyncio.to_thread(
-        lambda: db.table("moc_items").select("status").eq("conflict_id", conflict_id).execute()
-    )
-    return bool(found.data) and all(m["status"] == "rejected" for m in found.data)
 
 
 # A decided MoC stays decided: a rejection by the plant's MoC system cannot be approved in-app.
@@ -1052,14 +1163,18 @@ async def receive_moc_webhook(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Body must be a JSON object") from None
     if not isinstance(payload, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Body must be a JSON object")
+    refuse_unstorable(payload)  # whatever content type it was sent with
 
     moc_id = payload.get("moc_id")
     resolution_status = payload.get("status")  # "approved" or "rejected"
     approved_by = payload.get("approved_by", "webhook")
     reason = str(payload.get("reason") or "")[:2000] or None
 
-    if not moc_id or resolution_status not in ("approved", "rejected"):
+    if not isinstance(moc_id, str) or not moc_id or resolution_status not in ("approved", "rejected"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payload must include moc_id and status (approved|rejected)")
+    if not isinstance(approved_by, str) or not 0 < len(approved_by.strip()) <= 200:
+        # Without a name on it a begun approval could be rejected, with the old value already closed.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="approved_by must name who decided, in at most 200 characters")
 
     moc_result = await asyncio.to_thread(
         lambda: db.table("moc_items").select("*").eq("moc_id", moc_id).execute()
@@ -1075,6 +1190,10 @@ async def receive_moc_webhook(
     conflict_id = moc.get("conflict_id")
     now = datetime.now(UTC)
     now_iso = now.isoformat()
+    if await (_own_change if resolution_status == "approved" else _own_old_value)(db, GraphService(driver), moc, approved_by):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="approved_by asked for this change or brought in one of its values, so someone else has to decide it.",
+        )
 
     if resolution_status == "approved" and conflict_id:
         # Close the superseded edge and resolve the conflict (shared with in-app approve), before
@@ -1109,6 +1228,8 @@ async def get_moc_item(
     current_user: CurrentUserDep,
     db: DbDep,
     driver: Neo4jDep,
+    es: ElasticsearchDep,
+    settings: SettingsDep,
 ) -> dict:
     """Return one MoC item enriched with the conflicting sources + blast-radius count from
     its linked knowledge_conflicts row. The moc_items table stores only the linkage; the
@@ -1130,7 +1251,7 @@ async def get_moc_item(
     if conflict_id:
         conflict_result = await asyncio.to_thread(
             lambda: db.table("knowledge_conflicts")
-            .select("parameter, source_a, source_b, authority_a, authority_b")
+            .select("conflict_id, asset_id, track, parameter, source_a, source_b, authority_a, authority_b, status")
             .eq("conflict_id", str(conflict_id)).execute()
         )
         if conflict_result.data:
@@ -1173,6 +1294,7 @@ async def get_moc_item(
         "authority_b": authority_b,
         "blast_document_id": blast_document_id,
         "blast_radius_count": blast_count,
+        "still_stated": await still_stated(db, GraphService(driver), SearchEngineService(es, settings), conflict) if conflict else None,
         "status": moc.get("status"),
         "created_at": moc.get("created_at"),
         "draft_content": moc.get("description"),
@@ -1180,7 +1302,8 @@ async def get_moc_item(
         "draft_generated_at": moc.get("draft_generated_at"),
         "requested_by_me": (
             moc.get("status") not in MOC_FINAL_STATES
-            and await _requested_change(db, moc, current_user.get("user_id", "unknown"))
+            and (await _requested_change(db, moc, current_user.get("user_id", "unknown"))
+                 or await brought_in(db, GraphService(driver), conflict or {}, "source_b", current_user.get("user_id", "unknown")))
         ),
         "decision": await _moc_decision(db, moc_id) if moc.get("status") in MOC_FINAL_STATES else None,
     }
@@ -1217,7 +1340,7 @@ _MOC_REQUESTS = (
 
 
 async def _requested_change(db, moc: dict, user_id: str) -> bool:
-    """Whether this person asked for the change the MoC covers, or caused it by promoting the source behind it."""
+    """Whether this person asked for the change the MoC covers, or promoted the source behind it."""
     def lookup() -> bool:
         return any(
             db.table("audit_log").select("performed_by").eq("action", action).eq("performed_by", user_id)
@@ -1226,6 +1349,34 @@ async def _requested_change(db, moc: dict, user_id: str) -> bool:
         )
 
     return await asyncio.to_thread(lookup)
+
+
+async def _own_change(db, graph: GraphService, moc: dict, user_id: str) -> bool:
+    """Whether this person asked for the change, or brought in what it would put in force."""
+    if await _requested_change(db, moc, user_id):
+        return True
+    if swap := _supersession(moc):
+        uploaded = await asyncio.to_thread(
+            lambda: db.table("documents").select("document_id").eq("document_id", swap["new"]).eq("ingested_by", user_id).limit(1).execute()
+        )
+        return bool(uploaded.data) or await brought_in_version(db, graph, swap["new"], swap["old"], user_id)
+    return await brought_in(db, graph, await _conflict_of(db, moc), "source_b", user_id)
+
+
+async def _own_old_value(db, graph: GraphService, moc: dict, user_id: str) -> bool:
+    """Whether refusing the change would keep a value this person brought in."""
+    if swap := _supersession(moc):
+        # Whoever asked for the replacement may think better of it.
+        return not await _requested_change(db, moc, user_id) and await brought_in_version(db, graph, swap["old"], swap["new"], user_id)
+    return await brought_in(db, graph, await _conflict_of(db, moc), "source_a", user_id)
+
+
+async def _conflict_of(db, moc: dict) -> dict:
+    """The conflict a MoC decides, or {} when it has none."""
+    if not moc.get("conflict_id"):
+        return {}
+    found = await asyncio.to_thread(lambda: db.table("knowledge_conflicts").select("*").eq("conflict_id", str(moc["conflict_id"])).execute())
+    return found.data[0] if found.data else {}
 
 
 @router.post("/moc/{moc_id}/approve", summary="Approve a MoC in-app (engineer/admin sign-off)")
@@ -1239,11 +1390,14 @@ async def approve_moc_item(
     """In-app MoC sign-off — engineer/admin authority. Marks the
     MoC approved, closes the superseded edge's validity window, and resolves the linked
     engineering-track conflict. Same effect as an approved MoC webhook, human-initiated.
-    The person who asked for the change, or promoted the source that caused it, cannot approve it (403), except in
-    the demo login.
+    The person who asked for the change, or uploaded or promoted any document that sets its value, cannot approve it
+    (403), except in the demo login.
     """
     approver = current_user.get("user_id", "unknown")
     note = (payload or {}).get("note")
+    if len(json.dumps(note, default=str, ensure_ascii=False)) > 4000:
+        # Stored whole in the audit row, which is permanent.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Note is too long.")
     await tenant.guard_row(db, current_user, "moc_items", moc_id)
 
     moc_result = await asyncio.to_thread(
@@ -1255,10 +1409,10 @@ async def approve_moc_item(
     if moc.get("status") in MOC_FINAL_STATES:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"MoC already {moc['status']}.")
     # The demo is one shared login on showcase records, so a visitor may walk both steps.
-    if not tenant.is_demo_user(current_user) and await _requested_change(db, moc, approver):
+    if not tenant.is_demo_user(current_user) and await _own_change(db, GraphService(driver), moc, approver):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="You asked for this change, so someone else has to approve it.",
+            detail="You asked for this change or brought in its value, so someone else has to approve it.",
         )
 
     now = datetime.now(UTC)
@@ -1283,29 +1437,39 @@ async def reject_moc_item(
     db: DbDep,
     payload: RejectMocRequest,
     current_user: dict = Depends(require_role("engineer", "reliability", "admin")),
+    driver: Neo4jDep = None,
 ) -> dict:
     """Refuse a change, with a reason: the old value stands. Same effect as a rejection from the plant's
     MoC system: the MoC is final, and its conflict goes back to open so it can be closed.
 
     The person who asked for the change may withdraw it, unlike approving it: a refusal makes nothing
-    canonical, so it needs no second person. A reliability engineer may only withdraw their own (approving
+    canonical, so it needs no second person. Whoever brought in the older value cannot refuse the change that would
+    replace it (403), except in the demo login. A reliability engineer may only withdraw their own (approving
     and rejecting other people's changes needs engineer or admin).
     """
     user_id = current_user.get("user_id", "unknown")
     await tenant.guard_row(db, current_user, "moc_items", moc_id)
     moc_result = await asyncio.to_thread(
-        lambda: db.table("moc_items").select("moc_id, status, conflict_id, approved_by").eq("moc_id", moc_id).execute()
+        lambda: db.table("moc_items").select("moc_id, status, conflict_id, approved_by, conflicting_sources").eq("moc_id", moc_id).execute()
     )
     if not moc_result.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"MoC '{moc_id}' not found")
     moc = moc_result.data[0]
     if moc.get("status") in MOC_FINAL_STATES:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"MoC already {moc['status']}.")
-    withdrawn = await _requested_change(db, moc, user_id)
+    graph, conflict = GraphService(driver), await _conflict_of(db, moc)
+    # Only whoever brought in the paper the change names may withdraw it; repeating its value later gives no such right.
+    withdrawn = await _requested_change(db, moc, user_id) or await brought_in(db, graph, conflict, "source_b", user_id, itself=True)
     if not withdrawn and not tenant.has_role(current_user, "engineer", "admin"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Rejecting someone else's change needs the engineer or admin role.",
+        )
+    # Also when they could withdraw it: a second paper with the new value must not open a way to keep the old one.
+    if not tenant.is_demo_user(current_user) and await _own_old_value(db, graph, moc, user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This change would replace a value you brought in, so someone else has to reject it.",
         )
 
     # The conflict first, like an approval: a failure leaves the MoC undecided and the retry completes it.
@@ -1330,6 +1494,8 @@ async def draft_moc(
     db: DbDep,
     qdrant: QdrantDep,
     settings: SettingsDep,
+    driver: Neo4jDep,
+    es: ElasticsearchDep,
     current_user: dict = Depends(require_role("engineer", "reliability", "admin")),
 ) -> dict:
     """Draft the cited redline an engineer reviews before approving: for each affected document, where it
@@ -1346,7 +1512,10 @@ async def draft_moc(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"MoC is {moc['status']}; there is nothing to draft.")
 
     vector_store = VectorStoreService(qdrant, settings, include_demo=tenant.sees_showcase(current_user))
-    draft = await draft_moc_change(moc, llm=LLMService(settings), vector_store=vector_store, db=db, settings=settings)
+    conflict = await _conflict_of(db, moc)
+    stated = await still_stated(db, GraphService(driver), SearchEngineService(es, settings), conflict) if conflict else None
+    stating = {d["document_id"]: d["quote"] for d in (stated or {}).get("documents") or []}
+    draft = await draft_moc_change(moc, stating, llm=LLMService(settings), vector_store=vector_store, db=db, settings=settings)
     if draft is None:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="No usable draft came back. Try again.")
 
@@ -1583,10 +1752,10 @@ async def timestamp_drift_report(
     # Newest first, so the same events are checked on every load (an unordered read picked a
     # different set each time once there were more than `limit * 4` correlated rows).
     result = await asyncio.to_thread(
-        lambda: tenant.scope_site(
+        lambda: tenant.pin_site(tenant.scope_site(
             db.table("operational_events").select("compound_event_id").not_.is_("compound_event_id", "null"),
             current_user,
-        ).order("occurred_at", desc=True).limit(limit * 4).execute()
+        ), current_user, site_scope(current_user, None)).order("occurred_at", desc=True).limit(limit * 4).execute()
     )
     compound_ids = list(dict.fromkeys(r["compound_event_id"] for r in (result.data or []) if r.get("compound_event_id")))[:limit]
 

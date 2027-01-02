@@ -5,8 +5,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { AssetSummary, OperationalEvent, VaultDocument } from "@/lib/types";
 import { getAllDocuments, getAllEvents, getAssets } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { cn, plainError, triggerLabel } from "@/lib/utils";
-import { Button, EmptyState, PageHeader } from "@/components/ui";
+import { cn, triggerLabel } from "@/lib/utils";
+import { EmptyState, PageHeader, ErrorState } from "@/components/ui";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { ClassSection, FAILURE_TYPES, classSlug, type ClassGroup } from "./_components/class-section";
 
@@ -87,10 +87,7 @@ function Portfolio() {
     return (
       <div data-testid="projects-workspace" className="mx-auto max-w-[1400px]">
         {header}
-        <div className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-line bg-surface px-5 py-10 text-center shadow-sm">
-          <p role="alert" className="text-body text-muted">The portfolio could not be loaded. {plainError(state.error)}</p>
-          <Button onClick={state.retry}>Retry</Button>
-        </div>
+        <ErrorState className="mt-6" title="Could not load the portfolio" error={state.error} onRetry={state.retry} />
       </div>
     );
   }

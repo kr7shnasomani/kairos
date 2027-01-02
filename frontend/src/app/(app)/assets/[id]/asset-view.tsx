@@ -2,21 +2,23 @@
 import Link from "next/link";
 import type { AssetDetailView } from "@/lib/api";
 import { label } from "@/lib/labels";
+import { statusTone } from "@/lib/status-tone";
 import { RouteLink } from "@/components/route-link";
-import { AuthorityBadge, SourceChip, StatusBadge, PageHeader, BackLink } from "@/components/ui";
+import { AuthorityBadge, SourceChip, StatusBadge, PageHeader, BackLink, ErrorState } from "@/components/ui";
 // React Flow must not SSR — imported from the client-only lazy module.
 import { KnowledgeGraph } from "@/components/lazy";
 import { AssetSearch } from "./asset-search";
 import { HierarchyPanel } from "./hierarchy-panel";
+import { LimitsPanel } from "./limits-panel";
 import { LinkArrow } from "@/components/icon";
 
-const VERIF_TONE = { verified: "verified", unverified: "caution", disputed: "danger" } as const;
 // Provenance and structure, not claims (GraphService.NON_ASSERTING_RELATIONSHIPS): a document link
 // was listed as an "unverified fact" whose text was a filename.
 const LINK_ONLY = new Set(["DOCUMENTED_BY", "MENTIONS_PERSON", "MENTIONS_ORGANISATION", "CONTAINS_TOPOLOGY_ELEMENT"]);
 
 export function AssetView({ asset: a, saved = false }: { asset: AssetDetailView; /** The copy kept on this device: the parts that ask the server are left out. */ saved?: boolean }) {
-  const facts = a.knowledge?.filter((k) => !LINK_ONLY.has(k.relationship)) ?? null;
+  const limits = a.knowledge?.filter((k) => k.limit) ?? [];
+  const facts = a.knowledge?.filter((k) => !k.limit && !LINK_ONLY.has(k.relationship)) ?? null;
   const documents = a.knowledge?.filter((k) => LINK_ONLY.has(k.relationship)) ?? null;
   const classLabel = label(a.equipment_class);
 
@@ -56,6 +58,8 @@ export function AssetView({ asset: a, saved = false }: { asset: AssetDetailView;
         </div>
       </div>
 
+      {limits.length > 0 && <LimitsPanel limits={limits} titles={new Map(documents?.map((k) => [k.source_doc, k.claim]))} />}
+
       <div data-testid="asset-detail-columns" className="fluid-tile-pair mt-6">
         <section className="overflow-hidden rounded-xl border border-line bg-surface shadow-sm">
           <div className="flex flex-col gap-1 border-b border-line px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-3 sm:px-5">
@@ -72,13 +76,11 @@ export function AssetView({ asset: a, saved = false }: { asset: AssetDetailView;
           </div>
           <div className="divide-y divide-line">
           {a.knowledge === null && (
-            <p role="alert" className="px-4 py-6 text-body text-muted sm:px-5">
-              Knowledge for this asset could not be loaded. Reload the page to try again.
-            </p>
+            <ErrorState size="row" className="px-4 py-6 sm:px-5" title="Could not load the knowledge for this asset" error="Reload the page to try again." />
           )}
-          {a.knowledge?.length === 0 && (
+          {facts?.length === 0 && documents?.length === 0 && (
             <p className="px-4 py-10 text-center text-body text-muted sm:px-5">
-              Nothing is linked to this asset yet.
+              {limits.length ? "No facts or documents are linked to this asset yet." : "Nothing is linked to this asset yet."}
             </p>
           )}
           {facts?.map((k, i) => (
@@ -90,7 +92,7 @@ export function AssetView({ asset: a, saved = false }: { asset: AssetDetailView;
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <AuthorityBadge level={k.authority_level} />
-                <StatusBadge tone={VERIF_TONE[k.verification]}>{label(k.verification)}</StatusBadge>
+                <StatusBadge tone={statusTone(k.verification)}>{label(k.verification)}</StatusBadge>
                 <RouteLink
                   href={`/documents/${encodeURIComponent(k.source_doc)}`}
                   className="max-w-full rounded-md"

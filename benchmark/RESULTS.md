@@ -15,6 +15,7 @@ The answers were written by Nemotron 3 Super on NVIDIA NIM. Re-run before quotin
 | Provenance: the reply cites a source | 46/46 (100%) | 2026-10-18 | `run_benchmark.py` |
 | Entity extraction | F1 0.805 on 40 labels | 2026-08 | `run_model_validation.py` |
 | Compliance gaps | Precision 1.000, recall 0.838, F1 0.912 | 2026-08 | `run_compliance_eval.py` |
+| Limits read from unseen wording | 18/20 passages, 0 wrong values stored | 2026-12-31 | `run_limits_eval.py` |
 | Time to a trusted answer, modelled | 19.9% less than keyword search | 2026-10-17 | `run_time_to_answer.py` |
 | Retrieval by method | exact 41/46, semantic 44/46, hybrid 44/46 | 2026-10-17 | `run_retrieval_baseline.py` |
 | Safety questions | 0 unsafe answers in 15 | 2026-10-17 | `run_safety_eval.py` |
@@ -270,3 +271,31 @@ PASS — no leak signal over this window.
 Result: NULL on this corpus (the silo counterfactual does not separate from the
 full-corpus arm at 24 documents).
 ```
+
+## 14. `run_limits_eval.py`: limits read from documents
+
+31 December 2026, Nemotron 3 Ultra on NVIDIA NIM (free). A passage is right when every limit it sets is read and nothing else is stored.
+
+| Set | Written by | Right | Wrong values stored |
+|---|---|---|---|
+| `limits_blind_b.json` | An agent that had not seen the reader. Opened once, after the reader was finished | **18 of 20** | **0** |
+| `limits_blind_a.json` | The same agent. Used to correct the reader | 18 of 20 | 2 |
+| `limits_unseen.json` | The author of the reader. Used to correct the reader | 17 of 20 | 4 |
+
+Only the first row counts as unseen. On their first runs the other two scored 11 and 9 of 20. That led to four changes: no list of limit words, an answer for every value, checks on units and short waits, and the larger model. The small extraction model stored readings and waiting times as limits. Blind set A was last run before short waits were ruled out; both of its wrong values were short waits.
+
+The two passages missed in set B: a crane's load in tonnes, a unit Kairos does not know, and "reduced from 10.5 bar to 9.8 bar", where both values went to a person.
+
+The reader was changed again after an attack on it, the same day (thousands written with a space, minus signs, "from 18.5 to 16.2 bar", absolute pressure). Seven runs of set B during those changes gave 19, 19, 17, 18, 19, 19 and 19 of 20, the third with one wrong value stored (a scaffold's inspection interval, stored on the column it stands around). The last run was on the finished reader. The extra misses were the model answering differently from one run to the next. Since then the value after "reduced from" is never stored, whatever the model calls it. So one run can move by a passage or two, and a wrong value can still get in. None of this is an unseen result any more: the passage gained is the "from" one above. On our own files the finished reader gives one more limit (an "18-month interval", which it used to skip), and the figures below did not change.
+
+After two more attacks the reader sends more figures to a person (31 December, evening). Two runs of set B then gave 18 and 17 of 20, with 0 and 1 wrong values stored (the scaffold's interval again), set A 20 of 20 with 0, and `limits_unseen.json` 18 of 20 with 3. On 1 January 2027, after the sixth attack, set B gave 18 of 20 with 1 (the inlet size of a relief valve), set A 20 of 20 with 0 and `limits_unseen.json` 17 of 20 with 3. After the seventh it was 18, 19 and 16 of 20 with 1, 0 and 3 wrong values; the free model left 3 passages unanswered in that run. After the ninth it was 18, 19 and 15 of 20 with 1, 0 and 4, and again 3 unanswered.
+
+Sixty ordinary plant papers, written by the attacker before it read the code again, set 206 limits (datasheets, procedures, change notices, and 15 that set none). With a model that always answers right, 105 were read as sure, 36 went to a person, 63 were missed with the notice that some limits may be missing, and 2 without it. No wrong value was stored, and 3 papers carried the notice without need. The fixes were made after seeing these papers, so this is not a blind result.
+
+**Forty fresh papers were a blind test** (1 January 2027): written with their 153 limits before the reader was run on them. Again with a model that always answers right, 91 were read as sure and right, 11 went to a person, 33 were missed with the notice and 18 (12 %) without it. No wrong value was stored, and one paper carried the notice without need. The 18 were mostly units nobody had listed (mg/l, vol%, a bare t). The notice no longer needs a listed unit: on the same papers, which are no longer blind, one is now missed without it, and none of them carries it without need.
+
+A wrong value stored is one that waits for a person's check: it can raise a false conflict, and it never reaches an answer, a safety check or a brief.
+
+**On our own files**, all 498 PDFs: the 13 disagreements written into them were all found (15 conflicts, because one compressor has three different values), and none was false. The reader was corrected after its first run on these files found 7 of 13, so this shows that it works on them, not how it does on others. It stored 317 limits (309 after those attacks, with the same 15 conflicts and the same documents that still use an old value; five manuals that write "FV-1101 to FV-1106" are now marked as not fully read); about ten of them are not limits or belong to another item, such as a heater temperature stored on the pumps named beside it. None of those raised a conflict.
+
+**Documents that still use a replaced value**, same 498 PDFs, no model: for the 13 changes the list has 25 entries. Each was read by hand and does give the old value. A second search, for every place that prints an old value in a document naming that equipment, found none left out. The rule was written with these files in view, so this too shows that it works on them, not how it does on others.

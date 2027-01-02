@@ -3,7 +3,7 @@
 import { useEffect, useRef, useSyncExternalStore, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { RouteSkeleton } from "@/components/route-skeleton";
-import { Button } from "@/components/ui";
+import { ErrorState } from "@/components/ui";
 import { accessTokenExpired, expireSession, loginUrl, refreshAccessToken, refreshedJustNow } from "@/lib/api";
 
 const noSubscribe = () => () => {};
@@ -82,20 +82,15 @@ export default function Error({
 
   return (
     <div className="mx-auto max-w-[1400px]">
-      <div
-        role="alert"
-        className="max-w-3xl rounded-xl border border-[color-mix(in_srgb,var(--danger)_35%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_8%,var(--surface))] p-6"
-      >
-        <h1 ref={heading} tabIndex={-1} className="text-title font-semibold text-danger outline-none">Something Went Wrong</h1>
-        <p className="mt-1.5 text-body leading-relaxed text-muted">
-          This screen failed to load. Retry, or open another screen from the menu.
-        </p>
-        <div className="mt-4">
-          <Button variant="primary" disabled={retrying} aria-busy={retrying} onClick={() => startRetry(() => (retry ?? reset)())}>
-            {retrying ? "Retrying" : "Retry"}
-          </Button>
-        </div>
-      </div>
+      <ErrorState
+        as="h1"
+        headingRef={heading}
+        title="Something Went Wrong"
+        error="This page could not be loaded. Retry, or open another page from the menu."
+        onRetry={() => startRetry(() => (retry ?? reset)())}
+        busy={retrying}
+        note={error.digest && `Reference ${error.digest}`}
+      />
     </div>
   );
 }

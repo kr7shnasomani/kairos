@@ -320,11 +320,10 @@ def _verify_demo_topology() -> None:
 def _seed_canonical_conflicts() -> None:
     """Register the canon's Flow C contradiction: HE-3xx max operating pressure, 18.5 vs 16.2 bar.
 
-    Ingestion cannot detect it. A KNOWLEDGE_EDGE carries no asserted value, so the pipeline only
-    writes provenance edges (`DOCUMENTED_BY`), which by design never conflict — comparing values would
-    be an edge schema change (see `GraphService.NON_ASSERTING_RELATIONSHIPS`). Without this, a fresh
-    load had zero conflicts and the governance → MoC flow had nothing to act on. Every row is marked
-    with its origin so it is never mistaken for a detected conflict. Idempotent per asset.
+    Ingestion finds it by itself when the model reads both limits (`services/conflicts.py`), and files
+    nothing while this row is undecided. The row keeps the governance → MoC flow filled on a load where
+    the model did not answer. It is marked with its origin, so it is never mistaken for a detected
+    conflict. Idempotent per asset.
     """
     import uuid
     from datetime import UTC, datetime, timedelta
@@ -383,7 +382,7 @@ def _seed_canonical_conflicts() -> None:
 
 
 # Stages a job never leaves on its own. Anything else is still running in Temporal.
-_TERMINAL_STAGES = {"complete", "review_required"}
+_TERMINAL_STAGES = {"complete", "failed", "review_required", "rejected"}
 
 
 def _wait_for_pipelines(timeout_s: float = 900.0) -> None:
@@ -391,15 +390,16 @@ def _wait_for_pipelines(timeout_s: float = 900.0) -> None:
 
     Ingest answers 202 and the Temporal pipeline runs afterwards, so the steps after it raced the
     pipeline: on the 2026-09-13 reload the validation corpus seeded 0 labels because no document
-    text was indexed yet. A job that recorded an error is settled too — waiting on it would hang.
+    text was indexed yet. A failed job is settled too. An `error` alone is not: a document whose limits
+    could not be read says so and goes on.
     """
     import time
 
     sb = connect()
     deadline = time.monotonic() + timeout_s
     while True:
-        rows = sb.table("extraction_jobs").select("pipeline_stage, error").execute().data or []
-        pending = [r for r in rows if r.get("pipeline_stage") not in _TERMINAL_STAGES and not r.get("error")]
+        rows = sb.table("extraction_jobs").select("pipeline_stage").execute().data or []
+        pending = [r for r in rows if r.get("pipeline_stage") not in _TERMINAL_STAGES]
         if not pending:
             log.info("load.pipelines_settled", jobs=len(rows))
             return

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { AuthorityLevel, BriefSource } from "@/lib/types";
-import { authorityDescription, authorityLabel, cn, isFieldNote } from "@/lib/utils";
+import { authorityDescription, authorityLabel, cn, isFieldNote, plainError } from "@/lib/utils";
 import { fmtRelTime } from "@/lib/format";
 import { useCountUp } from "@/lib/motion";
 import { KpiCardSkeleton, Skeleton } from "@/components/skeleton";
@@ -305,7 +305,7 @@ export function CloseButton({ onClick, label = "Close" }: { onClick: () => void;
   );
 }
 
-type ButtonVariant = "primary" | "ghost" | "danger" | "ghost-danger";
+type ButtonVariant = "primary" | "ghost" | "danger" | "ghost-danger" | "cancel";
 
 /** One chrome for every button-shaped control, filled or not. `fill-hover` (globals.css)
  *  changes its colour on hover. */
@@ -320,6 +320,8 @@ const BUTTON_VARIANT: Record<ButtonVariant, string> = {
   // An outlined destructive action beside a ghost one (Reject beside Confirm). A `text-danger`
   // className lost to the ghost variant's `text-ink`: `cn` joins classes, it does not merge them.
   "ghost-danger": "border border-line bg-surface text-danger",
+  // The way out of a dialog or a form: grey, as a white button on a white card reads as text in a frame.
+  cancel: "border border-line bg-[color-mix(in_srgb,var(--ink)_10%,var(--surface))] text-ink",
 };
 
 /** The shared button chrome for an element that cannot be `Button` or `ButtonLink`, such as a
@@ -948,7 +950,7 @@ export function ConfidenceMeter({ value }: { value: number | null }) {
     value >= 0.7 ? "caution" :
     "danger";
   // The model's own score, so it must not say "verified": in Kairos that word means a person signed it off.
-  const word = value >= 0.85 ? "high" : value >= 0.7 ? "medium" : "low";
+  const word = value >= 0.85 ? "High" : value >= 0.7 ? "Medium" : "Low";
 
   return (
     <div className="flex items-center gap-2">
@@ -993,9 +995,9 @@ export function RefusalCard({
         </div>
       </div>
 
-      {/* Indented to the text column under the icon (16px icon + 10px gap). */}
+      {/* Indented to the text column under the icon (its size and the gap). */}
       {sources && sources.length > 0 && (
-        <div className="pl-[26px]">
+        <div className="pl-6.5">
           <p className="mb-1.5 text-label font-bold uppercase tracking-[0.1em] text-muted">Relevant sources</p>
           <ul className="space-y-1.5">
             {sources.map((s, i) => (
@@ -1011,7 +1013,7 @@ export function RefusalCard({
       )}
 
       {escalateTo && (
-        <p className="pl-[26px] text-caption text-muted">
+        <p className="pl-6.5 text-caption text-muted">
           Escalate to: <span className="font-semibold text-ink">{escalateTo}</span>
         </p>
       )}
@@ -1134,13 +1136,130 @@ export function PageHeader({
   );
 }
 
+/** The frame of a screen with nothing to show: a mark, what happened, why, and the way on. */
+export function Notice({
+  icon,
+  danger = false,
+  title,
+  reason,
+  as: Tag = "p",
+  headingRef,
+  framed = true,
+  note,
+  className,
+  children,
+  ...rest
+}: Omit<React.ComponentProps<"div">, "title"> & {
+  icon: IconName;
+  danger?: boolean;
+  title: React.ReactNode;
+  reason?: React.ReactNode;
+  as?: "h1" | "h2" | "p";
+  headingRef?: React.Ref<HTMLHeadingElement>;
+  /** Off inside a card, which has its own border. */
+  framed?: boolean;
+  /** A line for whoever is asked to look into it. */
+  note?: React.ReactNode;
+  /** The buttons. */
+  children?: React.ReactNode;
+}) {
+  return (
+    <div
+      className={cn("flex flex-col items-center justify-center text-center", framed ? "border border-line bg-surface px-6 py-14 sm:py-16" : "px-4 py-6", className)}
+      {...rest}
+    >
+      <span className={cn("grid shrink-0 place-items-center border border-line bg-surface-2", framed ? "size-12" : "size-10", danger ? "text-danger" : "text-muted")}>
+        <Icon name={icon} className={framed ? "size-6" : "size-5"} />
+      </span>
+      <Tag
+        ref={headingRef}
+        tabIndex={headingRef ? -1 : undefined}
+        className={cn("max-w-md text-balance text-ink outline-none", framed ? "mt-5 font-display text-title font-medium leading-snug" : "mt-3 text-body font-semibold")}
+      >
+        {title}
+      </Tag>
+      {reason && <p className={cn("max-w-md text-balance text-muted", framed ? "mt-2 text-body leading-relaxed" : "mt-1 text-caption")}>{reason}</p>}
+      {children && <div className={cn("flex flex-wrap justify-center gap-2", framed ? "mt-6" : "mt-4")}>{children}</div>}
+      {note && <p className={cn("tabular text-label text-muted", framed ? "mt-6" : "mt-3")}>{note}</p>}
+    </div>
+  );
+}
+
+/** The one Retry: it says so while it works, and waits where asking again has to wait. */
+export function RetryButton({ busy = false, disabled, ...props }: Omit<React.ComponentProps<typeof Button>, "children"> & { busy?: boolean }) {
+  return (
+    <Button disabled={busy || disabled} aria-busy={busy} {...props}>
+      <Icon name="arrow-clockwise" className="size-4" />
+      {busy ? "Retrying" : "Retry"}
+    </Button>
+  );
+}
+
+/** A read that failed: the one look for it everywhere, with the reason in words and a way to try again.
+ *  `page` stands in for the content of a page, `panel` fills a card or a canvas, `row` is a line inside one. */
+export function ErrorState({
+  title,
+  error,
+  onRetry,
+  busy = false,
+  size = "page",
+  as,
+  headingRef,
+  note,
+  className,
+  children,
+  ...rest
+}: Omit<React.ComponentProps<typeof Notice>, "icon" | "danger" | "framed" | "reason"> & {
+  error?: Error | string;
+  onRetry?: () => void;
+  busy?: boolean;
+  size?: "page" | "panel" | "row";
+}) {
+  const said = typeof error === "string" ? error : error ? plainError(error) : "";
+  const code = / \(HTTP (\d{3})\)$/.exec(said)?.[1];
+  const reason = said.replace(/ \(HTTP \d{3}\)$/, "").replace(/([^.!?])$/, "$1.");
+  // The server said no to this account, so asking again changes nothing.
+  const retry = onRetry && code !== "403" && <RetryButton variant={size === "page" ? "primary" : "ghost"} onClick={onRetry} busy={busy} />;
+  const icon = code === "403" ? "lock-simple" : "warning-circle";
+  if (size === "row") {
+    return (
+      <div role="alert" className={cn("flex flex-wrap items-center gap-x-3 gap-y-2.5", className)} {...rest}>
+        <Icon name={icon} className="size-5 shrink-0 text-danger" />
+        <div className="min-w-0 flex-1 basis-40">
+          <p className="text-body font-medium text-ink">{title}</p>
+          {reason && <p className="text-caption text-pretty text-muted">{reason}</p>}
+        </div>
+        {retry}
+        {children}
+      </div>
+    );
+  }
+  return (
+    <Notice
+      role="alert"
+      icon={icon}
+      danger
+      title={title}
+      as={as}
+      headingRef={headingRef}
+      reason={reason}
+      framed={size === "page"}
+      note={note ?? (code && `Error ${code}`)}
+      className={className}
+      {...rest}
+    >
+      {(retry || children) && <>{retry}{children}</>}
+    </Notice>
+  );
+}
+
 /** A record that does not exist, or that this account cannot see: one look and one sentence on every detail
  *  page (`No event matches "X".`). `as="h1"` where the page has no header of its own, so it still has a heading. */
 export function NotFoundState({
   what,
   id,
   back,
-  as: Tag = "h2",
+  as = "h2",
 }: {
   what: string;
   id: string;
@@ -1148,15 +1267,16 @@ export function NotFoundState({
   as?: "h1" | "h2";
 }) {
   return (
-    <div className="flex flex-col items-center gap-4 border border-line bg-surface px-6 py-12 text-center">
-      <Tag className="max-w-md font-display text-title font-medium leading-snug text-pretty text-ink">
-        No {what} matches &ldquo;{id}&rdquo;.
-      </Tag>
-      <p className="-mt-2 max-w-md text-body text-muted">It may have been removed, or your account cannot see it.</p>
+    <Notice
+      as={as}
+      icon="magnifying-glass"
+      title={<>No {what} matches &ldquo;{id}&rdquo;.</>}
+      reason="It may have been removed, or your account cannot see it."
+    >
       <ButtonLink href={back.href} variant="primary">
         {back.label}<LinkArrow />
       </ButtonLink>
-    </div>
+    </Notice>
   );
 }
 

@@ -76,3 +76,9 @@ tests/test_closeout_interviews.py
 tests/test_ot_readings.py
 tests/test_shift_handover.py
 tests/test_email_attachments.py
+tests/test_brief_content.py
+tests/test_limits.py
+tests/test_old_values.py
+tests/test_reading_files.py
+tests/test_safety_rules.py
+tests/test_site_fence.py

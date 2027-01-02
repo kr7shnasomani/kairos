@@ -7,7 +7,7 @@ import { Suspense } from "react";
 import { BriefDetail } from "@/components/brief-detail";
 import { BriefInbox } from "@/components/brief-inbox";
 import { RouteSkeleton } from "@/components/route-skeleton";
-import { EmptyState, PageHeader } from "@/components/ui";
+import { EmptyState, PageHeader, ErrorState } from "@/components/ui";
 import { useMe } from "@/components/use-role";
 import { OFFLINE_BRIEFS, getOfflineCopy } from "@/lib/api";
 import type { BriefsResponse } from "@/lib/types";
@@ -28,7 +28,7 @@ function SavedBriefs() {
 
   if (copy.status === "loading") return <RouteSkeleton pathname={live} />;
   if (copy.status === "error") {
-    return <EmptyState message="No briefs are saved on this device for you. Connect to Kairos to open them." action={{ label: "Try again", onClick: copy.retry }} />;
+    return <ErrorState title="No briefs are saved on this device for you" error="Connect to Kairos to open them." onRetry={copy.retry} />;
   }
   const { data } = copy.data;
   if (id) {

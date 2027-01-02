@@ -2,9 +2,8 @@
 
 // Where this asset sits in the plant: its PARENT_OF ancestry and direct children.
 import Link from "next/link";
-import { Button } from "@/components/ui";
+import { ErrorState } from "@/components/ui";
 import { getAssetHierarchy, type HierarchyAsset } from "@/lib/api";
-import { plainError } from "@/lib/utils";
 import { useFetch } from "@/lib/use-fetch";
 import { Skeleton } from "@/components/skeleton";
 import { LinkArrow } from "@/components/icon";
@@ -30,10 +29,7 @@ export function HierarchyPanel({ assetId }: { assetId: string }) {
       <div className="px-4 py-4 text-caption sm:px-5">
         {state.status === "loading" && <div className="space-y-3" aria-hidden="true"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /></div>}
         {state.status === "error" && (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-body text-muted">Could not load the hierarchy. {plainError(state.error)}</p>
-            <Button onClick={state.retry}>Retry</Button>
-          </div>
+          <ErrorState size="row" title="Could not load the hierarchy" error={state.error} onRetry={state.retry} />
         )}
         {state.status === "live" && (() => {
           // Ancestors come back root-first (ordered by depth); render the chain down to this asset.

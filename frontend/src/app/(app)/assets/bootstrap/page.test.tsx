@@ -50,8 +50,8 @@ describe("BootstrapPage", () => {
 
     render(<BootstrapPage />);
 
-    expect(await screen.findByText("Could not load provisional records.")).toBeInTheDocument();
-    expect(await screen.findByText("Could not load alias candidates.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load the provisional records")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load the alias candidates")).toBeInTheDocument();
     expect(screen.queryByText(/pending$/)).not.toBeInTheDocument();
   });
 

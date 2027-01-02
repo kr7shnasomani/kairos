@@ -24,7 +24,7 @@ Lambda, search and the background workers on one EC2 server.
 |---|---|
 | Find the money for the server | Redis Cloud, Elasticsearch, Celery and Temporal stay where they are (owner's decisions), so the server stays too. [When the credit ends and what it costs then](./DEPLOY.md#what-ends-and-when) |
 | Lock the [files on S3](./DATABASE.md#files-on-s3) so nobody can delete one, not even the account's owner | It can never be undone. Lock each vault file as it is stored, not the whole bucket: the holding folder has to empty itself |
-| Correct ten compliance clauses in the live graph | Eight are shown as OISD-117, which is about something else, and two ISO 45001 numbers do not exist. The code is fixed ([Real data](./real-data.md#the-compliance-clauses-were-wrong)); the live clauses still have to be corrected with `scripts/seed_regulations.py` alone, on the owner's yes. Until then the first tab of the Audit Pack shows an error. The landing page still says OISD-117, and that wording is the owner's |
+| Decide the landing page's "OISD-117" wording | The clauses in the app were corrected on 26 December 2026 and now name the Indian refinery safety regulations of 2023 ([Real data](./real-data.md#the-compliance-clauses-were-wrong)). The landing page still says OISD-117, and that wording is the owner's |
 | Apply `db/migrations/020_document_hash_per_plant.sql` | Schema change on the live tables, to adapt for DSQL first. Until then, a file a demo visitor uploads first cannot be uploaded to the real plant (409) |
 | Rotate the Qdrant key | Owner does it later |
 | Run the model check once and keep its result (`make model-gate`), then set `MODEL_GATE_ENFORCE=true` | Writes one row to the live audit log. With no run on record, turning it on holds every new document that names a known asset |
@@ -32,6 +32,7 @@ Lambda, search and the background workers on one EC2 server.
 | Rewrite stored briefs that still have old body text | Writes to the cloud stores |
 | Delete the empty `kairos_knowledge` collection (Qdrant) and `kairos_events` index (Elasticsearch) | Nothing creates, writes or reads them any more. Harmless if left |
 | One short security pass on the Lambda changes only | Owner's call |
+| Decide which job interval stays when two documents of the same level disagree | Today the older one stays, as the page says. The newer one may be what a plant expects (`services/old_values.py` `sides`, `columns.tsx` `winningSide`) |
 
 **Engineering, when there is time.**
 
@@ -39,9 +40,9 @@ Lambda, search and the background workers on one EC2 server.
 |---|---|
 | Raise Pillow when a version fixes CVE-2026-137940, and drop the `--ignore-vuln` in `deps-audit.yml` | None did on 22 December 2026. The fault is in `ImageMath`, which nothing here calls |
 | Move from the synthetic dataset to real data | Owner's call, 25 December 2026: do it soon, synthetic data will not win some competitions. The plan is in [Real data](./real-data.md) (five real sites and one set of manuals, only sources where a credit is enough), approved 26 December. Stage 1, the code fixes, is done, tested, reviewed and pushed on 26 December. Next is stage 2, the downloads. Every download and every load is asked for separately |
+| Store the limits documents set, and raise a conflict when two differ | Stages 1 to 4 of [Facts and conflicts](./facts-plan.md) are built, attacked on a throwaway copy with real databases ([what that found](./facts-plan.md#what-parts-1-to-5-found)), met their [targets](./facts-plan.md#how-we-will-know-it-works) and went live on 2 January 2027. Documents already stored have not been read: that is stage 5, a write to the live stores with its own yes. Next is that stage, before any real plant file is loaded |
 | Re-run the benchmark before quoting it | The figures come from Nemotron 3 Super; a fallback answer now comes from Nemotron 3 Ultra, search now counts a long document once, and the model is now told each source's date and status. It spends model credits |
 | Drop the old web-address form from `vault_storage_path` (`routers/documents.py`) and its four tests | Every row in `documents` now holds an `s3://` address |
-| Run the stack tests | Not run since the access rules, the tables, the files and sign-in changed, because they write to the stores |
 | Leave showcase off-boarding sessions out of `generate_due_questions` (`backend/workers/offboarding.py`) | They spend model calls on demo people |
 | Precompute busy assets in Redis (`ARCHITECTURE.md` §7) | Only when a `PROFILE` on real data shows the need |
 | Send server logs to Grafana | Traces and metrics go there; logs stay on the server |
@@ -83,13 +84,13 @@ Where the build still differs from [`ARCHITECTURE.md`](./ARCHITECTURE.md). A lay
 | 0 Model safety | The model gate can block (`MODEL_GATE_ENFORCE`), but is off until a run is on record. It is run by hand (`make model-gate`) |
 | 1 Identity | The plant asset sync reads a sample file; the bulk import is real |
 | 2 Vault | Access tags come from Kairos's own roles, because there is no plant identity system to read |
-| 3 Perception | The custom drawing parser (Path A) is not trained; the vision model (Path B) is used. No layout model |
-| 4 Graph | Timestamp drift is detected and flagged, never corrected, because there is no live historian. `CAUSED_BY` edges are not written |
+| 3 Perception | The custom drawing parser (Path A) is not trained; the vision model (Path B) is used. No layout model. People and companies are read from the first 2,000 characters only (owner's decision). Corrections to what was read have an API and no screen |
+| 4 Graph | Timestamp drift is detected and flagged, never corrected, because there is no live historian. `CAUSED_BY` edges are not written. Limits are the only values stored as facts, and only for documents read since 2 January 2027 ([plan](./facts-plan.md)) |
 | 5 Plant data | The historian is simulated unless `PI_WEBAPI_BASE_URL` is set, so failure analysis shows its readings as simulated and does not use them. OPC-UA, Honeywell and GraphQL are not written |
 | 6 Quarantine | Items have no assigned owner |
-| 7 Governance | The circuit breaker does not consider how mature a deployment is. |
-| 8 Events | The 30-day alert-volume gate reports and never blocks. Alerts reach a browser that switched them on; an iPhone only when Kairos is on its home screen. No email or text |
-| 10 Attribution | A confirmed failure is recorded but lowers no document's authority |
+| 7 Governance | Two documents that disagree on a limit raise a conflict when they are read. The value conflicts from before 2 January 2027 were loaded by the setup scripts. Instructions in words are not compared. The documents that still use a replaced value are listed on the conflict. A Copilot answer that quotes one of them warns about it; a failure analysis (RCA) and plain search results do not. The circuit breaker does not consider how mature a deployment is |
+| 8 Events | The 30-day alert-volume gate reports and never blocks. Alerts reach a browser that switched them on; an iPhone only when Kairos is on its home screen. No email or text. The full briefs (history, isolation points, past permits, similar failures, alarms) are built. Still missing from them: what the manufacturer changed since the last repair, compliance items with their audit date, live sensor readings, near misses in the same work area, and when an isolation device is next due for inspection. A failure pattern shared between plants shows on a page and alerts nobody |
+| 10 Attribution | A Copilot answer rated "Incorrect" is stored and nothing acts on it. A confirmed failure is recorded but lowers no document's authority |
 | 12 Deployment | Moving between phases is a setting (`KAIROS_PHASE`), not automatic |
 
 What is simulated by design, and how to connect the real system: [`FIXTURES.md`](./FIXTURES.md).
@@ -118,7 +119,6 @@ Reviewed and accepted for a demo of about five users. Look again before a real c
 **Races**
 - Two people acknowledging one brief at the same moment can both succeed (it needs a unique index).
 - The same event arriving twice at the same moment can be stored twice.
-- A change approval that loses a race answers 409 but has already closed the conflict.
 
 **Demo login**
 - A script that keeps signing in can hold all 30 API copies with long AI requests for about 7 minutes an hour, until the shared 120 actions run out. A tighter limit would also stop a room of judges.
@@ -145,6 +145,24 @@ The codes in the `tests/test_sec_*.py` headers (H1, M4, L9 and so on) come from 
 - A fact marked as disputed, in a recheck or by closing a rejected change, cannot be put back from the website. The audit log keeps the status it had.
 - Two plants that use the same work order number share one open interview: the second job is not asked about while the first is open.
 - A document links only to assets it can resolve on the day it is processed, and nothing relinks it later. Load the asset aliases first.
+- One document replaced by two others at the same moment: both requests succeed. Its limits are closed once, but two documents name it as the one they replace.
+- After "both stand" is chosen for a conflict, another document that repeats one of the values opens a new one.
+- A limit whose number shares its unit with another ("150/-29 °C") or has an unknown unit is not read. The document then says that some limits may be missing.
+- A table with its unit in the heading, or in a cell of its own, is not read. The document says that some limits may be missing.
+- A permit brief shows what was known when it was written. If a part of its drawing is rejected afterwards, that brief can still be signed.
+- A permit's "this may be P-101, please check" is asked again on the next permit: the answer is not stored.
+- A tag that two machines share, or that nobody knows, waits in the review queue, but nobody can say there which machine is meant: promoting it is refused, and the same file cannot be uploaded again. No machine gets its limits until a changed document is filed for one.
+- When the Copilot refuses a safety question, a document about another machine can stand above the right one, because sources are sorted by authority level first.
+- A permit sent again with the same event number after its drawing was replaced gets its old brief back, which cannot be signed. Send it with a new event number.
+- While the service that reads scans is down, scans can hold all four document workers, and other uploads wait.
+- A tag that both showcase sites use cannot be flagged by the tag, only by the id.
+- Two machines can be registered as each other's parent.
+- The newest permit goes by our clock. A late copy of an older version becomes the current one.
+- One engineer alone can reject a part of a drawing that another engineer confirmed.
+- "PTW 1234" and "PTW-1234" are two permits. Capitals and the kind of dash make no difference, a space or a slash does.
+- If replacing a document stops after its limits are closed, another document can take its place without a new approval. The approval covered closing those limits.
+- Two people who press "read the form" at the same moment get every field twice in the review queue.
+- When the embedding service limits or does not answer us, a failure analysis (RCA) stops with "try again", and a search uses the words and the graph only.
 
 ---
 

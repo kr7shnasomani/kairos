@@ -32,6 +32,15 @@ describe("promote", () => {
     demo = true;
     expect(offered()).toEqual(["L4", "L5"]);
   });
+
+  it("asks for a kind of link, except for a limit, which is promoted as that limit", () => {
+    offered();
+    expect(screen.getByLabelText("Relationship type")).toBeInTheDocument();
+    cleanup();
+    render(<ActionModals item={{ ...flag, session_context: { limit: { parameter: "SET_PRESSURE", value: "18 barg" } } }} mode="promote" busy={false} onClose={vi.fn()} run={vi.fn()} />);
+    expect(screen.queryByLabelText("Relationship type")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm promote" })).toBeEnabled();
+  });
 });
 
 describe("resolve deviation", () => {

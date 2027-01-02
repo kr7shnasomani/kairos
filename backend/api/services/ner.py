@@ -9,7 +9,8 @@ import json
 import os
 import re
 from collections import Counter
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 import httpx
 import structlog
@@ -19,6 +20,7 @@ from api.services.model_providers import nim_no_thinking
 from api.services.tags import names_in, shaped_tags
 
 log = structlog.get_logger(__name__)
+_T = TypeVar("_T")
 
 # Entities the model returns without a usable score. Below the 0.7 quarantine threshold on purpose:
 # a missing or garbled score must send the entity to review, not into the graph.
@@ -32,6 +34,7 @@ _NIM_NER_CONCURRENCY = 4
 # Transient NIM failures (timeout / 5xx) get 3 attempts, backing off 2 s then 4 s.
 _NIM_NER_ATTEMPTS = 3
 _NIM_NER_BACKOFF_S = 2.0
+_NIM_BUSY_BACKOFF_S = 20.0  # then 40 s: the count of calls a minute has started again by then
 # Characters of a document sent to NER, and the chunk size they are split into (see _extract_via_nim).
 NER_TEXT_BUDGET = 2000
 _NER_CHUNK_CHARS = 700
@@ -229,20 +232,26 @@ class NERService:
         return _merge_chunk_results(succeeded, failed_chunks=len(chunks) - len(succeeded))
 
     async def _extract_chunk_via_nim(self, text: str) -> dict[str, Any] | None:
-        # Retry transient failures: a timeout, or a 5xx from the hosted endpoint. A miss drops the
+        return await self._retrying(lambda: self._nim_request(text))
+
+    @staticmethod
+    async def _retrying(call: Callable[[], Awaitable[_T]]) -> _T | None:
+        # Retry transient failures: a timeout, a lost connection, or a 5xx from the hosted endpoint. A miss drops the
         # document to regex (ASSET_TAG only — no people, organisations or relationships). Timeouts cost
         # 2 of 21 documents on one reload; on 2026-09-13 a burst of 500s cost 17 of 18. A 4xx is a
-        # request problem, not load, and fails straight to the fallback.
+        # request problem, not load, and fails straight to the fallback, except 429: the free tier counts
+        # calls a minute, and 96 of 139 were refused when the dataset was read in one go (2026-12-31).
         for attempt in range(1, _NIM_NER_ATTEMPTS + 1):
             try:
-                return await self._nim_request(text)
-            except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
-                transient = isinstance(exc, httpx.TimeoutException) or exc.response.status_code >= 500
+                return await call()
+            except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                refused = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+                transient = isinstance(exc, httpx.TransportError) or refused or exc.response.status_code >= 500
                 log.warning("ner.nim_failed", error=str(exc), exc_type=type(exc).__name__, attempt=attempt)
                 if not transient:
                     return None
                 if attempt < _NIM_NER_ATTEMPTS:
-                    await asyncio.sleep(_NIM_NER_BACKOFF_S * attempt)
+                    await asyncio.sleep((_NIM_BUSY_BACKOFF_S if refused else _NIM_NER_BACKOFF_S) * attempt)
             except Exception as exc:
                 # exc_type matters: httpx timeout exceptions stringify to "", so this logged a bare
                 # `ner.nim_failed error=` and the 30 s cap above went undiagnosed for weeks.
@@ -251,6 +260,9 @@ class NERService:
         return None
 
     async def _nim_request(self, text: str) -> dict[str, Any] | None:
+        return self._parse_response(await self._nim_chat(_NER_PROMPT.format(text=text[:2000])), source="nim")
+
+    async def _nim_chat(self, prompt: str) -> str:
         client = shared_client(self._timeout)
         async with _nim_slot():
             resp = await client.post(
@@ -258,36 +270,43 @@ class NERService:
                 headers={"Authorization": f"Bearer {self._nim_key}"},
                 json={
                     "model": self._nim_model,
-                    "messages": [{"role": "user", "content": _NER_PROMPT.format(text=text[:2000])}],
-                    "max_tokens": 1024,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": 4096,  # a table of limits is a long reply, and one cut short loses its end
                     "temperature": 0.0,
                     **nim_no_thinking(),
                 },
                 timeout=self._timeout,
             )
         resp.raise_for_status()
-        content = resp.json()["choices"][0]["message"]["content"].strip()
-        return self._parse_response(content, source="nim")
+        return resp.json()["choices"][0]["message"]["content"].strip()
 
     async def _extract_via_ollama(self, text: str) -> dict[str, Any] | None:
+        content = await self._ollama_chat(_NER_PROMPT.format(text=text[:2000]))
+        return self._parse_response(content, source="ollama") if content is not None else None
+
+    async def _ollama_chat(self, prompt: str) -> str | None:
         try:
             client = shared_client(self._timeout)
             resp = await client.post(
                 f"{self._ollama_url}/api/chat",
                 json={
                     "model": self._ollama_ner_model,
-                    "messages": [{"role": "user", "content": _NER_PROMPT.format(text=text[:2000])}],
+                    "messages": [{"role": "user", "content": prompt}],
                     "stream": False,
                     "options": {"temperature": 0.0},
                 },
                 timeout=self._timeout,
             )
             resp.raise_for_status()
-            content = resp.json()["message"]["content"].strip()
-            return self._parse_response(content, source="ollama")
+            return resp.json()["message"]["content"].strip()
         except Exception as exc:
             log.warning("ner.ollama_failed", error=str(exc), exc_type=type(exc).__name__)
             return None
+
+    async def ask(self, prompt: str) -> str | None:
+        """The extraction model's reply to `prompt`, or None when no model answered."""
+        reply = await self._retrying(lambda: self._nim_chat(prompt)) if self._nim_key else None
+        return await self._ollama_chat(prompt) if reply is None and self._ollama_url else reply
 
     @staticmethod
     def _entity_confidence(raw: Any) -> float:

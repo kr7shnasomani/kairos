@@ -1,5 +1,6 @@
 "use client";
 
+import { ErrorState } from "@/components/ui";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, ViewTransition } from "react";
@@ -623,21 +624,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
           {unreachable ? (
             <main id="main" className="grid min-w-0 flex-1 place-items-center px-5">
-              <div role="alert" className="max-w-md border border-line bg-surface px-6 py-10 text-center">
-                <h1 ref={unreachableHeading} tabIndex={-1} className="text-title font-semibold text-ink outline-none">Server Unavailable</h1>
-                <p className="mt-2 text-body text-muted">
-                  You are still signed in, but Kairos could not load your profile: the server did not answer, or answered with an error. Retry in a moment.
-                </p>
-                <Button
-                  variant="primary"
-                  className="mt-5"
-                  disabled={retrying}
-                  aria-busy={retrying}
-                  onClick={() => { setRetrying(true); window.location.reload(); }}
-                >
-                  {retrying ? "Retrying" : "Retry"}
-                </Button>
-              </div>
+              <ErrorState
+                className="w-full max-w-lg"
+                as="h1"
+                headingRef={unreachableHeading}
+                title="Server Unavailable"
+                error="You are still signed in, but Kairos could not load your profile: the server did not answer, or answered with an error. Retry in a moment."
+                onRetry={() => { setRetrying(true); window.location.reload(); }}
+                busy={retrying}
+              />
             </main>
           ) : (
             <main id="main" className="flex min-w-0 flex-1 flex-col overflow-x-clip" aria-busy="true">

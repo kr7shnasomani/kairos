@@ -23,7 +23,7 @@ What each store holds, and the rules for writing to it. Types and defaults are i
 | `Event` | `event_id` | A work order, alarm, permit or similar | `event_type`, `occurred_at`, `asset_id` |
 | `Person` | `person_id` | A named person | `name` |
 | `Organisation` | `org_id` | A company or body | `name` |
-| `Concept` | `concept_id` | A finding, a drawing element (`<document>:<element>`), or a regulation clause (`type: 'Regulation'`) | For a clause, see below |
+| `Concept` | `concept_id` | A finding, a drawing element (`<document>:<element>`), a limit (`LIMIT-MAX_OPERATING_PRESSURE`, `type: 'Limit'`), or a regulation clause (`type: 'Regulation'`) | For a clause, see below |
 
 There are three kinds of link:
 
@@ -48,6 +48,17 @@ Neo4j drops a property that is null without saying so, and the fact then disappe
 - Use `MERGE` on the id, so a retry never makes a second copy.
 - Never delete a fact. Close it with `close_validity_window`, which sets `valid_to`.
 - A query about the present keeps facts whose `valid_to` is in the future. One about a past date also needs `valid_from` on or before it. Filter on `authority_level` before walking further.
+- A fact that puts a part on a drawing (`CONTAINS_TOPOLOGY_ELEMENT`) keeps `was_verified` once an engineer has confirmed it, also when it is rejected later.
+
+### Limits
+
+A limit is a `KNOWLEDGE_EDGE` from the equipment to the `Concept` of that limit, and its `relationship_type` is the limit (`MAX_OPERATING_PRESSURE`, `STROKE_TEST_INTERVAL`). It never points at the document, or it would count as one more document linked to the equipment. `document_id` still says who gives it. [How limits are read and compared](./BACKEND.md#limits-and-conflicts).
+
+| Property, beside the six | Meaning |
+|---|---|
+| `value` | As printed, for example `16.2 bar`. Only limits have one |
+| `quote` | The sentence it came from |
+| `restated` | True when the document repeats a limit and does not set it, such as an inspection report |
 
 ### Regulation clauses
 
@@ -83,10 +94,10 @@ The database is named after the instance, not `neo4j`. Always open a session wit
 **`assets`**: The equipment register. `identity_confirmed` turns true when a person confirms it.
 `asset_id` (key), `tag_number`, `name`, `equipment_class`, `criticality` (safety_critical, critical, non_critical), `site_id`, `facility_id`, `parent_asset_id`, `eam_source`, `identity_confirmed`, `identity_confirmed_by`, `identity_confirmed_at`, `status` (active, decommissioned, under_review), `created_at`, `updated_at`
 
-**`asset_alias_map`**: Other names for a tag. Only a `confirmed` one is used to look up equipment.
+**`asset_alias_map`**: Other names for a tag. Only a `confirmed` one is used to look up equipment. Registering equipment files the plant's own spelling here, confirmed by whoever registered it, when its signs cannot be in an id: "P-101 A/B" gets the id `P-101_A_B` and is still found as "P-101 A/B" (`services/asset_register.py`). A name can mean one asset only, so a second plant's same tag is stored and the reply says that the name was taken. At that plant its own `tag_number` is used instead ([rule](./BACKEND.md#briefs)).
 `id` (key), `canonical_asset_id`, `alias`, `alias_source`, `confidence`, `confirmed`, `confirmed_by`, `created_at`
 
-**`documents`**: One row per stored file. `sha256_hash` stops a second copy, `version_chain` points at the document that replaced this one, `occurred_at` is the document's own date, and `access_tags` holds its site.
+**`documents`**: One row per stored file. `sha256_hash` stops a second copy, `version_chain` points at the document that replaced this one, `occurred_at` is the document's own date, and `access_tags` holds its site: that of the equipment it was filed for, else the uploader's. When it has none, the site of its linked equipment counts, if that is one site.
 `document_id` (key), `sha256_hash`, `file_name`, `file_size_bytes`, `mime_type`, `document_type`, `authority_level`, `source_system`, `vault_url`, `status` (active, superseded, archived, disputed), `version_chain`, `occurred_at`, `ingested_at`, `ingested_by`, `access_tags`
 
 **`document_asset_links`**: Which documents are about which equipment.
@@ -104,13 +115,13 @@ The database is named after the instance, not `neo4j`. Always open a session wit
 **`brief_feedback`**: What people said about a brief.
 `id` (key), `brief_id`, `rating` (accurate, missing_context, incorrect), `notes`, `submitted_by`, `submitted_at`
 
-**`knowledge_conflicts`**: Two documents that disagree. `source_a` and `source_b` hold the document and its value.
+**`knowledge_conflicts`**: Two documents that disagree. `source_a` holds the value in force and `source_b` the change: each with its fact (`edge_id`), document, value and sentence. The `conflict_id` is made from both facts, so filing it again finds the first.
 `conflict_id` (key), `track` (administrative, engineering), `asset_id`, `parameter`, `source_a`, `source_b`, `authority_a`, `authority_b`, `severity`, `status` (open, pending_moc, resolved), `sla_deadline`, `escalated_at`, `escalated_to`, `resolved_by`, `resolved_at`, `created_at`
 
-**`quarantine_items`**: Everything waiting for a person. `asset_id` is null when the equipment is unknown. Due in 5 days unless `sla_due_at` says otherwise.
+**`quarantine_items`**: Everything waiting for a person. `asset_id` is null when the equipment is unknown. Due in 5 days unless `sla_due_at` says otherwise. An item without equipment keeps its site in `session_context.site_id`.
 `item_id` (key), `asset_id`, `content`, `input_type` (field_observation, voice_note, elicitation_response, deviation_flag, offboarding_response), `submitted_by`, `submitted_at`, `reviewer_id`, `review_status` (pending, promoted, disputed, archived), `reviewed_at`, `work_order_id`, `session_context`, `sla_due_at`, `escalated_at`
 
-**`moc_items`**: Changes waiting for approval. `draft` is the proposed wording.
+**`moc_items`**: Changes waiting for approval. `draft` is the proposed wording. For a document to be replaced, `conflicting_sources` also holds a mark of the limits and conflicts it was asked for (`limits`): once they change, the approval is spent.
 `moc_id` (key), `conflict_id`, `asset_id`, `description`, `conflicting_sources`, `blast_radius`, `status` (draft, pending_approval, approved, rejected), `approved_by`, `approved_at`, `webhook_received_at`, `created_at`, `draft`, `draft_generated_at`, `draft_generated_by`
 
 **`audit_log`**: Who did what. Rows are only ever added.
@@ -161,7 +172,7 @@ The original files are on S3. [`tools/vault_bucket.sh`](../tools/vault_bucket.sh
 
 - **`DSQL_ENDPOINT`** is the cluster's address. A development machine uses the same tables as the live site, as `DSQL_USER=admin` with your own AWS sign-in ([INFRA.md](./INFRA.md#start)).
 - **How.** The code asks with PostgREST's query builder (`db.table(...)`). `api/dsql.py` runs each question as one SQL statement, with PostgREST's answers and error codes and a limit of 1,000 rows a page.
-- **A call it does not know is refused** with `KAIROS_UNSUPPORTED`, never guessed. If you use a new client feature (a join inside `select`, text search, `head=True`), add it there and to `tests/test_dsql.py`.
+- **A call it does not know is refused** with `KAIROS_UNSUPPORTED`, never guessed. If you use a new client feature (a join inside `select`, text search, `head=True`), add it there and to `tests/test_dsql.py`. Two filters are ours, `asset_elsewhere` and `document_elsewhere`: the equipment or document a column names belongs to another plant.
 - **Two people changing one row** at the same moment: DSQL refuses the second, and the layer runs it again, up to 6 times. A save that was cut off midway is not repeated, because it may have gone through.
 - **No stored password.** Lambda and the server sign in with their AWS role (`dsql:DbConnect`), as the database login `kairos`. It can read and add rows anywhere, change anything but the audit log, and delete only a rejected equipment alias. Your own AWS sign-in connects as `admin` (`DSQL_USER=admin`), which the scripts that load, reset or purge data need.
 - **The tables and the `kairos` login** come from `make init-dsql`. It reads `db/schema.sql` and rewrites what DSQL does not have: lists become JSON, and indexes are built in the background. A program started before a new column was added has to be restarted to see it.

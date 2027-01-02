@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AssetDetailPage from "./page";
 
@@ -80,7 +80,7 @@ describe("AssetDetailPage", () => {
 
     render(await AssetDetailPage({ params: Promise.resolve({ id: "P-207" }) }));
 
-    expect(screen.getByText(/Knowledge for this asset could not be loaded/)).toBeInTheDocument();
+    expect(screen.getByText("Could not load the knowledge for this asset")).toBeInTheDocument();
     expect(screen.getByText("Aliases could not be loaded")).toBeInTheDocument();
     expect(screen.queryByText(/Nothing is linked to this asset yet/)).not.toBeInTheDocument();
   });
@@ -107,6 +107,49 @@ describe("AssetDetailPage", () => {
 
     expect(await screen.findByText("Seal datasheet")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Seal datasheet" })).not.toBeInTheDocument();
+  });
+
+  const limit = (over: object, value: Partial<{ value: string; restated: boolean; differs: boolean }> = {}) => ({
+    claim: "Max operating pressure", relationshipLabel: "Max operating pressure", relationship: "MAX_OPERATING_PRESSURE",
+    authority_level: 3, verification: "unverified", source_doc: "DOC-2", ...over,
+    limit: { value: "18.5 bar", restated: false, differs: false, ...value },
+  });
+
+  it("shows limits in a section of their own, disagreements first, and leaves them out of the facts", async () => {
+    mocks.getAssetDetail.mockResolvedValue({ ...withDocs, data: { ...withDocs.data, knowledge: [
+      ...withDocs.data.knowledge,
+      limit({ relationshipLabel: "Design pressure" }, { value: "24 barg" }),
+      limit({ source_doc: "DOC-9" }, { restated: true }),
+      limit({}, { value: "16.2 bar", differs: true }),
+    ] } });
+
+    render(await AssetDetailPage({ params: Promise.resolve({ id: "P-207" }) }));
+
+    const rows = within(screen.getByTestId("asset-limits")).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent("Max operating pressure16.2 bar");
+    expect(rows[0]).toHaveTextContent("Sources disagree");
+    expect(rows[0]).not.toHaveTextContent("Unverified");
+    // The title of a linked document when there is one, else its id.
+    expect(await within(rows[0]).findByRole("link", { name: "Seal datasheet" })).toHaveAttribute("href", "/documents/DOC-2");
+    expect(rows[1]).toHaveTextContent("Design pressure24 barg");
+    expect(rows[2]).toHaveTextContent("Repeated by a report");
+    expect(rows[2]).toHaveTextContent("DOC-9");
+    expect(screen.getByText("1 fact, 1 document")).toBeInTheDocument();
+  });
+
+  it("caps a long list of limits, and has no section without one", async () => {
+    mocks.getAssetDetail.mockResolvedValue({ ...withDocs, data: { ...withDocs.data, knowledge: Array.from({ length: 8 }, (_, i) => limit({}, { value: `${i} bar` })) } });
+    render(await AssetDetailPage({ params: Promise.resolve({ id: "P-207" }) }));
+    const panel = screen.getByTestId("asset-limits");
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(6);
+    fireEvent.click(within(panel).getByRole("button", { name: "Show all 8" }));
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(8);
+    cleanup();
+
+    mocks.getAssetDetail.mockResolvedValue(withDocs);
+    render(await AssetDetailPage({ params: Promise.resolve({ id: "P-207" }) }));
+    expect(screen.queryByTestId("asset-limits")).not.toBeInTheDocument();
   });
 
   it("names a fact's relationship and links its source for a role that can open it", async () => {

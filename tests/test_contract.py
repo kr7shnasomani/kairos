@@ -63,10 +63,11 @@ async def test_offboarding_list_shape(admin_client):
 async def test_blast_radius_and_topology_shape(admin_client):
     # Needs a pid_drawing document; skip cleanly if the golden dataset isn't loaded.
     docs = (await admin_client.get("/documents/?limit=50")).json().get("items", [])
-    pid = next((d for d in docs if d.get("document_type") == "pid_drawing"), None)
-    if pid is None:
+    drawings = [d["document_id"] for d in docs if d.get("document_type") == "pid_drawing"]
+    read = [d for d in drawings if (await admin_client.get(f"/documents/{d}/topology")).status_code == 200]
+    if not read:
         pytest.skip("no pid_drawing document loaded")
-    doc_id = pid["document_id"]
+    doc_id = read[0]
 
     blast = (await admin_client.get(f"/governance/blast-radius/{doc_id}")).json()
     assert "affected_count" in blast

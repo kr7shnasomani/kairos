@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 import structlog
+from fastapi import HTTPException
 
 from api.dsql import every_row
 from api.models.document import SearchResult
@@ -55,6 +56,8 @@ def expand_query_aliases(query: str, aliases: list[dict[str, str]]) -> str:
 
 
 class SearchService:
+    site_id: str | None = None
+
     def __init__(
         self,
         graph: GraphService,
@@ -62,7 +65,10 @@ class SearchService:
         engine: SearchEngineService,
         llm: LLMService,
         db: Any = None,
+        site_id: str | None = None,
     ):
+        """`site_id` is the plant of the person who asks: two plants both have a P-101, and they mean their own."""
+        self.site_id = site_id
         self.graph = graph
         self.vector = vector
         self.engine = engine
@@ -231,6 +237,10 @@ class SearchService:
             limit,
             asset_id=asset_id,
         )
+        # "Nothing found" is only true when both text searches looked. shortcut: with one of them down and hits from
+        # the other, the answer does not say that it is incomplete, until the pages have a place for it.
+        if not results and (failed := [g for g in gathered[:2] if isinstance(g, Exception)]):
+            raise HTTPException(503, "Search is not available right now, so nothing could be looked up. Try again in a minute.") from failed[0]
         # The indexes carry the document id as the title, so a cited source read "DOC-KUXNJRUQYXYQ".
         # The vault file name is already in hand from the artifact lookup above — no extra query.
         # Status and date come from the same row: the index copy of either can be stale or missing.
@@ -297,19 +307,31 @@ class SearchService:
             return []
         fetched_at, rows = _alias_cache
         if time.monotonic() - fetched_at < _ALIAS_TTL_SECONDS:
-            return rows
+            return self._at_my_plant(rows)
         try:
             named, assets = await asyncio.gather(
                 asyncio.to_thread(every_row, self.db.table("asset_alias_map").select("alias, canonical_asset_id")
                                   .eq("confirmed", True).order("alias")),
-                asyncio.to_thread(every_row, self.db.table("assets").select("asset_id").order("asset_id")),
+                asyncio.to_thread(every_row, self.db.table("assets").select("asset_id, site_id, tag_number").order("asset_id")),
             )
-            rows = named + [{"alias": a["asset_id"], "canonical_asset_id": a["asset_id"]} for a in assets]
+            rows = named + [{"alias": a["asset_id"], "canonical_asset_id": a["asset_id"]} for a in assets] + [
+                {"alias": a["tag_number"], "canonical_asset_id": a["asset_id"], "site_id": a["site_id"]} for a in assets if a.get("tag_number") and a.get("site_id")]
         except Exception as exc:  # noqa: BLE001 — search must still answer without aliases
             log.warning("search.alias_lookup_failed", error=str(exc))
-            return rows
+            return self._at_my_plant(rows)
         _alias_cache = (time.monotonic(), rows)
-        return rows
+        return self._at_my_plant(rows)
+
+    def _at_my_plant(self, rows: list[dict[str, str]]) -> list[dict[str, str]]:
+        """The register with the tags of the asker's own plant before any other meaning of the same name. A tag that two
+        machines of one plant carry stays a name of equipment and means neither: the limit of the first was the answer for both."""
+        carried: dict[tuple[str, str], set[str]] = {}
+        for r in rows:
+            if r.get("site_id") and self.site_id in (None, r["site_id"]):
+                carried.setdefault((r["site_id"], r["alias"].upper()), set()).add(r["canonical_asset_id"])
+        own = {tag: tag if len(ids) > 1 else next(iter(ids)) for (_, tag), ids in carried.items() if self.site_id or len(ids) > 1}
+        return [{"alias": tag, "canonical_asset_id": asset} for tag, asset in own.items()] + [
+            r for r in rows if not r.get("site_id") and r["alias"].upper() not in own]
 
     def _fuse(
         self, ranked_lists: list[list[SearchResult]], limit: int, asset_id: str | None = None

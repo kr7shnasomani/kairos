@@ -97,7 +97,7 @@ describe("GovernancePage", () => {
   it("shows no counts and offers a retry when the live counts fail", async () => {
     mocks.fail = true;
     render(<GovernancePage />);
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Live counts are unavailable."));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not load the live counts"));
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.getByTestId("governance-surface-conflicts")).toHaveTextContent("Review conflicts");
     expect(screen.getByTestId("governance-surface-conflicts")).not.toHaveTextContent(/\d/);

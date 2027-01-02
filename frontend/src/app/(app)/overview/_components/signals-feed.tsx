@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ListSkeleton } from "@/components/skeleton";
-import { Button, Sparkline, StatusBadge } from "@/components/ui";
+import { Sparkline, StatusBadge, ErrorState } from "@/components/ui";
 import { label } from "@/lib/labels";
 import { fmtRelTime } from "@/lib/format";
 import type { EventPriority, OperationalEvent } from "@/lib/types";
@@ -48,10 +48,7 @@ export function SignalsFeed({
         {loading ? (
           <div className="p-3"><ListSkeleton rows={5} /></div>
         ) : onRetry ? (
-          <div className="flex flex-wrap items-center gap-3 p-3">
-            <p className="text-body text-ink">Couldn&apos;t load recent events.</p>
-            <Button onClick={onRetry}>Retry</Button>
-          </div>
+          <ErrorState size="panel" className="h-full" title="Could not load the recent events" onRetry={onRetry} />
         ) : rows.length === 0 ? (
           <p className="px-3 py-4 text-caption text-muted">No recent events.</p>
         ) : (

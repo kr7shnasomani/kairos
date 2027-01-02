@@ -17,7 +17,7 @@ import type { TopologyNode } from "@/lib/types";
 import { useFetch } from "@/lib/use-fetch";
 import { CanvasGrid, useCanvasTokens } from "@/lib/graph-theme";
 import { RESOLVE_ROLES, useRole, visibleTo } from "@/components/use-role";
-import { Button, EmptyState, PageHeader, BackLink } from "@/components/ui";
+import { Button, EmptyState, PageHeader, BackLink, ErrorState } from "@/components/ui";
 import { Panel } from "@/components/ui-card";
 import { nodeTypes, edgeTypes, nodeVar } from "./_components/topo-node";
 import { NodeDetail, TopoLegend } from "./_components/topo-panels";
@@ -126,15 +126,10 @@ function TopologyPageInner() {
               <Spinner label="Loading the topology" className="size-8" />
             </div>
           ) : state.status === "error" ? (
-            <div data-testid="topology-error" className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center">
-              {isNotFound(state.error) ? (
-                <EmptyState message="No P&ID topology for this document. Only documents ingested as P&ID drawings have one." />
-              ) : (
-                <>
-                  <p role="alert" className="text-body text-muted">Couldn&apos;t load the topology. {state.error.message}</p>
-                  <Button variant="ghost" onClick={state.retry}>Retry</Button>
-                </>
-              )}
+            <div data-testid="topology-error" className="flex h-full flex-col items-center justify-center p-4">
+              {isNotFound(state.error)
+                ? <EmptyState message="No P&ID topology for this document. Only documents ingested as P&ID drawings have one." />
+                : <ErrorState size="panel" title="Could not load the topology" error={state.error} onRetry={state.retry} />}
             </div>
           ) : !topo || topo.nodes.length === 0 ? (
             <div className="flex h-full items-center justify-center p-4"><EmptyState message="No topology extracted from this document yet." /></div>

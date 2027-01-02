@@ -6,7 +6,7 @@
 // Colors are passed as `var(--token)` strings: SVG presentation attributes
 // resolve CSS custom properties live, so both palettes work with no JS resync.
 import { Skeleton } from "@/components/skeleton";
-import { Button } from "@/components/ui";
+import { ErrorState } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
 import { ChartTooltip } from "@/components/charts/chart-tooltip";
@@ -136,14 +136,7 @@ export function ChartCard({
           {loading ? (
             <Skeleton className="h-full w-full" />
           ) : error ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2">
-              <p className="text-caption text-muted">{typeof error === "string" ? error : "Couldn't load this chart."}</p>
-              {onRetry && (
-                <Button variant="ghost" className="h-7 px-2.5 text-caption" onClick={onRetry}>
-                  Retry
-                </Button>
-              )}
-            </div>
+            <ErrorState size="panel" className="h-full" title={typeof error === "string" ? error : "Could not load this chart"} onRetry={onRetry} />
           ) : empty ? (
             <p className="grid h-full place-items-center text-caption text-muted">{empty}</p>
           ) : (

@@ -60,6 +60,33 @@ describe("ExtractionPanel", () => {
     else expect(screen.queryByTestId("read-in-part")).not.toBeInTheDocument();
   });
 
+  it.each([true, false, undefined])("says when the limits were not read (%s)", async (limits_unread) => {
+    mocks.getDocumentExtraction.mockResolvedValue({
+      source: "live",
+      data: {
+        document_id: "DOC-1", extraction_model: "x", graph_edges_created: 1, extraction_path: "native", handwriting_suspect: false, review_items: [], limits_unread,
+        entities: [{ entity_type: "limit", value: "HE-301, max operating pressure 18.5 bar", confidence: 0.9, linked_asset_id: "HE-301", requires_review: true }],
+      },
+    });
+    render(<ExtractionPanel documentId="DOC-1" />);
+
+    expect(await screen.findByText("Limit")).toBeInTheDocument();
+    if (limits_unread) expect(screen.getByTestId("limits-unread")).toHaveTextContent("Upload the same file again to retry.");
+    else expect(screen.queryByTestId("limits-unread")).not.toBeInTheDocument();
+  });
+
+  it.each(["The pictures on page 2 were not read.", null])("names the parts of a file that were not read (%s)", async (not_read) => {
+    mocks.getDocumentExtraction.mockResolvedValue({
+      source: "live",
+      data: { document_id: "DOC-1", extraction_model: "x", graph_edges_created: 1, extraction_path: "pdf", handwriting_suspect: false, review_items: [], entities: [], not_read },
+    });
+    render(<ExtractionPanel documentId="DOC-1" />);
+
+    await screen.findByText("Extraction found no entities in this document.");
+    if (not_read) expect(screen.getByTestId("not-read")).toHaveTextContent(not_read);
+    else expect(screen.queryByTestId("not-read")).not.toBeInTheDocument();
+  });
+
   it("is honest when nothing was linked", async () => {
     mocks.getDocumentExtraction.mockResolvedValue({
       source: "live",

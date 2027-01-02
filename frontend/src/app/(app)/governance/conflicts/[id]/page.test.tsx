@@ -21,7 +21,7 @@ function conflict(over: Record<string, unknown> = {}) {
   return {
     conflict_id: "c-1", track: "administrative", asset_id: "HE-301", parameter: "max_operating_pressure",
     source_a: { document_id: "DOC-OEM", value: "18.5 bar", source: "OEM manual", authority_level: 1 },
-    source_b: { document_id: "DOC-LOG", value: "16.2 bar", authority_level: 4, confidence: 0.8 },
+    source_b: { document_id: "DOC-LOG", value: "16.2 bar", quote: "The limit is lowered to 16.2 bar.", authority_level: 4, confidence: 0.8 },
     authority_a: 1, authority_b: 4, severity: "major", status: "open",
     sla_due_at: new Date(Date.now() + 48 * 3_600_000).toISOString(), is_overdue: false,
     created_at: new Date().toISOString(), ...over,
@@ -41,10 +41,42 @@ describe("ConflictDetailPage", () => {
 
     expect(await screen.findByText("18.5 bar")).toBeInTheDocument();
     expect(screen.getByText("16.2 bar")).toBeInTheDocument();
+    expect(screen.getByText("The limit is lowered to 16.2 bar.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "DOC-OEM" })).toHaveAttribute("href", "/documents/DOC-OEM");
     expect(screen.getByRole("link", { name: "HE-301" })).toHaveAttribute("href", "/assets/HE-301");
     expect(screen.getByText("Blast radius DOC-OEM")).toBeInTheDocument();
     expect(mocks.getConflictDetail).toHaveBeenCalledWith("c-1");
+  });
+
+  it("names the other documents that give the same value", async () => {
+    const also = Array.from({ length: 6 }, (_, i) => ({ document_id: `DOC-${i}`, file_name: `sop_${i}.pdf` }));
+    mocks.getConflictDetail.mockResolvedValue({ data: conflict({ source_a: { document_id: "DOC-OEM", value: "18.5 bar", also }, source_b: { document_id: "DOC-LOG", value: "16.2 bar", also: [] } }), source: "live" });
+    render(<ConflictDetailPage />);
+
+    expect(await screen.findByText(/^Also stated by/)).toHaveTextContent("Also stated by sop_0.pdf, sop_1.pdf, sop_2.pdf, sop_3.pdf, sop_4.pdf and 1 more");
+    expect(screen.getByRole("link", { name: "sop_0.pdf" })).toHaveAttribute("href", "/documents/DOC-0");
+  });
+
+  it("lists the documents that still give the old value, the first six until asked", async () => {
+    const documents = Array.from({ length: 7 }, (_, i) => ({ document_id: `DOC-${i}`, file_name: `sop_${i}.pdf`, document_type: "procedure", quote: `Limit ${i} is 18.5 bar` }));
+    mocks.getConflictDetail.mockResolvedValue({ data: conflict({ still_stated: { value: "18.5 bar", documents, unread: ["scan.pdf"] } }), source: "live" });
+    render(<ConflictDetailPage />);
+
+    expect(await screen.findByRole("link", { name: "sop_0.pdf" })).toHaveAttribute("href", "/documents/DOC-0");
+    expect(screen.getByText("Limit 0 is 18.5 bar")).toBeInTheDocument();
+    expect(screen.getByText(/holds no text for scan.pdf/)).toBeInTheDocument();
+    expect(screen.queryByText("sop_6.pdf")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 7" }));
+    expect(screen.getByText("sop_6.pdf")).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ documents: null, unread: [] }, /Couldn't check the documents/],
+    [{ documents: [], unread: [] }, "No current document still gives 18.5 bar."],
+  ])("tells a failed check from an empty list", async (over, said) => {
+    mocks.getConflictDetail.mockResolvedValue({ data: conflict({ still_stated: { value: "18.5 bar", ...over } }), source: "live" });
+    render(<ConflictDetailPage />);
+    expect(await screen.findByText(said)).toBeInTheDocument();
   });
 
   it("resolves an administrative conflict with the note", async () => {
@@ -84,6 +116,12 @@ describe("ConflictDetailPage", () => {
     expect(await screen.findByText("Resolved. The old value stands.")).toBeInTheDocument();
   });
 
+  it("says that both limits stand when the two sides are different limits", async () => {
+    mocks.getConflictDetail.mockResolvedValue({ data: conflict({ conflict_id: "c-3", track: "engineering", both_can_stand: true }), source: "live" });
+    render(<ConflictDetailPage />);
+    expect(await screen.findByText(/record that both limits stand/)).toBeInTheDocument();
+  });
+
   it("does not offer resolution to a role that cannot resolve", async () => {
     mocks.role = "field_worker";
     mocks.getConflictDetail.mockResolvedValue({ data: conflict(), source: "live" });
@@ -113,7 +151,7 @@ describe("ConflictDetailPage", () => {
     mocks.getConflictDetail.mockRejectedValue(new Error("HTTP 500"));
     render(<ConflictDetailPage />);
 
-    expect(await screen.findByText("Couldn't load this conflict.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load this conflict")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 });

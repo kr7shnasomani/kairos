@@ -104,7 +104,7 @@ describe("AuditPackPage", () => {
 
     render(<AuditPackPage />);
 
-    expect(await screen.findByText("Could not assemble the audit pack.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not assemble the audit pack")).toBeInTheDocument();
     expect(screen.queryByTestId("audit-pack-summary")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Print / export PDF" })).not.toBeInTheDocument();
   });

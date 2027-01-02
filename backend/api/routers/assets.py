@@ -4,7 +4,7 @@ Manages canonical asset identities, alias resolution, and the asset hierarchy.
 """
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import shortuuid
@@ -22,14 +22,16 @@ from api.dependencies import (
     require_role,
     site_scope,
 )
-from api.models.asset import AssetBulkImport, AssetCreate
-from api.services import tenant
+from api.models.asset import AssetBulkImport, AssetCreate, AssetImportRow, UnreadableRow
+from api.services import asset_register, tenant
 from api.services.compliance import compliance_gap_counts
 from api.services.corpus import document_rows, partition_test_artifacts
 from api.services.coverage import CoverageService
 from api.services.cross_site import MIN_EVENTS, WINDOW_DAYS, find_patterns
 from api.services.graph import GraphService
+from api.services.limits import differ
 from api.services.ot_coverage import OtCoverageService
+from api.services.timeline import as_utc
 
 log = structlog.get_logger(__name__)
 router = APIRouter()
@@ -37,27 +39,25 @@ router = APIRouter()
 _SITE_ASSET_CAP = 10000
 
 
-async def resolve_canonical_asset_id(asset_id: str, graph: GraphService, db) -> str | None:
+async def resolve_canonical_asset_id(asset_id: str, graph: GraphService, db, site_id: str | None = None) -> str | None:
     """Resolve a tag to its canonical asset_id.
 
     Returns `asset_id` unchanged if it's already a canonical graph node; if it's a
     **confirmed** alias in `asset_alias_map` (e.g. `P-101` → `EQ-101`), returns the
     canonical id; otherwise `None`. Lets `/assets/{id}/*` accept legacy tag aliases
     instead of 404ing.
+
+    A name can mean one asset only, and two plants both have a P-101. With `site_id`, the plant that asks, an asset
+    that carries the tag there goes before the other plant's.
     """
-    if await graph.get_asset(asset_id):
-        return asset_id
-    res = await asyncio.to_thread(
-        lambda: db.table("asset_alias_map")
-        .select("canonical_asset_id")
-        .eq("alias", asset_id)
-        .eq("confirmed", True)
-        .limit(1)
-        .execute()
-    )
-    if res.data:
-        return res.data[0]["canonical_asset_id"]
-    return None
+    node = await graph.get_asset(asset_id)
+    found = asset_id if node else (await asset_register.targets(db, [asset_id])).get(asset_id)
+    if site_id:
+        node = node or (found and await graph.get_asset(found))
+        if not node or node.get("site_id") != site_id:
+            here = [a for a, site in (await asyncio.to_thread(asset_register.carriers, db, [asset_id]))[asset_id].items() if site == site_id]
+            return here[0] if len(here) == 1 else found
+    return found
 
 
 # Rows the public demo may import in one request; a plant's own import goes to 5,000.
@@ -68,30 +68,51 @@ async def confirmed_alias_targets(db, ids: list[str]) -> dict[str, str]:
     """`{alias: canonical asset}` for the ids that are a confirmed alias of some other asset. Registering
     one as its own asset splits the equipment in two: the new node wins every later lookup of the tag.
     A showcase alias does not count: it would stop the real plant registering its own tag."""
-    found: dict[str, str] = {}
-    for i in range(0, len(ids), 100):  # the ids travel in the request URL
-        res = await asyncio.to_thread(
-            lambda part=ids[i:i + 100]: db.table("asset_alias_map").select("alias, canonical_asset_id")
-            .in_("alias", part).eq("confirmed", True).execute()
-        )
-        found |= {r["alias"]: r["canonical_asset_id"] for r in (res.data or [])
-                  if r["canonical_asset_id"] != r["alias"] and not tenant.asset_group(r["canonical_asset_id"])}
-    return found
+    return {a: c for a, c in (await asset_register.targets(db, ids)).items() if c != a and not tenant.asset_group(c)}
 
 
-async def scoped_asset(graph: GraphService, asset_id: str, current_user: dict) -> dict:
+async def scoped_asset(graph: GraphService, asset_id: str, current_user: dict, asked: str | None = None) -> dict:
     """The asset node, or 404 when it does not exist **or** sits on a site the caller may not see.
 
     One 404 for both, so the response does not reveal that another site holds that id. `site_scope`
     returns None for admin (every site) and the caller's own site otherwise, and fails closed for an
-    account with no site. The showcase plant is also readable when the caller may see it.
+    account with no site. The showcase plant is also readable when the caller may see it. `asked` is the name
+    the caller used: the id behind another plant's tag is not theirs to know.
     """
     asset = await graph.get_asset(asset_id)
     site = site_scope(current_user, None)
     if not asset or not tenant.on_visible_site(current_user, asset.get("site_id"), site):
         # Truncated: the detail echoed the whole id back, a 20,000-character one included.
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id[:64]}' not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{(asked or asset_id)[:64]}' not found")
     return asset
+
+
+def parse_as_of(value: str | None) -> datetime | None:
+    """The time-travel point. A bare date (the Copilot's picker sends `YYYY-MM-DD`) means the end of
+    that day in UTC, so "valid on 15 Jan" includes documents dated 15 Jan; it parsed to midnight and
+    dropped them. A full timestamp is used as given. Anything else is a 422."""
+    if not value:
+        return None
+    try:
+        if len(value) == 10:
+            return datetime.combine(date.fromisoformat(value), time.max, tzinfo=UTC)
+        return as_utc(datetime.fromisoformat(value))
+    except (ValueError, OverflowError) as exc:  # the first and last day have no UTC time in every zone
+        raise HTTPException(status_code=422, detail="as_of must be an ISO8601 date or timestamp") from exc
+
+
+async def _parent_at(db, name: str, site_id: str) -> str:
+    """The parent as the plant writes it -> its id at this plant. Another plant's P-101 is never it, also for an
+    administrator: its details would come back in the new asset's hierarchy."""
+    known = (await asyncio.to_thread(asset_register.carriers, db, {name, asset_register.safe_id(name) or name}))
+    here = next((h for found in (known[name], known[asset_register.safe_id(name) or name]) if (h := [a for a, site in found.items() if site == site_id])), [])
+    if len(here) == 1 or name in here:
+        return name if name in here else here[0]
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail=f"'{name[:64]}' is the tag of more than one machine at this site: {', '.join(here)}. Send the id of the one that is meant." if here
+        else f"The parent '{name[:64]}' is not registered at this site. Register it first, or leave the parent out.",
+    )
 
 
 def _id_prefix(current_user: dict) -> str:
@@ -100,7 +121,7 @@ def _id_prefix(current_user: dict) -> str:
 
 
 def partition_import_rows(
-    rows: list, existing_ids: set[str], allowed_site: str | None
+    rows: list[tuple[int, Any]], existing_ids: set[str], allowed_site: str | None
 ) -> dict:
     """
     Split a golden-record import into create / skip / reject. Pure — the caller supplies the
@@ -108,10 +129,8 @@ def partition_import_rows(
 
     Three rejection classes, all of which a real EAM export produces:
 
-    * **already_present** — the asset is in the graph. Skipped, never overwritten. Neo4j's
-      `ON CREATE SET` already refuses to clobber, but the table write is an `upsert`, which
-      would happily replace `identity_confirmed_by` with a re-import. Filtering here means the
-      two stores cannot disagree about who confirmed an identity.
+    * **already_present** — the asset is in the graph and in the table (`asset_register.standing`). Skipped,
+      never overwritten, so a re-import never replaces who confirmed the identity.
     * **duplicate_in_payload** — the same `asset_id` twice in one file. The first wins; the
       rest are reported rather than silently collapsed, because a duplicated row usually means
       the export was joined wrong and the operator needs to know.
@@ -123,9 +142,9 @@ def partition_import_rows(
     can never collide and are always creatable.
     """
     to_create, already_present, duplicate_in_payload, site_forbidden = [], [], [], []
-    seen: set[str] = set()
+    seen: set[str | tuple[str, str]] = set()
 
-    for idx, row in enumerate(rows):
+    for idx, row in rows:
         aid = row.asset_id
         if allowed_site is not None and row.site_id != allowed_site:
             site_forbidden.append({"row": idx, "asset_id": aid, "site_id": row.site_id})
@@ -138,6 +157,10 @@ def partition_import_rows(
             if aid in existing_ids:
                 already_present.append({"row": idx, "asset_id": aid})
                 continue
+        elif (row.site_id, row.tag_number) in seen:  # no ids in the list: one tag on two rows is one machine
+            duplicate_in_payload.append({"row": idx, "asset_id": row.tag_number})
+            continue
+        seen.add((row.site_id, row.tag_number))
         to_create.append((idx, row))
 
     return {
@@ -160,6 +183,10 @@ async def bulk_import_assets(
     says which rows were not stored and why, and the same file can be sent again. The demo login may send 50
     rows at a time.
 
+    The order of the rows does not matter: parents are linked after every row is stored, and a parent nobody
+    registered is listed in `parents_missing`. A tag with signs that cannot be in an id ("P-101 A/B") gets a plain
+    id (P-101_A_B) and keeps its own spelling as a name. `looks_like` lists new assets written almost like another.
+
     Creation is idempotent, so a row that already exists comes back as `already_present`. Every asset is
     stored as confirmed by the caller, from the verified token, with an `audit_log` row, exactly like a
     single registration.
@@ -170,13 +197,14 @@ async def bulk_import_assets(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"The demo account imports up to {DEMO_BULK_ROWS} assets at a time.",
         )
+    unreadable = [{"row": i, "asset_id": r.asset_id, "error": r.error} for i, r in enumerate(payload.assets) if isinstance(r, UnreadableRow)]
+    rows = [(i, r) for i, r in enumerate(payload.assets) if isinstance(r, AssetImportRow)]
     # The demo role imports only showcase assets, on showcase sites, with `DEMO-` ids.
-    for row in payload.assets:
+    for _, row in rows:
         tenant.guard_site(current_user, row.site_id)
-        if row.asset_id:
-            tenant.guard_asset(current_user, row.asset_id)
-        if row.parent_asset_id:  # the parent edge is written onto the parent's node
-            tenant.guard_asset(current_user, row.parent_asset_id)
+        for tag in (row.asset_id, row.parent_asset_id):  # the parent edge is written onto the parent's node
+            if tag:
+                tenant.guard_asset(current_user, tag)
     allowed_site = (
         None if current_user.get("role") in ("admin", "demo") else (current_user.get("site_id") or "")
     )
@@ -188,65 +216,39 @@ async def bulk_import_assets(
 
     graph = GraphService(driver)
 
-    # One lookup for the whole payload rather than a query per row — an existence check that
-    # costs N round-trips is what makes people import in small batches and lose atomicity.
-    candidate_ids = [r.asset_id for r in payload.assets if r.asset_id]
-    existing_ids = set(await graph.existing_asset_ids(candidate_ids)) if candidate_ids else set()
-    existing_ids |= set(await confirmed_alias_targets(db, candidate_ids))  # known under its canonical id
+    # An id in links and keys cannot hold every spelling a plant uses. Its own one is kept as a name of the asset.
+    spelled = {i: row.asset_id for i, row in rows if row.asset_id}
+    known = await confirmed_alias_targets(db, list(spelled.values()))
+    tagged = await asset_register.by_tag(db, {row.tag_number for _, row in rows if not row.asset_id})
+    for _, row in rows:
+        if row.asset_id:
+            row.asset_id = known.get(row.asset_id) or asset_register.safe_id(row.asset_id)
+            if row.asset_id:  # "=DEMO-P-1" became a showcase id only now
+                tenant.guard_asset(current_user, row.asset_id)
+        else:  # no id in the list: the plant's tag says whether it was registered before
+            row.asset_id = tagged.get((row.site_id, row.tag_number))
+    here, elsewhere = await asset_register.standing(graph, db, {row.asset_id: row.site_id for _, row in rows if row.asset_id})
+    part = partition_import_rows(rows, here, allowed_site)
 
-    part = partition_import_rows(payload.assets, existing_ids, allowed_site)
-
-    created: list[str] = []
-    created_pairs: list[tuple[str, object]] = []  # (resolved id, row) — rows may have no asset_id
-    failed: list[dict] = []
     now = datetime.now(UTC).isoformat()
-
-    async def _process_creation_row(idx: int, row: Any) -> tuple[bool, int, str, Any]:
-        asset_id = row.asset_id or f"{_id_prefix(current_user)}{shortuuid.uuid()[:8].upper()}"
-        try:
-            await graph.create_asset_node({
-                "asset_id": asset_id,
-                "tag_number": row.tag_number,
-                "name": row.name,
-                "equipment_class": row.equipment_class,
-                "criticality": row.criticality,
-                "site_id": row.site_id,
-                "facility_id": row.facility_id,
-                "eam_source": row.eam_source,
-                "identity_confirmed": True,
-                "parent_asset_id": row.parent_asset_id,
-            })
-            await asyncio.to_thread(
-                lambda r=row, a=asset_id: db.table("assets").upsert({
-                    "asset_id": a,
-                    "tag_number": r.tag_number,
-                    "name": r.name,
-                    "equipment_class": r.equipment_class,
-                    "criticality": r.criticality,
-                    "site_id": r.site_id,
-                    "facility_id": r.facility_id,
-                    "parent_asset_id": r.parent_asset_id,
-                    "eam_source": r.eam_source,
-                    "identity_confirmed": True,
-                    "identity_confirmed_by": user_id,
-                    "identity_confirmed_at": now,
-                }).execute()
-            )
-            return (True, idx, asset_id, row)
-        except Exception as exc:
-            log.warning("asset.bulk_row_failed", row=idx, asset_id=asset_id, error=str(exc))
-            return (False, idx, asset_id, str(exc))
-
-    chunk_size = 50
-    for i in range(0, len(part["to_create"]), chunk_size):
-        chunk = part["to_create"][i:i + chunk_size]
-        results = await asyncio.gather(*(_process_creation_row(idx, row) for idx, row in chunk))
-        for success, idx, asset_id, data in results:
-            if success:
-                created.append(asset_id)
-                created_pairs.append((asset_id, data))
-            else:
-                failed.append({"row": idx, "asset_id": asset_id, "error": "write_failed"})
+    to_store, failed = [], unreadable
+    for idx, row in part["to_create"]:
+        if row.asset_id in elsewhere:
+            failed.append({"row": idx, "asset_id": row.asset_id, "error": "another plant uses this id. Give this one an asset_id of its own"})
+            continue
+        # Made from the site and the tag, so the same list sent twice at once stores each machine once.
+        asset_id = row.asset_id or f"{_id_prefix(current_user)}{shortuuid.uuid(name=f'{row.site_id}:{row.tag_number}')[:8].upper()}"
+        row.asset_id = spelled.get(idx)
+        to_store.append((idx, asset_id, row))
+    created_pairs, not_stored, tag_taken = await asset_register.store(graph, db, to_store, user_id, now)
+    failed = sorted(failed + not_stored, key=lambda f: f["row"])
+    created = [asset_id for _, asset_id, _ in created_pairs]
+    # A second pass, so a parent may stand anywhere in the list. Rows registered before get a parent that was missing then.
+    ids = {idx: asset_id for idx, asset_id, _ in created_pairs} | {p["row"]: p["asset_id"] for p in part["already_present"]}
+    parents_missing = await asset_register.link_parents(
+        graph, db, [(idx, ids[idx], row.parent_asset_id) for idx, row in rows if idx in ids and row.parent_asset_id], allowed_site,
+    )
+    alike = await asset_register.looks_like(db, created, allowed_site) if created else {}
 
     # ES is a search index, not a system of record — a failed index must not fail the import.
     # The asset is already canonical in Neo4j and DSQL; it is only harder to search for.
@@ -257,7 +259,7 @@ async def bulk_import_assets(
     for i in range(0, len(created_pairs), chunk_size):
         chunk = created_pairs[i:i + chunk_size]
         tasks = []
-        for aid, row in chunk:
+        for _, aid, row in chunk:
             tasks.append(
                 es.index(index=tenant.store_for("kairos_assets", tenant.asset_group(aid)), id=aid, document={
                     "asset_id": aid,
@@ -273,7 +275,7 @@ async def bulk_import_assets(
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for idx, result in enumerate(results):
             if isinstance(result, Exception):
-                log.warning("asset.bulk_es_index_failed", asset_id=chunk[idx][0], error=str(result))
+                log.warning("asset.bulk_es_index_failed", asset_id=chunk[idx][1], error=str(result))
 
     await asyncio.to_thread(
         lambda: db.table("audit_log").insert({
@@ -304,6 +306,10 @@ async def bulk_import_assets(
         "duplicate_in_payload": part["duplicate_in_payload"],
         "site_forbidden": part["site_forbidden"],
         "failed": failed,
+        "parents_missing": parents_missing,
+        "tag_taken": tag_taken,
+        "looks_like": [{"row": idx, "asset_id": a, "like": alike[a]} for idx, a, _ in created_pairs if a in alike],
+        "columns_not_used": sorted({c for _, row in rows for c in row.model_extra or {}})[:50],
     }
 
 
@@ -322,10 +328,13 @@ async def create_asset(
     """
     site_scope(current_user, payload.site_id, write=True)  # a non-admin may only register assets on their own site
     tenant.guard_site(current_user, payload.site_id)
-    asset_id = payload.asset_id or f"{_id_prefix(current_user)}{shortuuid.uuid()[:8].upper()}"
+    spelled = payload.asset_id
+    asset_id = (asset_register.safe_id(spelled) if spelled else None) or f"{_id_prefix(current_user)}{shortuuid.uuid()[:8].upper()}"
     tenant.guard_asset(current_user, asset_id)
-    if payload.parent_asset_id:  # the parent edge is written onto the parent's node
-        tenant.guard_asset(current_user, payload.parent_asset_id)
+    parent_id = payload.parent_asset_id
+    if parent_id:  # the parent edge is written onto the parent's node
+        parent_id = await _parent_at(db, parent_id, payload.site_id)
+        tenant.guard_asset(current_user, parent_id)
     now = datetime.now(UTC).isoformat()
     # Who confirmed the identity comes from the session, never from the request body — the body
     # field is client-supplied, so trusting it let any engineer or admin record the confirmation as
@@ -340,11 +349,42 @@ async def create_asset(
     existing = await graph.get_asset(asset_id)
     if existing and existing.get("site_id") != payload.site_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Asset '{asset_id}' is already registered.")
-    if not existing and await confirmed_alias_targets(db, [asset_id]):
+    if not existing and await confirmed_alias_targets(db, sorted({asset_id, spelled or asset_id})):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"'{asset_id}' is a confirmed alias of an asset that is already registered.",
+            detail=f"'{spelled or asset_id}' is a confirmed alias of an asset that is already registered.",
         )
+    if parent_id and (parent_id == asset_id or not await graph.get_asset(parent_id)):  # before anything is stored
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"The parent '{payload.parent_asset_id[:64]}' is not registered. Register it first, or leave the parent out.",
+        )
+    db_row = {
+        "asset_id": asset_id,
+        "tag_number": payload.tag_number,
+        "name": payload.name,
+        "equipment_class": payload.equipment_class,
+        "criticality": payload.criticality,
+        "site_id": payload.site_id,
+        "facility_id": payload.facility_id,
+        "parent_asset_id": parent_id,
+        "eam_source": payload.eam_source,
+        "identity_confirmed": True,
+        "identity_confirmed_by": confirmed_by,
+        "identity_confirmed_at": now,
+    }
+    try:
+        await asyncio.to_thread(lambda: db.table("assets").insert(db_row).execute())
+    except Exception as exc:
+        # Registered already, unless the graph has no node for it: then an earlier try stopped halfway, and this one finishes it.
+        held = (await asset_register.standing(graph, db, {asset_id: payload.site_id})) if "23505" in str(exc) else ()
+        if held and (any(held) or await graph.get_asset(asset_id)):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=f"Asset '{asset_id}' is already registered."
+            ) from exc
+        if not held:
+            raise
+    # After the row: the table lets one plant have an id, the graph would keep whoever came first.
     await graph.create_asset_node({
         "asset_id": asset_id,
         "tag_number": payload.tag_number,
@@ -355,31 +395,9 @@ async def create_asset(
         "facility_id": payload.facility_id,
         "eam_source": payload.eam_source,
         "identity_confirmed": True,
-        "parent_asset_id": payload.parent_asset_id,
+        "parent_asset_id": parent_id,
     })
-
-    db_row = {
-        "asset_id": asset_id,
-        "tag_number": payload.tag_number,
-        "name": payload.name,
-        "equipment_class": payload.equipment_class,
-        "criticality": payload.criticality,
-        "site_id": payload.site_id,
-        "facility_id": payload.facility_id,
-        "parent_asset_id": payload.parent_asset_id,
-        "eam_source": payload.eam_source,
-        "identity_confirmed": True,
-        "identity_confirmed_by": confirmed_by,
-        "identity_confirmed_at": now,
-    }
-    try:
-        await asyncio.to_thread(lambda: db.table("assets").insert(db_row).execute())
-    except Exception as exc:
-        if "23505" in str(exc):  # unique_violation: the id is already registered
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail=f"Asset '{asset_id}' is already registered."
-            ) from exc
-        raise
+    tag_taken = await asset_register.keep_names(db, asset_id, (spelled, payload.tag_number), confirmed_by)
 
     await asyncio.to_thread(
         lambda: db.table("audit_log").insert({
@@ -411,7 +429,11 @@ async def create_asset(
         log.warning("asset.es_index_failed", asset_id=asset_id, error=str(exc))
 
     log.info("asset.created", asset_id=asset_id, tag_number=payload.tag_number, confirmed_by=confirmed_by)
-    return {"asset_id": asset_id, "tag_number": payload.tag_number, "status": "created"}
+    return {
+        "asset_id": asset_id, "tag_number": payload.tag_number, "status": "created",
+        "tag_taken": tag_taken,  # names that already mean another asset
+        "looks_like": (await asset_register.looks_like(db, [asset_id], payload.site_id)).get(asset_id, []),
+    }
 
 
 async def _issue_counts(db, driver, asset_ids: list[str]) -> dict[str, dict[str, int | None]]:
@@ -491,7 +513,7 @@ async def list_assets(
     site_id: str | None = Query(None),
     equipment_class: str | None = Query(None),
     limit: int = Query(50, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
 ) -> dict:
     """Paginated list of canonical asset nodes from the MDM backbone (Neo4j).
 
@@ -703,8 +725,8 @@ async def get_asset(
     """Returns the canonical asset node with live operational enrichment. A confirmed alias
     (P-101 for EQ-101) resolves to its canonical asset; the response's asset_id says which."""
     graph = GraphService(driver)
-    asset_id = await resolve_canonical_asset_id(asset_id, graph, db) or asset_id
-    asset = await scoped_asset(graph, asset_id, current_user)
+    asked, asset_id = asset_id, await resolve_canonical_asset_id(asset_id, graph, db, site_scope(current_user, None)) or asset_id
+    asset = await scoped_asset(graph, asset_id, current_user, asked)
 
     wo_future = asyncio.to_thread(
         lambda: db.table("operational_events")
@@ -916,16 +938,11 @@ async def get_asset_graph(
     kind (see `GraphService.get_asset_neighbourhood`). Accepts a tag alias like `/knowledge` does; documents
     that are test artifacts are left out and counted."""
     graph = GraphService(driver)
-    canonical = await resolve_canonical_asset_id(asset_id, graph, db)
+    canonical = await resolve_canonical_asset_id(asset_id, graph, db, site_scope(current_user, None))
     if not canonical:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' not found")
-    await scoped_asset(graph, canonical, current_user)
-    as_of_dt: datetime | None = None
-    if as_of:
-        try:
-            as_of_dt = datetime.fromisoformat(as_of)
-        except ValueError:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid as_of format: '{as_of}'. Use ISO8601.")
+    await scoped_asset(graph, canonical, current_user, asset_id)
+    as_of_dt = parse_as_of(as_of)
     hood = await graph.get_asset_neighbourhood(
         canonical, hide_demo=tenant.hides_demo(current_user), site_id=site_scope(current_user, None), as_of=as_of_dt,
     )
@@ -1013,19 +1030,14 @@ async def get_asset_knowledge(
     See `api/services/corpus.py` for why an unresolvable id is kept rather than dropped.
     """
     graph = GraphService(driver)
-    canonical = await resolve_canonical_asset_id(asset_id, graph, db)
+    canonical = await resolve_canonical_asset_id(asset_id, graph, db, site_scope(current_user, None))
     if not canonical:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' not found")
-    await scoped_asset(graph, canonical, current_user)
+    await scoped_asset(graph, canonical, current_user, asset_id)
 
-    as_of_dt: datetime | None = None
-    if as_of:
-        try:
-            as_of_dt = datetime.fromisoformat(as_of)
-        except ValueError:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid as_of format: '{as_of}'. Use ISO8601.")
+    as_of_dt = parse_as_of(as_of)
 
-    facts = await graph.get_asset_knowledge_at(canonical, as_of=as_of_dt)
+    facts = await graph.get_asset_knowledge_at(canonical, as_of=as_of_dt, include_limits=True)
 
     excluded = 0
     doc_ids = [(f.get("edge") or {}).get("document_id") for f in facts if (f.get("edge") or {}).get("document_id")]
@@ -1050,6 +1062,11 @@ async def get_asset_knowledge(
             ]
             excluded = len(facts) - len(kept)
             facts = kept
+
+    limits = [e for f in facts if (e := f.get("edge") or {}).get("value") and not e.get("restated") and e.get("verification_status") != "disputed"]
+    for edge in limits:
+        # Another document in force sets another value. Worked out here, as a public record files no conflict.
+        edge["differs"] = any(other["document_id"] != edge["document_id"] and differ(edge, other) for other in limits)
 
     return {
         "asset_id": canonical,

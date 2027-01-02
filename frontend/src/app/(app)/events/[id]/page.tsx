@@ -6,7 +6,7 @@ import { use, useState } from "react";
 import { useFetch } from "@/lib/use-fetch";
 import { getEvent, ackEvent, isNotFound } from "@/lib/api";
 import { getMe } from "@/lib/auth";
-import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, Timestamp, statusTone, BackLink } from "@/components/ui";
+import { Button, ButtonLink, NotFoundState, PageHeader, StatusBadge, Timestamp, statusTone, BackLink, ErrorState } from "@/components/ui";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { plainError, relativeTime, triggerLabel } from "@/lib/utils";
 import { label } from "@/lib/labels";
@@ -70,11 +70,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
       <BackLink href="/events">Events</BackLink>
 
       {failed && (
-        <section role="alert" className="mt-6 rounded-xl border border-line bg-surface p-8 text-center">
-          <p className="text-body font-medium text-ink">Couldn&apos;t load this event.</p>
-          <p className="mt-1 text-caption text-muted">{plainError(failed.error)}</p>
-          <Button className="mt-4" onClick={failed.retry}>Retry</Button>
-        </section>
+        <ErrorState as="h1" className="mt-6" title="Could not load this event" error={failed.error} onRetry={failed.retry} />
       )}
 
       {!failed && !event && (

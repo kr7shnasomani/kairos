@@ -1,4 +1,4 @@
-import type { AuthorityLevel } from "./types";
+import type { AuthorityLevel, OldValue } from "./types";
 
 // Display-oriented copilot response. Superset of the API's SynthesizeResponse
 // with source titles/excerpts for rendering. api.ts maps POST /search/synthesize
@@ -35,6 +35,18 @@ export interface PendingMoc {
   moc_status: string | null;
 }
 
+/** A value an approved change replaced, and the source of the answer that still gives it. */
+export interface QuotedOldValue extends OldValue {
+  document_id: string;
+  title: string;
+}
+
+/** What to read instead of an old value: "is now 16.2 bar, not 18.5 bar". */
+export function insteadOf(v: OldValue): string {
+  if (!v.refused) return `is now ${v.new_value}, not ${v.old_value}`;
+  return `is not ${v.old_value}: a reviewer marked that as wrong${v.new_value ? `, and ${v.new_value} applies` : ""}`;
+}
+
 /** What a disputed value means for the reader. After a rejected change nothing waits for a sign-off, but the sources still disagree. */
 export function disputedValues(items: PendingMoc[], place: string): string {
   const one = items.length === 1;
@@ -58,6 +70,8 @@ export interface CopilotAnswer {
   model?: string;
   /** Non-empty → the answer touches a parameter under formal dispute; the UI must say so. */
   pending_moc?: PendingMoc[];
+  /** Replaced values a source of this answer still gives. `null` when nobody could check, absent on an answer kept from before the check. */
+  old_values?: QuotedOldValue[] | null;
   /** True while sources have been retrieved but synthesis is still running. */
   is_synthesizing?: boolean;
   /** Why no answer was written (provider quota, no evidence, no model configured). Server text. */

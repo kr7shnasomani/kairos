@@ -40,7 +40,7 @@ describe("VoicePage", () => {
 
     vi.mocked(getVoiceTarget).mockRejectedValueOnce(new ApiError(403, "You do not have access to this (HTTP 403)"));
     render(<VoicePage />);
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("You do not have access to this.");
     expect(screen.queryByText("Start recording")).not.toBeInTheDocument();
   });
 

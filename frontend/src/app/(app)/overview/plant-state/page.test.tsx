@@ -38,7 +38,7 @@ describe("PlantStatePage", () => {
 
     vi.mocked(getPlantState).mockRejectedValueOnce(new Error("down"));
     render(<PlantStatePage />);
-    await screen.findByText("Couldn't load the current state.");
+    await screen.findByText("Could not load the current state");
     expect(screen.queryByText("Transition to")).toBeNull();
     expect(screen.queryByText(/require the/)).toBeNull();
   });

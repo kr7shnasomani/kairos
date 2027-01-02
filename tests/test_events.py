@@ -202,16 +202,20 @@ async def test_acknowledge_unknown_event_is_404(field_client):
 
 async def test_acknowledge_requires_a_stake_in_the_event(admin_client, field_client, fresh_asset_id):
     """A non-staff caller who is not the recipient of a brief the event triggered gets 403."""
-    # An alarm triggers no brief of its own, so nobody (the site-wide address included) is a recipient.
+    # An alarm's brief is written minutes later, so nobody (the site-wide address included) is a recipient yet.
     created = await admin_client.post("/events/alarm", json=_ingest_bodies(fresh_asset_id)["/events/alarm"])
     assert created.status_code == 202
     r = await field_client.post(f"/events/{created.json()['event_id']}/ack", json={})
     assert r.status_code == 403
 
 
-async def test_event_on_another_site_is_404_to_a_non_admin(admin_client, engineer_client, shared_asset_id):
+async def test_event_on_another_site_is_404_to_a_non_admin(admin_client, engineer_client):
     """get_event and ack answer 404 (not 403) for another site's event, so its existence is not disclosed."""
-    alarm_id = f"ALM-{uid()}"
+    alarm_id, asset_id = f"ALM-{uid()}", f"ASSET-EV-{uid()[:8]}"
+    made = await admin_client.post("/assets/", json={
+        "asset_id": asset_id, "tag_number": f"TAG-{asset_id}", "name": "Pump of the other plant", "equipment_class": "PUMP", "criticality": "non_critical",
+        "site_id": OTHER_SITE, "facility_id": "FAC_001", "eam_source": "manual", "confirmed_by_user_id": "test"})
+    assert made.status_code == 201, made.text
     created = await admin_client.post("/events/alarm", json={
         "event_id": uid(),
         "source_system": "DCS",
@@ -219,8 +223,8 @@ async def test_event_on_another_site_is_404_to_a_non_admin(admin_client, enginee
         "occurred_at": _now(),
         "received_at": _now(),
         "alarm_id": alarm_id,
-        "asset_id": shared_asset_id,
-        "alarm_tag": f"{shared_asset_id}-HH",
+        "asset_id": asset_id,
+        "alarm_tag": f"{asset_id}-HH",
         "alarm_description": "Other-site alarm",
         "severity": "high",
         "acknowledged_by": "OPS-001",
@@ -236,7 +240,8 @@ async def test_event_on_another_site_is_404_to_a_non_admin(admin_client, enginee
 async def test_event_feed_is_pinned_to_the_callers_site(engineer_client):
     r = await engineer_client.get("/events/", params={"limit": 50})
     assert r.status_code == 200
-    assert all(item["site_id"] == "SITE_001" for item in r.json()["items"])
+    # The showcase plant is read by every login (SHOWCASE_VISIBLE_TO_ALL). Another real plant's events never are.
+    assert {item["site_id"] for item in r.json()["items"]} <= {"SITE_001", "SITE_DEMO", "SITE_DEMO_B"}
 
 
 # ---------------------------------------------------------------------------

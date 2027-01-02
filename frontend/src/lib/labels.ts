@@ -36,7 +36,8 @@ function humanise(value: string): string {
 /** The display form of a coded value. Em dash when absent — never an empty cell. */
 export function label(value: string | null | undefined): string {
   if (value === null || value === undefined || value === "") return "—";
-  return OVERRIDES[value] ?? humanise(value);
+  // "MAX_OPERATING_PRESSURE" is a graph name, not an acronym: it would shout on the page.
+  return OVERRIDES[value] ?? humanise(/^[A-Z0-9]+(_[A-Z0-9]+)+$/.test(value) ? value.toLowerCase() : value);
 }
 
 /**

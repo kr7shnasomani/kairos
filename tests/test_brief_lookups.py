@@ -9,28 +9,37 @@ import asyncio
 from api.models.event import PTWEvent, ShiftHandoverEvent, WorkOrderEvent
 from api.services import brief_engine as be
 from api.services import tenant
+from tests.fakes import Tables
 
 
 def _engine(monkeypatch, **overrides):
     engine = object.__new__(be.BriefEngine)
 
     class Graph:
+        async def drawings_showing(self, _labels):
+            return []
+
         async def get_asset_knowledge_at(self, _asset_id, *a, **k):
             return []
 
-    engine.graph, engine.db = Graph(), object()
+    engine.graph, engine.db = Graph(), Tables()
 
     async def empty(*_a, **_k):
         return []
 
-    async def keep(_sb, sources):
+    async def keep(_sb, sources, **_k):
         return sources
 
     monkeypatch.setattr(be, "_resolve_source_documents", keep)
     for name in ("_ptw_regulatory_requirements", "_get_quarantine", "_asset_pid_topology", "_get_active_ptw_for_asset",
                  "_get_open_moc", "_get_asset_compliance_obligations", "_get_open_work_orders", "_get_active_alarms", "_get_recent_permits",
-                 "_get_open_conflicts", "_vector_search", "_es_procedures"):
+                 "_get_open_conflicts", "_vector_search", "_es_procedures", "_events_of", "_site_events", "_get_site_notes"):
         monkeypatch.setattr(engine, name, overrides.get(name, empty))
+
+    async def none_elsewhere(*_a, **_k):
+        return [], 0
+
+    monkeypatch.setattr(engine, "_similar_failures", none_elsewhere)
     return engine
 
 
@@ -60,7 +69,7 @@ def test_a_tag_out_brief_never_counts_dependencies_it_could_not_read(monkeypatch
         {"asset_id": "P-101", "event_id": "E-1", "site_id": "SITE_001", "tag_out_reason": "seal leak", "performed_by": "R. Iyer"}))
     assert brief.headline == "P-101 is being tagged out: dependency check incomplete"
     assert "0 downstream" not in brief.headline + " ".join(brief.action_items)
-    assert "P&ID isolation topology, active permits, open MoC items" in brief.warnings[0]
+    assert "P&ID isolation topology, recent permits, open MoC items" in brief.warnings[0]
 
 
 def test_a_showcase_handover_brief_carries_the_showcase_asset(monkeypatch):
@@ -94,7 +103,7 @@ def test_every_event_route_that_names_a_recipient_guards_it():
 
     src = inspect.getsource(events)
     for field in ("assigned_technician_id", "issuing_engineer_id", "incoming_shift_lead_id"):
-        assert f"tenant.guard_recipient(current_user, payload.{field})" in src, field
+        assert f"await same_site_recipient(db, current_user, payload.{field}, payload.site_id)" in src, field
 
 
 class _Briefs:

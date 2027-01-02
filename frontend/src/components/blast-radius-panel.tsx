@@ -14,7 +14,7 @@ import {
 import { getBlastRadius } from "@/lib/api";
 import { routeAllowed, useRole } from "@/components/use-role";
 import type { BlastRadiusReport } from "@/lib/types";
-import { Button, StatusBadge, EmptyState } from "@/components/ui";
+import { StatusBadge, EmptyState, ErrorState } from "@/components/ui";
 import Link from "next/link";
 import { useCanvasTokens, arrowMarker, type CanvasTokens } from "@/lib/graph-theme";
 import { ColumnEdge } from "@/components/floating-edge";
@@ -147,10 +147,7 @@ function BlastRadiusPanelInner({ documentId }: { documentId: string }) {
       {report === undefined ? (
         <div className="p-3 sm:p-4"><SpinnerPanel className="h-[300px]" label="Loading blast radius" /></div>
       ) : report === null ? (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-caption sm:px-5">
-          <span className="text-muted">Couldn&apos;t load what relies on this document.</span>
-          <Button onClick={() => { setReport(undefined); setAttempt((n) => n + 1); }}>Retry</Button>
-        </div>
+        <ErrorState size="row" className="px-4 py-3 sm:px-5" title="Could not load what relies on this document" onRetry={() => { setReport(undefined); setAttempt((n) => n + 1); }} />
       ) : report.items.length === 0 ? (
         <EmptyState message="No downstream items affected." />
       ) : (

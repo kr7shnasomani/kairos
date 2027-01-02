@@ -80,6 +80,10 @@ class Scripted:
         self._eqs.append((column, value))
         return self
 
+    def in_(self, column, values):
+        self._eqs.append((column, tuple(values)))
+        return self
+
     def order(self, *_a, **_k):
         return self
 
@@ -123,38 +127,81 @@ class Tables:
 
 class TableQuery:
     def __init__(self, rows):
-        self.rows, self.tests, self.op, self.values = rows, [], "select", None
+        self.rows, self.tests, self.op, self.values, self.columns, self.one = rows, [], "select", None, ["*"], False
 
     @staticmethod
     def _read(row, column):
         if "->" not in column:
             return row.get(column)
-        outer, key = column.replace("->>", "->").split("->")
-        value = (row.get(outer) or {}).get(key)
-        return value if value is None or isinstance(value, str) else str(value).lower()
+        value = row
+        for key in column.replace("->>", "->").split("->"):
+            value = (value or {}).get(key)
+        return value if value is None or isinstance(value, str) or "->>" not in column else str(value).lower()
 
     def eq(self, column, value):
         self.tests.append(lambda r: self._read(r, column) == value)
+        return self
+
+    def neq(self, column, value):
+        self.tests.append(lambda r: self._read(r, column) != value)
         return self
 
     def is_(self, column, _null):
         return self.eq(column, None)
 
     def in_(self, column, values):
-        self.tests.append(lambda r: r.get(column) in values)
+        self.tests.append(lambda r: self._read(r, column) in values)
         return self
 
     def like(self, column, pattern):
         self.tests.append(lambda r: (r.get(column) or "").startswith(pattern.rstrip("*")))
         return self
 
+    def gte(self, column, value):
+        self.tests.append(lambda r: r[column] >= value)
+        return self
+
+    def lte(self, column, value):
+        self.tests.append(lambda r: r[column] <= value)
+        return self
+
+    def contains(self, column, part):
+        self.tests.append(lambda r: all(set(v) <= set((r.get(column) or {}).get(k) or []) for k, v in part.items()))
+        return self
+
+    @property
+    def not_(self):
+        def turned(method):
+            def call(*args):
+                getattr(self, method)(*args)
+                matches = self.tests.pop()
+                self.tests.append(lambda r: not matches(r))
+                return self
+            return call
+        # Another plant's rows are a question for the real tables (`asset_elsewhere`).
+        return SimpleNamespace(like=turned("like"), in_=turned("in_"), filter=lambda *_a: self)
+
     def or_(self, _filter):
         return self
 
-    def select(self, *_a, **_k):
+    def select(self, columns="*", **_k):
+        self.columns = [c.strip() for c in columns.split(",")]
         return self
 
-    order = limit = select
+    def order(self, *_a, **_k):
+        return self
+
+    limit = range = order
+
+    def maybe_single(self):
+        self.one = True
+        return self
+
+    def _chosen(self, row):
+        """Only the columns that were asked for, as the real tables answer: a forgotten one once let a check pass."""
+        if self.op != "select" or "*" in self.columns:
+            return row
+        return {c.partition(":")[0] if ":" in c else c.split(">")[-1]: self._read(row, c.partition(":")[2] or c) for c in self.columns}
 
     def insert(self, row):
         self.op, self.values = "insert", {"review_status": "pending", **row}
@@ -171,4 +218,5 @@ class TableQuery:
         hits = [r for r in self.rows if all(t(r) for t in self.tests)]
         for row in hits if self.op == "update" else ():
             row.update(self.values)
-        return SimpleNamespace(data=copy.deepcopy(hits))
+        data = copy.deepcopy([self._chosen(r) for r in hits])
+        return SimpleNamespace(data=(data or [None])[0] if self.one else data, count=len(data))

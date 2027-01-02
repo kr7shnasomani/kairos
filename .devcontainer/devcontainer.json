@@ -1,0 +1,35 @@
+{
+  "name": "Kairos",
+  "build": { "dockerfile": "Dockerfile", "context": ".." },
+  "remoteUser": "root",
+  // The keys to the live stores stay out of this container, so no Run or Test button here can reach them.
+  "mounts": [
+    "source=/dev/null,target=${containerWorkspaceFolder}/.env,type=bind,readonly",
+    "source=${localWorkspaceFolder}/fixtures,target=${containerWorkspaceFolder}/backend/fixtures,type=bind,readonly"
+  ],
+  "containerEnv": {
+    "APP_ENV": "development",
+    "PYTHONPATH": "${containerWorkspaceFolder}/backend:${containerWorkspaceFolder}/benchmark",
+    "KAIROS_SKIP_TEST_CLEANUP": "1",
+    "KAIROS_UNIT_RUN": "1"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "charliermarsh.ruff",
+        "dbaeumer.vscode-eslint",
+        "bradlc.vscode-tailwindcss",
+        "golang.go"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/opt/venv/bin/python",
+        "python.analysis.extraPaths": ["backend", "benchmark"],
+        "python.testing.pytestEnabled": true,
+        "python.testing.pytestArgs": ["@tests/unit.txt"],
+        "eslint.workingDirectories": ["frontend"]
+      }
+    }
+  }
+}

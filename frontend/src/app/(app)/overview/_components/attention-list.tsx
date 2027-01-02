@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Button, DataTable, StatusBadge, type TableColumn } from "@/components/ui";
+import { DataTable, StatusBadge, type TableColumn, ErrorState } from "@/components/ui";
 import { fmtRelTime } from "@/lib/format";
 import type { ComplianceDashboard, SlaReport } from "@/lib/types";
 import { nowMs } from "@/lib/utils";
@@ -82,7 +82,7 @@ export function AttentionList({
   compliance: ComplianceDashboard | null;
   loading?: boolean;
   /** The sources that did not load, so the list may be incomplete. Named, because the overdue items
-   *  could load while the gaps did not, and "Couldn't load overdue items" sat above a full list. */
+   *  could load while the gaps did not, and "Could not load overdue items" sat above a full list. */
   failed?: string[];
   onRetry?: () => void;
 }) {
@@ -101,10 +101,7 @@ export function AttentionList({
         )}
       </div>
       {failed.length > 0 && (
-        <div className="flex flex-wrap items-center gap-3 px-3 py-3">
-          <p className="text-body text-ink">Couldn&apos;t load {failed.join(" or ")}.</p>
-          {onRetry && <Button onClick={onRetry}>Retry</Button>}
-        </div>
+        <ErrorState size="row" className="p-3" title={`Could not load ${failed.join(" or ")}`} onRetry={onRetry} />
       )}
       {(loading || rows.length > 0) ? (
         <div className="[&>div]:border-0">

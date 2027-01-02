@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { DataTable, EmptyState, PageHeader, type TableColumn, Button, BackLink } from "@/components/ui";
+import { DataTable, EmptyState, PageHeader, type TableColumn, BackLink, ErrorState } from "@/components/ui";
 import { Card } from "@/components/ui-card";
 import { getAssetCoverage } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
@@ -139,10 +139,7 @@ export default function CoveragePage() {
       )}
 
       {state.status === "error" && (
-        <div className="mt-6 flex flex-wrap items-center gap-3 rounded-xl border border-[color-mix(in_srgb,var(--danger)_30%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_5%,var(--surface))] p-4 text-body text-ink">
-          <span>Couldn&apos;t load coverage.</span>
-          <Button onClick={state.retry}>Retry</Button>
-        </div>
+        <ErrorState className="mt-6" title="Could not load the coverage" error={state.error} onRetry={state.retry} />
       )}
 
       {state.status === "live" && all.length === 0 && (

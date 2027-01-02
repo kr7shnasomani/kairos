@@ -54,7 +54,7 @@ async def queue_recheck(db, brief: dict, user_id: str, note: str | None) -> str:
             item_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{KIND}:{brief_id}:{len(rows)}"))
             context = {
                 "kind": KIND, "brief_id": brief_id, "headline": brief.get("headline") or brief_id,
-                "asset_ids": await _brief_assets(db, brief), "sources": _cited(brief), "reports": [report],
+                "asset_ids": await _brief_assets(db, brief), "site_id": await _brief_site(db, brief), "sources": _cited(brief), "reports": [report],
             }
             try:
                 await asyncio.to_thread(lambda i=item_id, c=context: db.table("quarantine_items").insert({
@@ -109,6 +109,16 @@ async def _brief_assets(db, brief: dict) -> list[str]:
     return assets
 
 
+async def _brief_site(db, brief: dict) -> str | None:
+    """For a brief about no equipment, such as a shift handover: whose reviewers the item is for."""
+    event = await asyncio.to_thread(
+        lambda: db.table("operational_events").select("site_id").eq("event_id", brief["trigger_event_id"]).limit(1).execute()
+    ) if brief.get("trigger_event_id") else None
+    if event and event.data:
+        return event.data[0]["site_id"]
+    return (brief.get("recipient_user_id") or "").removeprefix("site-") if (brief.get("recipient_user_id") or "").startswith("site-") else None
+
+
 async def settle_recheck(db, graph, item: dict, wrong: list[str], user_id: str, note: str | None) -> dict:
     """Record a reviewer's answer. `wrong` names the cited documents whose facts do not hold on the brief's
     assets; empty means the brief was right, and nothing changes."""
@@ -119,7 +129,7 @@ async def settle_recheck(db, graph, item: dict, wrong: list[str], user_id: str, 
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"The brief does not cite {', '.join(unknown)}.",
         )
     now = datetime.now(UTC).isoformat()
-    outcome = {"wrong_document_ids": wrong, "note": note, "facts_disputed": 0}
+    outcome = {"wrong_document_ids": wrong, "note": note, "facts_disputed": 0, "limits_kept": 0}
     # The item first, so of two answers given at once only one changes any fact.
     settled = changed(context, outcome=outcome)
     claim = await asyncio.to_thread(
@@ -135,12 +145,16 @@ async def settle_recheck(db, graph, item: dict, wrong: list[str], user_id: str, 
         if "outcome" in context:  # an earlier answer stopped halfway: what it marked and this one does not is put back
             await graph.restore_document_facts(assets, why=item["item_id"], still_wrong=wrong)
             await field_notes.reinstate(db, sorted(cited - set(wrong)), why=item["item_id"])
+        # A limit is never taken out of force from here: that is a change, with its own second person.
+        limits = [f for a in assets for f in await graph.limits_in_force(a)] if wrong else []
+        outcome["limits_kept"] = sum(f["document_id"] in wrong for f in limits)
+        leave = {f["edge_id"] for f in limits}
         for document_id in dict.fromkeys(wrong):
             # An approved note is its own source: the item behind it stops being approved, so search drops it.
             await field_notes.withdraw(db, document_id, why=item["item_id"])
-            disputed += await graph.dispute_document_facts(document_id, assets, user_id, why=item["item_id"])
-        if disputed:
-            outcome["facts_disputed"] = len(disputed)
+            disputed += await graph.dispute_document_facts(document_id, assets, user_id, why=item["item_id"], leave=leave)
+        outcome["facts_disputed"] = len(disputed)
+        if disputed or outcome["limits_kept"]:
             await asyncio.to_thread(
                 lambda: db.table("quarantine_items").update({"session_context": changed(settled, outcome=outcome)})
                 .eq("item_id", item["item_id"]).eq("reviewed_at", now).execute()
@@ -164,4 +178,4 @@ async def settle_recheck(db, graph, item: dict, wrong: list[str], user_id: str, 
         ), item_id=item["item_id"])
         raise
     log.info("brief.recheck_settled", item_id=item["item_id"], wrong=len(wrong), facts_disputed=len(disputed))
-    return {"status": "settled", "item_id": item["item_id"], "facts_disputed": len(disputed)}
+    return {"status": "settled", "item_id": item["item_id"], "facts_disputed": len(disputed), "limits_kept": outcome["limits_kept"]}

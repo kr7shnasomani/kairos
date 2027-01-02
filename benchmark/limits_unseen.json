@@ -1,0 +1,26 @@
+{
+  "about": "Twenty passages written in wording the dataset does not use, with the answers fixed before the first run (2026-12-31). Each answer is [equipment, limit, value]; an empty list means nothing may be stored.",
+  "register": ["C-410", "C-411", "D-220", "E-512A", "E-512B", "F-301", "G-705", "M-118", "P-640A", "P-640B", "R-901", "RV-77", "RV-78", "T-1502", "TK-33", "TK-34", "V-808", "V-809", "XY-215", "BL-9"],
+  "cases": [
+    {"text": "Operating instruction for compressor C-410.\nUnder no circumstances shall the suction drum level rise higher than 65 % while C-410 is loaded.", "answers": [["C-410", "MAX_SUCTION_DRUM_LEVEL", "65 %"]]},
+    {"text": "Pump data, P-640A and P-640B.\nThe pumps must always pass at least 45 m3/h. Running below this flow destroys the impeller within minutes.", "answers": [["P-640A", "MIN_FLOW", "45 m3/h"], ["P-640B", "MIN_FLOW", "45 m3/h"]]},
+    {"text": "Relief valve schedule\nTag\nSet pressure\nRV-77\n10.5 barg\nRV-78\n22 barg", "answers": [["RV-77", "SET_PRESSURE", "10.5 barg"], ["RV-78", "SET_PRESSURE", "22 barg"]]},
+    {"text": "Amendment 3 to the manual of reactor R-901.\nParagraph 4.2 is replaced. The bed temperature shall be kept under 410 °C (formerly 425 °C).", "answers": [["R-901", "MAX_BED_TEMPERATURE", "410 °C"]]},
+    {"text": "Lubrication card, gearbox G-705.\nChange the oil once every 6 months, or after 4,000 running hours if that comes first.", "answers": [["G-705", "OIL_CHANGE_INTERVAL", "6 months"], ["G-705", "OIL_CHANGE_INTERVAL", "4,000 hours"]], "either": true},
+    {"text": "Shift report 14 March.\nV-808 ran steady at 7.4 bar and 88 °C. No alarms. Level was between 40 and 55 percent.", "answers": []},
+    {"text": "Furnace F-301, protection settings.\nLow fuel gas pressure shuts the burners at 0.35 barg. A warning sounds at 0.5 barg.", "answers": [["F-301", "FUEL_GAS_PRESSURE_TRIP", "0.35 barg"], ["F-301", "FUEL_GAS_PRESSURE_ALARM", "0.5 barg"]]},
+    {"text": "Storage tanks TK-33 and TK-34.\nPumping into TK-33 stops when the level reaches 11.2 m. For TK-34 the highest permitted level is 9.8 m.", "answers": [["TK-33", "MAX_LEVEL", "11.2 m"], ["TK-34", "MAX_LEVEL", "9.8 m"]]},
+    {"text": "Vessel V-809 nameplate transcript.\nMAWP 250 psig at 300 °F. Built 1998. Hydrotest 375 psig.", "answers": [["V-809", "MAX_WORKING_PRESSURE", "250 psig"]]},
+    {"text": "Motor M-118.\nThe winding must not get hotter than 130 °C. The motor draws 212 amps at full load.", "answers": [["M-118", "MAX_WINDING_TEMPERATURE", "130 °C"]]},
+    {"text": "Letter from the insurer about boiler BL-9.\nThe manufacturer's notice says the drum pressure limit was cut to 38 bar. Please confirm which figure you use.", "answers": []},
+    {"text": "Exchangers E-512A and E-512B, care instructions.\nThe pressure difference across the bundle may not go beyond 1.4 bar. Clean the bundle every 2 years.", "answers": [["E-512A", "MAX_BUNDLE_DIFFERENTIAL_PRESSURE", "1.4 bar"], ["E-512B", "MAX_BUNDLE_DIFFERENTIAL_PRESSURE", "1.4 bar"], ["E-512A", "BUNDLE_CLEANING_INTERVAL", "2 years"], ["E-512B", "BUNDLE_CLEANING_INTERVAL", "2 years"]]},
+    {"text": "Dryer D-220 operating sheet.\nWarm up at no more than 25 °C per hour. Regeneration gas enters at up to 230 °C.", "answers": [["D-220", "MAX_REGENERATION_GAS_TEMPERATURE", "230 °C"]]},
+    {"text": "Turbine T-1502 vibration guide.\nBearing vibration: alert at 5 mm/s, shutdown at 9 mm/s. During the last survey we measured 3.1 mm/s.", "answers": [["T-1502", "BEARING_VIBRATION_ALARM", "5 mm/s"], ["T-1502", "BEARING_VIBRATION_TRIP", "9 mm/s"]]},
+    {"text": "Valve XY-215.\nPartial stroke check: quarterly. Full stroke: each 24 months. The valve has to close within 12 seconds.", "answers": [["XY-215", "FULL_STROKE_INTERVAL", "24 months"], ["XY-215", "MAX_CLOSING_TIME", "12 seconds"]]},
+    {"text": "Compressors of the C-41x family.\nInterstage cooling water may be no warmer than 32 °C at the inlet.", "answers": [["C-410", "MAX_INTERSTAGE_COOLING_WATER_INLET_TEMPERATURE", "32 °C"], ["C-411", "MAX_INTERSTAGE_COOLING_WATER_INLET_TEMPERATURE", "32 °C"]]},
+    {"text": "Failure history of pump P-640A.\nSeal failed after 14 months. Repair took 9 hours. Flow before the failure was 61 m3/h.", "answers": []},
+    {"text": "Isolation of vessel V-808.\nNormal pressure is 6 to 8 bar. Vent until the gauge reads zero. Wait 30 minutes before opening.", "answers": []},
+    {"text": "Alignment sheet, pump P-640B.\nOffset between the shafts: 0.05 mm at most. Angular error: 0.02 mm per 100 mm.", "answers": [["P-640B", "MAX_SHAFT_OFFSET", "0.05 mm"]]},
+    {"text": "Reactor R-901 vessel book.\nDesign: 48 barg at 460 °C. Corrosion allowance 3 mm.", "answers": [["R-901", "DESIGN_PRESSURE", "48 barg"], ["R-901", "DESIGN_TEMPERATURE", "460 °C"], ["R-901", "DESIGN_CORROSION_ALLOWANCE", "3 mm"]]}
+  ]
+}

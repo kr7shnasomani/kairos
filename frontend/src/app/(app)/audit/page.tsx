@@ -7,7 +7,7 @@ import { exportAuditLog, getAuditLog, getAuditSummary } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { label } from "@/lib/labels";
 import { plainError } from "@/lib/utils";
-import { Button, DataTable, FilterTabs, PageHeader, Pager, StatusBadge, Timestamp, type TableColumn } from "@/components/ui";
+import { Button, DataTable, FilterTabs, PageHeader, Pager, StatusBadge, Timestamp, type TableColumn, ErrorState } from "@/components/ui";
 import { RouteSkeleton } from "@/components/route-skeleton";
 import { Icon } from "@/components/icon";
 
@@ -335,10 +335,7 @@ function AuditTrail() {
   );
 
   const emptyState = state.status === "error" ? (
-    <div className="flex flex-col items-center gap-3 text-center">
-      <p role="alert" className="text-body text-muted">The audit trail could not be loaded. {plainError(state.error)}</p>
-      <Button variant="primary" onClick={state.retry}>Retry</Button>
-    </div>
+    <ErrorState size="panel" title="Could not load the audit trail" error={state.error} onRetry={state.retry} />
   ) : entityId ? (
     <p className="text-center text-body text-muted">
       No entries match the entity ID <span className="tabular font-semibold text-ink">{entityId}</span>{entityType !== "all" && <> among {label(entityType)} entries</>}. The match is exact and case-sensitive.

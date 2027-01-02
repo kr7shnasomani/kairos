@@ -5,6 +5,7 @@ describe("label", () => {
   it("humanises snake_case", () => {
     expect(label("deviation_flag")).toBe("Deviation flag");
     expect(label("work_order_created")).toBe("Work order created");
+    expect(label("MAX_OPERATING_PRESSURE")).toBe("Max operating pressure");
   });
 
   it("applies overrides where the naive humanisation would be wrong", () => {

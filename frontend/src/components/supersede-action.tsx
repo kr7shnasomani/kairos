@@ -1,24 +1,30 @@
 "use client";
 
 import { label } from "@/lib/labels";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ingestDocument, supersedeDocument } from "@/lib/api";
+import { getDocumentStatus, ingestDocument, supersedeDocument } from "@/lib/api";
 import { useRole, RESOLVE_ROLES, AUTHORITY_ASSERT_ROLES, visibleTo } from "@/components/use-role";
 import { Button, Modal } from "@/components/ui";
-import type { AuthorityLevel } from "@/lib/types";
+import { TERMINAL_STAGES, type AuthorityLevel } from "@/lib/types";
+import { ACCEPTED_FILES } from "@/lib/utils";
 
 const DOC_TYPES = [
   "oem_manual", "procedure", "inspection_report", "ptw",
   "shift_log", "regulation", "pid_drawing", "incident_report",
 ] as const;
+const POLL_MS = 3000;
+const MAX_POLLS = 100; // 5 minutes, then the server says why it cannot be replaced yet
 
 export function SupersedeAction({ documentId, assetId }: { documentId: string; assetId?: string | null }) {
   const role = useRole();
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"Uploading" | "Reading the replacement" | null>(null);
+  // Closing the dialog, or leaving the page, stops a supersede that has not happened yet.
+  const wanted = useRef(false);
+  useEffect(() => () => { wanted.current = false; }, []);
   const [done, setDone] = useState<string | null>(null);
   // Set instead of `done` when the backend held the supersede for MoC approval (HTTP 202).
   const [pendingMoc, setPendingMoc] = useState<{ mocId: string | null; newId: string } | null>(null);
@@ -48,8 +54,9 @@ export function SupersedeAction({ documentId, assetId }: { documentId: string; a
     // The replacement describes the same equipment, so it links to the same asset.
     if (assetId) fd.append("asset_id", assetId);
 
-    setBusy(true);
+    setBusy("Uploading");
     setError(null);
+    wanted.current = true;
     let newId = replacementId;
     try {
       // Two steps: the replacement enters the vault, then the old version's validity window closes.
@@ -62,6 +69,15 @@ export function SupersedeAction({ documentId, assetId }: { documentId: string; a
         newId = ingested.document_id;
         setReplacementId(newId);
       }
+      // Which limits the replacement gives is known once it is read, and until then the server refuses.
+      setBusy("Reading the replacement");
+      for (let polls = 0; polls < MAX_POLLS; polls++) {
+        const stage = await getDocumentStatus(newId).then(({ data }) => data?.stage, () => undefined);
+        if (stage && TERMINAL_STAGES.includes(stage)) break;
+        if (!wanted.current) return;
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      }
+      if (!wanted.current) return;
       const res = await supersedeDocument(documentId, newId);
       if (res.status === "pending_moc_approval") {
         // Nothing is superseded yet: the old document stays current until the MoC is approved.
@@ -81,8 +97,13 @@ export function SupersedeAction({ documentId, assetId }: { documentId: string; a
           : reason,
       );
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
+  }
+
+  function close() {
+    wanted.current = false;
+    setOpen(false);
   }
 
   // The explanation lives with the button: on the page it showed for the read-only auditor too,
@@ -104,42 +125,40 @@ export function SupersedeAction({ documentId, assetId }: { documentId: string; a
       </section>
 
       {open && (
-        <Modal title="Supersede document" onClose={() => setOpen(false)}>
+        <Modal title="Supersede document" onClose={close}>
           {pendingMoc ? (
             <div className="space-y-3" role="status">
               <p className="text-body text-ink">
-                Awaiting MoC approval. <span className="font-semibold text-accent">{documentId}</span> is
+                Awaiting MoC approval. <span className="font-semibold text-ink">{documentId}</span> is
                 still current; it is not superseded yet.
               </p>
               <p className="text-caption text-muted">
-                The replacement <span className="font-semibold text-accent">{pendingMoc.newId}</span> is
+                The replacement <span className="font-semibold text-ink">{pendingMoc.newId}</span> is
                 stored in the vault. Change request{" "}
-                <span className="font-semibold text-accent">{pendingMoc.mocId ?? "pending"}</span> must be
-                approved by an engineer or admin
+                <span className="font-semibold text-ink">{pendingMoc.mocId ?? "pending"}</span> must be approved{" "}
                 {pendingMoc.mocId && (
                   <>
-                    {" "}
                     on{" "}
                     <Link href={`/governance/moc/${encodeURIComponent(pendingMoc.mocId)}`} className="text-link hover:underline">
                       the MoC page
-                    </Link>
+                    </Link>{" "}
                   </>
                 )}
-                . After approval, repeat this supersede with the same replacement to apply it.
+                by an engineer or admin who neither asked for it nor uploaded the replacement. After approval, repeat this supersede with the same replacement to apply it.
               </p>
-              <Button variant="ghost" onClick={() => setOpen(false)}>Close</Button>
+              <Button variant="cancel" onClick={() => setOpen(false)}>Close</Button>
             </div>
           ) : done ? (
             <div className="space-y-3">
               <p className="text-body text-ink">
-                Document <span className="font-semibold text-accent">{documentId}</span> superseded.
-                New document: <span className="font-semibold text-accent">{done}</span>.
+                Document <span className="font-semibold text-ink">{documentId}</span> superseded.
+                New document: <span className="font-semibold text-ink">{done}</span>.
               </p>
               <p className="text-caption text-muted">
                 The blast-radius panel below now shows downstream items flagged for review.
                 If any affected edge has authority ≤ 3, an MoC item may have been auto-created.
               </p>
-              <Button variant="ghost" onClick={() => setOpen(false)}>Close</Button>
+              <Button variant="cancel" onClick={() => setOpen(false)}>Close</Button>
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -155,9 +174,10 @@ export function SupersedeAction({ documentId, assetId }: { documentId: string; a
                   </span>
                   <input
                     ref={fileRef}
+                    onChange={() => setReplacementId(null)}
                     type="file"
                     required
-                    accept=".pdf,.json,.txt,.docx"
+                    accept={ACCEPTED_FILES}
                     className="text-caption text-muted file:mr-3 file:rounded-md file:border file:border-line file:bg-surface-2 file:px-2.5 file:py-1 file:text-label file:font-semibold file:text-ink"
                   />
                 </label>
@@ -198,11 +218,11 @@ export function SupersedeAction({ documentId, assetId }: { documentId: string; a
               )}
 
               <div className="flex justify-end gap-2 pt-1">
-                <Button variant="ghost" type="button" onClick={() => setOpen(false)}>
+                <Button variant="cancel" type="button" onClick={close}>
                   Cancel
                 </Button>
-                <Button variant="primary" type="submit" disabled={busy}>
-                  {busy ? "Uploading…" : "Confirm supersede"}
+                <Button variant="primary" type="submit" disabled={!!busy}>
+                  {busy ? `${busy}…` : "Confirm supersede"}
                 </Button>
               </div>
             </form>

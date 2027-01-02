@@ -1,9 +1,10 @@
 "use client";
 
 // Hybrid search locked to one asset's knowledge.
-import { useId, useState } from "react";
-import { AuthorityBadge, Button } from "@/components/ui";
+import { useState } from "react";
+import { AuthorityBadge, Button, ErrorState } from "@/components/ui";
 import { searchAsset, type AssetSearchHit } from "@/lib/api";
+import { label } from "@/lib/labels";
 import { plainError } from "@/lib/utils";
 import { disputedValues, type CopilotAnswer } from "@/lib/copilot";
 import { RouteLink } from "@/components/route-link";
@@ -14,10 +15,8 @@ export function AssetSearch({ assetId }: { assetId: string }) {
   const [hits, setHits] = useState<AssetSearchHit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingMoc, setPendingMoc] = useState<CopilotAnswer["pending_moc"]>([]);
-  const formId = useId();
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function search() {
     if (!q.trim()) return;
     setBusy(true);
     setError(null);
@@ -39,7 +38,7 @@ export function AssetSearch({ assetId }: { assetId: string }) {
         <p className="mt-0.5 text-caption text-muted">Documents linked to {assetId}, ranked by authority then relevance.</p>
       </div>
       <div className="px-4 py-4 sm:px-5">
-        <form id={formId} onSubmit={submit} className="flex gap-2">
+        <form onSubmit={(e) => { e.preventDefault(); void search(); }} className="flex gap-2">
           <input
             type="search"
             aria-label={`Search ${assetId}`}
@@ -50,16 +49,11 @@ export function AssetSearch({ assetId }: { assetId: string }) {
           />
           <Button type="submit" variant="primary" disabled={busy || !q.trim()}>{busy ? "Searching…" : "Search"}</Button>
         </form>
-        {error && (
-          <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-body text-muted">Could not search {assetId}. {error}</p>
-            <Button type="submit" form={formId}>Retry</Button>
-          </div>
-        )}
+        {error && <ErrorState size="row" className="mt-3" title={`Could not search ${assetId}`} error={error} onRetry={() => void search()} />}
         {hits && hits.length === 0 && <p className="mt-3 text-caption text-muted">No documents for {assetId} match that query.</p>}
         {hits && hits.length > 0 && (pendingMoc ?? []).length > 0 && (
           <p role="alert" className="mt-3 rounded-lg border border-[color-mix(in_srgb,var(--caution)_45%,var(--line))] bg-[color-mix(in_srgb,var(--caution)_10%,var(--surface))] px-3 py-2 text-caption text-caution-ink">
-            {disputedValues(pendingMoc ?? [], "on this asset")} These documents may disagree: {(pendingMoc ?? []).map((m) => `${m.parameter.replaceAll("_", " ")} on ${m.asset_id}`).join(", ")}.
+            {disputedValues(pendingMoc ?? [], "on this asset")} These documents may disagree: {(pendingMoc ?? []).map((m) => `${label(m.parameter).toLowerCase()} on ${m.asset_id}`).join(", ")}.
           </p>
         )}
         {hits && hits.length > 0 && (

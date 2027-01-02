@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { Button } from "@/components/ui";
+import { ErrorState } from "@/components/ui";
 import "./globals.css";
 
 // Custom global-error boundary. Next 16.2.10's *default* `_global-error` page fails
@@ -10,6 +10,7 @@ import "./globals.css";
 // replaces the root layout, so it renders its own <html>/<body> and imports the
 // stylesheet itself; no providers or context-dependent components exist at this level.
 export default function GlobalError({
+  error,
   reset,
 }: {
   error: Error & { digest?: string };
@@ -27,14 +28,16 @@ export default function GlobalError({
       <body className="bg-canvas font-sans text-ink">
         <title>Something Went Wrong | Kairos</title>
         <main id="main" className="grid min-h-dvh place-items-center px-5">
-          <div className="w-full max-w-sm text-center">
+          <div className="w-full max-w-lg py-10">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo.png" alt="Kairos" width={48} height={48} className="mx-auto size-12 rounded-xl object-cover" />
-            <h1 className="mt-5 text-display font-semibold">Something Went Wrong</h1>
-            <p className="mt-1.5 text-body leading-relaxed text-muted">
-              Kairos hit an error it could not recover from. Retry, or reload the page.
-            </p>
-            <Button variant="primary" onClick={reset} className="mt-6">Retry</Button>
+            <img src="/logo.png" alt="Kairos" width={40} height={40} className="mx-auto mb-6 size-10 object-cover" />
+            <ErrorState
+              as="h1"
+              title="Something Went Wrong"
+              error="Kairos hit an error it could not recover from. Retry, or reload the page."
+              onRetry={reset}
+              note={error.digest && `Reference ${error.digest}`}
+            />
           </div>
         </main>
       </body>

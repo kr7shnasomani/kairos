@@ -4,12 +4,12 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { BriefRecheck, InfoRequest, QuarantineItem } from "@/lib/types";
 import { capitalize, cn, relativeTime, triggerLabel } from "@/lib/utils";
-import { Button, CloseButton, StatusBadge } from "@/components/ui";
+import { Button, CloseButton, StatusBadge, ErrorState } from "@/components/ui";
 import { Skeleton } from "@/components/skeleton";
 import { getItemPhoto } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
 import { STATUS_META, SlaChip, briefRecheck, formatContent, isExtraction, isRaisedDeviation, kindLabel, submitterLabel } from "./columns";
-import type { ActionMode } from "./actions";
+import { LIMITS_KEPT, type ActionMode } from "./actions";
 
 import { Icon } from "@/components/icon";
 import { useIsDemo } from "@/components/use-role";
@@ -102,10 +102,7 @@ function ItemPhoto({ itemId }: { itemId: string }) {
   if (link.status === "loading") return <Skeleton className="h-48 w-full" />;
   if (link.status === "error" || broken) {
     return (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border border-line bg-surface-2 p-3 text-body text-muted">
-        The photo could not be shown.
-        {link.status === "error" && <Button onClick={link.retry}>Retry</Button>}
-      </div>
+      <ErrorState size="row" className="border border-line bg-surface-2 p-3" title="Could not show the photo" error={link.status === "error" ? link.error : undefined} onRetry={link.status === "error" ? link.retry : undefined} />
     );
   }
   return (
@@ -157,7 +154,7 @@ function RecheckBody({ recheck }: { recheck: BriefRecheck }) {
           <p className="mt-1 text-body text-pretty text-ink">
             {outcome.wrong_document_ids.length === 0
               ? "No document was found wrong."
-              : `${outcome.facts_disputed} fact${outcome.facts_disputed === 1 ? "" : "s"} marked as disputed.`}
+              : `${outcome.facts_disputed} fact${outcome.facts_disputed === 1 ? "" : "s"} marked as disputed.${outcome.limits_kept ? ` ${LIMITS_KEPT}` : ""}`}
           </p>
           {outcome.note && <p className="mt-1 whitespace-pre-wrap break-words text-body text-ink">{outcome.note}</p>}
         </section>

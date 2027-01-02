@@ -40,6 +40,9 @@ class Graph:
             raise ConnectionError("graph")
         return [{"edge_id": f"e-{document_id}", "was": "verified"}]
 
+    async def limits_in_force(self, _asset_id):
+        return []
+
     async def restore_document_facts(self, asset_ids, *, why, still_wrong):
         Graph.restored.append((asset_ids, why, still_wrong))
 
@@ -65,6 +68,15 @@ async def test_reports_on_one_brief_share_one_item():
     assert [r["note"] for r in context["reports"]] == ["Wrong seal", "Torque is out of date"]
     assert context["sources"] == [
         {"document_id": "DOC-A", "title": "Seal bulletin.pdf"}, {"document_id": "DOC-B", "title": "DOC-B"}]
+
+
+async def test_a_recheck_without_equipment_belongs_to_the_site_of_its_brief():
+    """A shift handover's report went to every plant's reviewers, who could settle it."""
+    handover = {**BRIEF, "asset_id": None, "ptw_id": None}
+    db = Tables(operational_events=[{"event_id": "ev-9", "site_id": "SITE_001"}])
+    await queue_recheck(db, {**handover, "trigger_event_id": "ev-9"}, "u-1", "Wrong")
+    await queue_recheck(db, {**handover, "brief_id": "B-2", "trigger_event_id": None, "recipient_user_id": "site-SITE_002"}, "u-1", "Wrong")
+    assert [i["session_context"]["site_id"] for i in db.tables["quarantine_items"]] == ["SITE_001", "SITE_002"]
 
 
 async def test_a_report_after_the_check_opens_a_new_item(graph):
@@ -107,7 +119,7 @@ async def test_naming_a_wrong_document_disputes_its_facts_and_only_its(graph):
     assert out["facts_disputed"] == 1 and graph.calls == [("DOC-A", ["P-101"], "u-rel")]
     [item] = db.tables["quarantine_items"]
     assert item["review_status"] == "archived" and item["session_context"]["outcome"] == {
-        "wrong_document_ids": ["DOC-A"], "note": "Superseded seal", "facts_disputed": 1}  # what the page says about it
+        "wrong_document_ids": ["DOC-A"], "note": "Superseded seal", "facts_disputed": 1, "limits_kept": 0}  # what the page says about it
     audit = db.tables["audit_log"][0]
     assert audit["action"] == "brief_recheck_settled" and audit["details"]["facts"] == [{"edge_id": "e-DOC-A", "was": "verified"}]
 

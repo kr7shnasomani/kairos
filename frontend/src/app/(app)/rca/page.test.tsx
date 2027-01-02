@@ -179,7 +179,7 @@ describe("RcaPage", () => {
     mocks.getRcaPack.mockRejectedValueOnce(new Error("Asset not found (HTTP 404)"));
     render(<RcaPage />);
     await assemble();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Asset not found (HTTP 404)");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Asset not found.");
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     cleanup();
 

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { Conflict } from "@/lib/types";
+import { label } from "@/lib/labels";
 import { capitalize, relativeTime, slaCountdown } from "@/lib/utils";
 import { Button, StatusBadge, type TableColumn } from "@/components/ui";
 import { LinkArrow } from "@/components/icon";
@@ -32,17 +33,9 @@ export function winningLabel(c: ConflictRow): string {
   return sourceName(s) ?? `Source ${winningSide(c).toUpperCase()}`;
 }
 
-/** The two conflict producers emit different source shapes, and the column has to read both.
- *
- *  `services/graph.py detect_conflict` — 93 of 94 live rows — emits only `edge_id`,
- *  `document_id`, `authority_level` and `confidence`. It fires whenever two edges share a
- *  `relationship_type` from different documents, WITHOUT comparing what they assert, so there is
- *  no contradicting value to show and none is stored. Reading `source.value` on those rows
- *  produced the literal "— vs —" on every one.
- *
- *  The seeded engineering conflict (HE-301 max operating pressure, 18.5 bar against 16.2 bar)
- *  does carry `value` plus a human-readable `source`. That row is the one this column was built
- *  for and it must keep rendering exactly as before.
+/** A conflict between two limits carries both values (`services/conflicts.py`), and so do the seeded ones. Older
+ *  rows hold only the two documents: they were filed for sharing a kind of link, before values were compared.
+ *  Reading `source.value` on those produced the literal "— vs —".
  *
  *  So: show the disagreement when the data actually holds one, and otherwise name the two
  *  sources — real provenance rather than an em dash. "vs" is reserved for a genuine
@@ -100,7 +93,7 @@ export function buildColumns(
         const detail = contradiction(r);
         return (
           <span className="block min-w-0">
-            <span className="block truncate font-medium text-ink">{capitalize(r.parameter.replace(/_/g, " "))}</span>
+            <span className="block truncate font-medium text-ink">{label(r.parameter)}</span>
             {detail ? (
               <span
                 className="tabular block truncate text-label text-muted"

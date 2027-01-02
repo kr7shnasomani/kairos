@@ -127,12 +127,12 @@ async def test_lookup_failure_keeps_the_citation():
 def test_brief_dates_read_as_dates_not_iso_strings():
     from datetime import UTC, datetime
 
-    from api.services.brief_engine import _when
+    from api.services.brief_facts import when
 
-    assert _when("2026-10-08T11:56:10.092277+00:00") == "8 Oct 2026, 11:56 UTC"
-    assert _when("2026-10-08T17:26:00+05:30") == "8 Oct 2026, 11:56 UTC"
-    assert _when(datetime(2026, 10, 8, 18, 6, tzinfo=UTC)) == "8 Oct 2026, 18:06 UTC"
-    assert _when("?") == "?"
+    assert when("2026-10-08T11:56:10.092277+00:00") == "8 Oct 2026, 11:56 UTC"
+    assert when("2026-10-08T17:26:00+05:30") == "8 Oct 2026, 11:56 UTC"
+    assert when(datetime(2026, 10, 8, 18, 6, tzinfo=UTC)) == "8 Oct 2026, 18:06 UTC"
+    assert when("?") == "?"
 
 
 # =============================================================================
@@ -140,6 +140,7 @@ def test_brief_dates_read_as_dates_not_iso_strings():
 # =============================================================================
 
 import api.services.brief_engine as brief_engine  # noqa: E402
+import api.services.brief_facts as brief_facts  # noqa: E402
 from api.models.event import ShiftHandoverEvent  # noqa: E402
 
 _LEAD = "cad613ea-8be2-4d3d-8587-f123868dfdf1"
@@ -202,21 +203,21 @@ async def test_inspection_brief_cites_the_assets_documents_but_never_a_test_file
 
 
 def test_a_date_without_an_offset_claims_no_zone():
-    assert brief_engine._when("2026-10-08T18:06:00") == "8 Oct 2026, 18:06"
+    assert brief_facts.when("2026-10-08T18:06:00") == "8 Oct 2026, 18:06"
 
 
 def test_a_permit_brief_names_its_type_in_plain_words():
     assert brief_engine._ptw_headline("PTW-DEMO-0801", "high_pressure_line", 2) == (
         "Permit PTW-DEMO-0801, high-pressure line work: 2 assets in the isolation boundary")
     assert brief_engine._ptw_headline("PTW-7", "hot_work", 1) == "Permit PTW-7, hot work: 1 asset in the isolation boundary"
-    assert brief_engine._permit_type("confined_space") == "confined-space entry"
-    assert brief_engine._permit_type("line_break") == "line break work"
+    assert brief_facts.permit_type("confined_space") == "confined-space entry"
+    assert brief_facts.permit_type("line_break") == "line break work"
 
 
 def test_a_headline_counts_in_words():
-    assert brief_engine._count(1, "alarm") == "1 alarm"
-    assert brief_engine._count(3, "open work order") == "3 open work orders"
-    assert brief_engine._count(0, "downstream dependency", "downstream dependencies") == "0 downstream dependencies"
+    assert brief_facts.count(1, "alarm") == "1 alarm"
+    assert brief_facts.count(3, "open work order") == "3 open work orders"
+    assert brief_facts.count(0, "downstream dependency", "downstream dependencies") == "0 downstream dependencies"
 
 
 async def test_handover_conflicts_are_scoped_to_the_plant():
@@ -224,19 +225,10 @@ async def test_handover_conflicts_are_scoped_to_the_plant():
     calls: list[tuple] = []
 
     class _Q:
-        def select(self, *_a):
-            return self
-
-        def in_(self, *_a):
-            return self
-
-        def like(self, col, val):
-            calls.append(("like", col, val))
-            return self
-
-        def or_(self, expr):
-            calls.append(("or", expr))
-            return self
+        def __getattr__(self, name):
+            if name == "not_":
+                return self
+            return lambda *args, **_k: calls.append((name, *args)) or self
 
         def execute(self):
             return type("R", (), {"data": []})()
@@ -244,9 +236,11 @@ async def test_handover_conflicts_are_scoped_to_the_plant():
     engine = object.__new__(brief_engine.BriefEngine)
     engine.db = type("SB", (), {"table": lambda self, _n: _Q()})()
     await engine._get_open_conflicts(None, plant_site="SITE_DEMO")
+    assert ("like", "asset_id", "DEMO-*") in calls
+    calls.clear()
     await engine._get_open_conflicts(None, plant_site="SITE_001")
-    assert calls[0] == ("like", "asset_id", "DEMO-*")
-    assert calls[1] == ("or", "asset_id.is.null,asset_id.not.like.DEMO-*")
+    # Its own plant and no showcase, whoever may see the showcase; and no row that only says which document names what.
+    assert ("filter", "asset_id", "asset_elsewhere", '("SITE_001")') in calls and any(c[:2] == ("in_", "parameter") for c in calls)
 
 
 # The sign-off panel named the viewer as signer when a name was missing, and a
@@ -262,7 +256,8 @@ def test_readable_signer_keeps_names_and_never_prints_a_bare_uuid():
 
 
 def test_handover_warnings_are_readable_and_deduplicated():
-    from api.services.brief_engine import _conflict_warnings, _list_heading
+    from api.services.brief_engine import _conflict_warnings
+    from api.services.brief_facts import list_heading
 
     rows = [
         {"parameter": "max_operating_pressure", "asset_id": "HE-301"},
@@ -273,5 +268,5 @@ def test_handover_warnings_are_readable_and_deduplicated():
         "Conflicting values for max operating pressure on HE-301",
         "Conflicting values for tube metal temperature limit",
     ]
-    assert _list_heading("Open work orders", 10, 5) == "Open work orders, 10 (showing 5):"
-    assert _list_heading("Failure history in 90 days", 1, 5, "work order") == "Failure history in 90 days, 1 work order:"
+    assert list_heading("Open work orders", 10, 5) == "Open work orders, 10 (showing 5):"
+    assert list_heading("Failure history in 90 days", 1, 5, "work order") == "Failure history in 90 days, 1 work order:"

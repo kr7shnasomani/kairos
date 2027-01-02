@@ -832,9 +832,9 @@ async def test_a_demo_report_without_an_asset_is_refused():
     with pytest.raises(ValidationError):
         DeviationFlagEvent(asset_id="", description="Bolt missing")
     with pytest.raises(HTTPException) as exc:
-        await _canonical_asset("", None, None, DEMO)
+        await _canonical_asset("", None, DEMO)
     assert exc.value.status_code == 403
-    assert await _canonical_asset(None, None, None, REAL) is None
+    assert await _canonical_asset(None, None, REAL) is None
 
 
 # --- by-id reads: a real account asking for a showcase record by its id ----------------------------
@@ -1086,8 +1086,8 @@ def test_every_demo_reachable_route_guards_the_extra_ids_it_writes():
     from api.routers import assets, elicitation, events
 
     asset_src = inspect.getsource(assets)
-    assert asset_src.count("tenant.guard_asset(current_user, row.parent_asset_id)") == 1
-    assert asset_src.count("tenant.guard_asset(current_user, payload.parent_asset_id)") == 1
+    assert asset_src.count("for tag in (row.asset_id, row.parent_asset_id):") == 1
+    assert asset_src.count("tenant.guard_asset(current_user, parent_id)") == 1
     assert "tenant.guard_document(current_user, doc.data[0])" in inspect.getsource(events.ingest_inspection_complete)
     assert "guard_work_order(db, current_user, payload.work_order_id)" in inspect.getsource(events.ingest_work_order)
     assert "guard_work_order(db, current_user, payload.work_order_id)" in inspect.getsource(elicitation.trigger_elicitation)
@@ -1131,11 +1131,11 @@ def test_a_brief_a_demo_visitor_triggers_is_addressed_to_the_demo_account():
     assert tenant.own_brief(DEMO, {"site_id": "SITE_DEMO"})["assigned_technician_id"] == DEMO["user_id"]
     assert tenant.own_brief(DEMO, {"assigned_technician_id": "DEMO-TECH-1"}) == {"assigned_technician_id": "DEMO-TECH-1"}
     assert tenant.own_brief(REAL, {"site_id": "SITE_DEMO"}) == {"site_id": "SITE_DEMO"}
-    for route in (events.ingest_work_order, events.ingest_tag_out, events.ingest_inspection_complete):
+    for route in (events.ingest_work_order, events.ingest_tag_out, events.ingest_inspection_complete, events.ingest_alarm):
         assert "tenant.own_brief(current_user" in inspect.getsource(route), route.__name__
     # Every brief that can go to a whole site goes to the named person first.
     lines = [x for x in inspect.getsource(brief_engine).splitlines() if "recipient_user_id=" in x and "site-" in x]
-    assert len(lines) == 4 and all("assigned_technician_id" in x for x in lines)
+    assert len(lines) == 5 and all("assigned_technician_id" in x for x in lines)
 
 
 async def test_the_demo_imports_a_small_batch_of_assets_at_a_time():

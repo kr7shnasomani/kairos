@@ -5,6 +5,10 @@ staff (engineer, reliability, admin) and to the person the programme is about, m
 `personnel_id` or e-mail; anyone else gets 403 and the list shows them only their own.
 """
 
+import asyncio
+import uuid
+from datetime import UTC, datetime
+
 from tests.conftest import FIELD_EMAIL, uid
 
 
@@ -12,14 +16,24 @@ from tests.conftest import FIELD_EMAIL, uid
 # Voice note ingest (Task 19 / Layer 3)
 # ---------------------------------------------------------------------------
 
+async def _work_order(client, asset_id):
+    """A work order the plant's system has reported: a note about any other is refused."""
+    work_order_id, now = f"WO-VOICE-{uid()}", datetime.now(UTC).isoformat()
+    r = await client.post("/events/work-order", json={
+        "event_id": str(uuid.uuid4()), "source_system": "test-eam", "site_id": "SITE_001", "occurred_at": now, "received_at": now,
+        "work_order_id": work_order_id, "asset_id": asset_id, "failure_code": "SEAL_LEAK", "description": "voice note test"})
+    assert r.status_code == 202, r.text
+    return work_order_id
+
+
 async def test_voice_note_ingest_accepted(admin_client, shared_asset_id):
     """Upload a minimal WAV-like blob — expect 202 accepted with task_id."""
-    work_order_id = f"WO-VOICE-{uid()}"
+    work_order_id = await _work_order(admin_client, shared_asset_id)
     # Minimal 44-byte WAV header stub (not a real WAV, but enough for upload test)
     audio_bytes = b"RIFF" + b"\x00" * 40 + f"voice-test-{uid()}".encode()
     r = await admin_client.post(
         f"/elicitation/{work_order_id}/voice",
-        files={"file": ("note.wav", audio_bytes, "application/octet-stream")},
+        files={"file": ("note.wav", audio_bytes, "audio/wav")},
         data={"submitted_by": "TECH-001"},
     )
     assert r.status_code == 202
@@ -34,10 +48,10 @@ async def test_voice_note_ingest_accepted(admin_client, shared_asset_id):
 
 async def test_voice_note_idempotent(admin_client, shared_asset_id):
     """Same audio bytes uploaded twice — both return 202 (dedup or accepted)."""
-    work_order_id = f"WO-VOICE-DUP-{uid()}"
+    work_order_id = await _work_order(admin_client, shared_asset_id)
     audio_bytes = b"RIFF" + b"\x00" * 40 + f"dedup-voice-{uid()}".encode()
     kwargs = dict(
-        files={"file": ("note.wav", audio_bytes, "application/octet-stream")},
+        files={"file": ("note.wav", audio_bytes, "audio/wav")},
         data={"submitted_by": "TECH-001"},
     )
     r1 = await admin_client.post(f"/elicitation/{work_order_id}/voice", **kwargs)
@@ -189,7 +203,11 @@ async def test_submit_offboarding_responses(admin_client):
     questions_r = await admin_client.get(f"/elicitation/offboarding/{session_id}/questions")
     assert questions_r.status_code == 200
     items = questions_r.json()["items"]
-    assert len(items) >= 1
+    for _ in range(60):  # a worker writes the questions
+        if items[0]["questions"]:
+            break
+        await asyncio.sleep(1)
+        items = (await admin_client.get(f"/elicitation/offboarding/{session_id}/questions")).json()["items"]
     item_id = items[0]["id"]
 
     r = await admin_client.post(f"/elicitation/offboarding/{session_id}/responses", json={
@@ -220,6 +238,11 @@ async def test_submit_elicitation_responses(admin_client, shared_asset_id):
     assert trigger.status_code == 200
     assert trigger.json()["triggered"] is True
 
+    for _ in range(60):  # a workflow starts the interview
+        interview = await admin_client.get(f"/elicitation/{wo_id}/questions")
+        if interview.status_code == 200 and interview.json()["questions"]:
+            break
+        await asyncio.sleep(1)
     r = await admin_client.post(f"/elicitation/{wo_id}/responses", json={
         "responses": [
             {"question": "What symptoms did you observe?", "answer": "Vibration increased steadily over 2h"},

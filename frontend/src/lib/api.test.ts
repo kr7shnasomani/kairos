@@ -379,6 +379,27 @@ describe("overview adapters", () => {
     expect((await getCrossSitePatterns()).data.site_names).toEqual({ SITE_DEMO: "Bharuch Complex" });
   });
 
+  it("reads a limit's value from the graph, and a copy saved before limits had one", async () => {
+    const edge = { relationship_type: "MAX_OPERATING_PRESSURE", document_id: "D", authority_level: 3, verification_status: "unverified" };
+    const facts = [
+      { edge: { ...edge, value: "18.5 bar", restated: false, differs: true }, target: { concept_id: "LIMIT-MAX_OPERATING_PRESSURE" } },
+      { edge: { ...edge, relationship_type: "DOCUMENTED_BY" }, target: { name: "sop.pdf" } },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
+      String(url).endsWith("/knowledge") ? { facts } : String(url).endsWith("/aliases") ? [] : { asset_id: "HE-301", name: "E" }), { status: 200 })));
+    const { getAssetDetail } = await import("./api");
+    const [limit, link] = (await getAssetDetail("HE-301")).data!.knowledge!;
+    expect(limit).toMatchObject({ relationshipLabel: "Max operating pressure", limit: { value: "18.5 bar", restated: false, differs: true } });
+    expect(link.limit).toBeUndefined();
+  });
+
+  it("lists an asset once in a blast radius, unverified if any of its links is", async () => {
+    const link = (edge_id: string, verification_status: string) => ({ edge: { edge_id, verification_status }, source: { asset_id: "HE-301", name: "Exchanger" }, target: {} });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ document_id: "D-1", affected_count: 1, affected: [link("a", "verified"), link("b", "unverified")] }), { status: 200 })));
+    const { getBlastRadius } = await import("./api");
+    expect((await getBlastRadius("D-1")).data!.items).toMatchObject([{ asset_id: "HE-301", flagged_for_review: true }]);
+  });
+
   it("asks for the event summary in the viewer's days", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ total: 0, by_priority: {}, by_type: {}, daily: [] }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);

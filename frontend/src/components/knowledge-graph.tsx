@@ -17,8 +17,7 @@ import {
 } from "@xyflow/react";
 import { getKnowledgeGraph, getOtCoverage, isNotFound } from "@/lib/api";
 import type { GraphNodeData, GraphEdgeData, KnowledgeGraphData, OtCoverage, AuthorityLevel } from "@/lib/types";
-import { AuthorityBadge, Button, CloseButton, EmptyState, StatusBadge } from "@/components/ui";
-import { plainError } from "@/lib/utils";
+import { AuthorityBadge, CloseButton, EmptyState, StatusBadge, ErrorState } from "@/components/ui";
 import { label } from "@/lib/labels";
 import { useFetch, type FetchState } from "@/lib/use-fetch";
 import { routeAllowed, useRole } from "@/components/use-role";
@@ -452,11 +451,7 @@ export function GraphCanvas({
       );
     }
     return (
-      <div role="alert" className="flex flex-col items-center justify-center gap-3 rounded-xl border border-line bg-surface px-6 text-center" style={box}>
-        <p className="text-body font-medium text-ink">Couldn&apos;t load the graph for {assetId}.</p>
-        <p className="max-w-sm text-caption text-muted">{plainError(state.error)}</p>
-        <Button onClick={state.retry}>Retry</Button>
-      </div>
+      <ErrorState size="panel" className="border border-line bg-surface" style={box} title={`Could not load the graph for ${assetId}`} error={state.error} onRetry={state.retry} />
     );
   }
 

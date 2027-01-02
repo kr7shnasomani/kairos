@@ -80,3 +80,13 @@ describe("status marks", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+// A white Cancel on a white dialog read as text in a frame.
+describe("the way out of a dialog or a form", () => {
+  it("is grey everywhere", () => {
+    const offenders = sources.flatMap(([f, src]) =>
+      [...src.matchAll(/<Button\b(?:(?!<Button\b|<\/Button>)[\s\S])*?>\s*(?:Cancel|Close)\s*<\/Button>/g)].filter((m) => !m[0].includes('variant="cancel"')).map((m) => `${f}: ${m[0]}`),
+    );
+    expect(offenders).toEqual([]);
+  });
+});

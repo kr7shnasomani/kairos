@@ -69,19 +69,28 @@ def sheet_count(file_bytes: bytes, mime_type: str = "application/pdf") -> int | 
         return None
 
 
+_TAG_KEYS = {"id", "tag", "loop_id", "boundary_id"}
+
+
 def with_unique_ids(topology: dict[str, Any]) -> dict[str, Any]:
     """The topology with every group present and every element carrying its own id.
 
     Element ids key the review rows and the graph nodes, and the model is only asked to keep them
-    unique. Two valves sharing one id were stored as one, so the second never reached a reviewer.
+    unique. Two valves sharing one id were stored as one, so the second never reached a reviewer. What it did not
+    write as an object is an element too, under the text it gave: a valve returned as the word "XV-3" vanished.
     """
     seen: set[str] = set()
     out = dict(topology)
     for group in _TOPOLOGY_KEYS:
         out[group] = []
-        for element in topology.get(group) or []:
-            if not isinstance(element, dict):
+        found = topology.get(group)
+        if isinstance(found, dict):  # one element, or a group keyed by tag
+            found = [found] if _TAG_KEYS & found.keys() else [{"tag": k, **v} if isinstance(v, dict) else {"tag": k, "note": v} for k, v in found.items()]
+        for element in found if isinstance(found, list) else [found]:
+            if element is None or element == "":
                 continue
+            if not isinstance(element, dict):
+                element = {"tag": element if isinstance(element, str) else json.dumps(element, ensure_ascii=False, default=str)}
             base = str(
                 element.get("id") or element.get("tag") or element.get("loop_id") or element.get("boundary_id")
                 or f"TOPO-{group}"

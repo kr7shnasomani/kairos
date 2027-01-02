@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Brief } from "@/lib/types";
 import { ackBrief, countersignBrief } from "@/lib/api";
@@ -53,6 +53,16 @@ describe("BriefDetail", () => {
     // Not sticky: pinned, it slid over the evidence cards as the page scrolled.
     expect(screen.getByTestId("brief-acknowledgment")).not.toHaveClass("lg:sticky");
     expect(screen.getByLabelText("Engineer signature")).toHaveClass("min-h-9");
+  });
+
+  it("draws the sections of the text as headings and lists, and other text as written", () => {
+    const body = "Permit PTW-9 in Line 3\nIsolation boundary: V-247\n\nIsolation points, 2:\n  • XV-203, gate valve\n  • XV-204\n  Double block and bleed.\n\n⚠ Unverified, 1:\n  • XV-204: “stuck”";
+    render(<BriefDetail brief={{ ...brief, body }} />);
+    const text = within(screen.getByTestId("brief-body"));
+    expect(text.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Isolation points, 2", "Unverified, 1"]);
+    expect(text.getAllByRole("listitem").map((l) => l.textContent)).toEqual(["XV-203, gate valve", "XV-204", "XV-204: “stuck”"]);
+    expect(text.getByText("Double block and bleed.")).toBeInTheDocument();
+    expect(text.getByText(/Permit PTW-9 in Line 3/)).toHaveTextContent("Isolation boundary: V-247");
   });
 
   // A signature is checked and dated by the server, so it is never kept for later.
@@ -166,6 +176,16 @@ describe("BriefDetail", () => {
     const card = screen.getByTestId("brief-acknowledgment");
     expect(card).toHaveTextContent("acknowledged by Lata Deshmukh, countersigned by Dr. Sunita Rao");
     expect(card).not.toHaveTextContent("engineer@kairos.local");
+  });
+
+  it("sends the reader of a changed permit to its newer brief, and takes no signature", () => {
+    who.role = "reliability";
+    render(<BriefDetail brief={{ ...brief, requires_countersignature: true, can_ack: false, acknowledged_by: "u-x", replaced_by: "BRF-102" }} />);
+    who.role = "engineer";
+
+    expect(screen.getByRole("link", { name: "Open the newer brief" })).toHaveAttribute("href", "/briefs/BRF-102");
+    expect(screen.queryByRole("button", { name: "Countersign permit" })).toBeNull();
+    expect(screen.getByTestId("brief-acknowledgment")).toHaveTextContent("Nobody can sign this brief any more");
   });
 
   it("says 'the recipient' when the record has no name, not the viewer's email", () => {

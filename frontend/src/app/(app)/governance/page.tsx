@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { getConflictTotal, getMocList, getPendingQuarantine, getSlaReport } from "@/lib/api";
 import { useFetch } from "@/lib/use-fetch";
-import { Button, KpiCard, PageHeader } from "@/components/ui";
+import { KpiCard, PageHeader, ErrorState } from "@/components/ui";
 import { LinkArrow } from "@/components/icon";
 
 type SurfaceKey = "conflicts" | "quarantine" | "moc" | "sla" | "timestamp-drift" | "push-volume-gate" | "circuit-breaker" | "model-gate";
@@ -116,10 +116,7 @@ export default function GovernancePage() {
       />
 
       {state.status === "error" ? (
-        <div role="alert" data-testid="governance-summary" className="mt-6 flex flex-wrap items-center justify-between gap-3 border border-line bg-surface px-4 py-3 text-caption">
-          <span className="text-muted">Live counts are unavailable.</span>
-          <Button onClick={state.retry}>Retry</Button>
-        </div>
+        <ErrorState size="row" className="mt-6 border border-line bg-surface p-4" data-testid="governance-summary" title="Could not load the live counts" error={state.error} onRetry={state.retry} />
       ) : (
         <div data-testid="governance-summary" className="mesh mt-6 grid-cols-2 lg:grid-cols-4">
           <KpiCard href="/governance/conflicts" label="Open conflicts" value={overview?.openConflicts ?? 0} sub="Awaiting decision" tone={overview?.openConflicts ? "danger" : "neutral"} loading={loading} />

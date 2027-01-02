@@ -45,6 +45,8 @@ class SynthesizeResponse(BaseModel):
     # explicit warning banner identifying the pending MoC by number" — the graph is not updated
     # until the MoC is signed, so an answer drawn from that asset must say the value is contested.
     pending_moc: list[dict[str, Any]] = Field(default_factory=list)
+    # Values an approved change replaced that a source of this answer still gives; null when nobody could check.
+    old_values: list[dict[str, Any]] | None = Field(default_factory=list)
 
 
 class AnswerFeedbackRequest(BaseModel):
@@ -185,6 +187,8 @@ class ExtractionResult(BaseModel):
     # Entity extraction stops at `NER_TEXT_BUDGET`; search indexes the whole text. Null when no text is indexed.
     characters_read: int | None = Field(None, description="Characters read for names and tags")
     characters_total: int | None = Field(None, description="Characters of text in the document")
+    limits_unread: bool = Field(False, description="The model did not answer, so the limits were not read. Sending the same file again retries")
+    not_read: str | None = Field(None, description="Parts of the file that were seen and not read, such as pictures beside the text, in words")
 
 
 class SearchResult(BaseModel):

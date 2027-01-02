@@ -1,6 +1,6 @@
 "use client";
 
-import { EmptyState, PageHeader, StatusBadge, Button, BackLink } from "@/components/ui";
+import { EmptyState, PageHeader, StatusBadge, BackLink, ErrorState } from "@/components/ui";
 import { getCrossSitePatterns } from "@/lib/api";
 import { label, plural } from "@/lib/labels";
 import type { CrossSitePattern } from "@/lib/types";
@@ -78,10 +78,7 @@ export default function CrossSiteAlertsPage() {
       )}
 
       {state.status === "error" && (
-        <div className="mt-6 flex flex-wrap items-center gap-3 rounded-xl border border-[color-mix(in_srgb,var(--danger)_30%,var(--line))] bg-[color-mix(in_srgb,var(--danger)_5%,var(--surface))] p-4 text-body text-ink">
-          <span>Couldn&apos;t load cross-site patterns.</span>
-          <Button onClick={state.retry}>Retry</Button>
-        </div>
+        <ErrorState className="mt-6" title="Could not load the cross-site patterns" error={state.error} onRetry={state.retry} />
       )}
 
       {state.status === "live" && state.data.patterns.length === 0 && (

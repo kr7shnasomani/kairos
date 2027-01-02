@@ -59,3 +59,13 @@ def test_recurrence_ignores_other_families_and_blank_codes():
     # Two work orders that both omit a code are not a recurrence of anything.
     assert _count_recurrences([{"payload": {}}, {"payload": None}, *_rows("")], failure_family("")) == 0
     assert _count_recurrences(_rows("", None), failure_family(None)) == 0
+
+
+def test_a_code_that_names_no_fault_is_no_failure_that_came_back():
+    """Two orders with "N/A" gave "failed with N/A 2 times in 90 days, the pattern suggests a systematic issue"."""
+    from api.utils.failure_families import failure_family, known_code
+
+    for code in ("UNKNOWN", "N/A", "n.a.", "None", "OTHER", "Others", "PM01", "-", "000", "Not specified", "TBD", "preventive"):
+        assert not failure_family(code) and not known_code(code), code
+    for code in ("1017", "0017", "SEAL-FAIL", "PMP-LEAK", "NOISE", "CM-BRG"):
+        assert failure_family(code) and known_code(code) == code, code

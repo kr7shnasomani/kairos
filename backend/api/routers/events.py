@@ -6,6 +6,7 @@ Publishes to Redis Streams for async brief generation.
 
 import asyncio
 import hashlib
+import json
 import re
 import uuid
 from collections import Counter
@@ -33,10 +34,13 @@ from api.dependencies import (
     demo_record_cap,
     demo_upload_cap,
     require_role,
+    same_plant,
+    same_site_recipient,
     site_scope,
 )
 from api.models.event import (
     AlarmEvent,
+    BaseEvent,
     DeviationFlagEvent,
     DeviationFlagResolveRequest,
     EventAck,
@@ -50,12 +54,15 @@ from api.models.event import (
 from api.routers.briefs import _brief_recipients, _may_read, _sign_acknowledgment
 from api.s3_storage import StorageApiError
 from api.services import tenant
-from api.services.brief_engine import BriefEngine, raised_deviation_open
+from api.services.asset_register import carriers
+from api.services.brief_engine import BriefEngine
+from api.services.brief_facts import briefs_about, needs_a_look, permit_drawn_again, raised_deviation_open, urgency
 from api.services.event_bus import EventBusService
 from api.services.identity import display_name, display_names
 from api.services.image_utils import clean_photo
 from api.services.push import alert_released, note_visitor
 from api.services.review_items import changed, still
+from api.services.tags import other_prints
 from api.services.timeline import phone_time
 from api.services.uploads import ReceivedFileDep
 from api.utils.failure_families import failure_family
@@ -87,11 +94,12 @@ def _count_recurrences(prior_rows: list[dict], family: str, work_order_id: str |
     `work_order_id` is the one just reported: the same work order sent again did not fail again."""
     if not family:
         return 0
-    return sum(
-        1 for row in prior_rows
+    # A job is reported when it opens and again when it closes, and that is one failure.
+    return len({
+        (row.get("payload") or {}).get("work_order_id") or n for n, row in enumerate(prior_rows)
         if failure_family((row.get("payload") or {}).get("failure_code")) == family
         and (work_order_id is None or (row.get("payload") or {}).get("work_order_id") != work_order_id)
-    )
+    })
 
 
 async def _store_event(db, row: dict) -> None:
@@ -102,6 +110,8 @@ async def _store_event(db, row: dict) -> None:
     back instead: the same event (type, asset, site, payload) is a retry after a partial failure
     and carries on; anything else is a 409 and the stored row is left exactly as it was.
     """
+    # Our clock, whatever the sender wrote: when a job reached us decides who may see an older interview programme.
+    row = {**row, "received_at": datetime.now(UTC).isoformat()}
     try:
         await asyncio.to_thread(lambda: db.table("operational_events").insert(row).execute())
     except APIError as exc:
@@ -136,32 +146,73 @@ async def _store_event(db, row: dict) -> None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An event with this event_id already exists.")
 
 
-async def _canonical_asset(asset_id: str | None, driver, db, current_user: dict | None = None) -> str | None:
-    """The canonical id for an event's asset, accepting confirmed aliases ("P-101" → "EQ-101").
+async def _canonical_asset(asset_id: str | None, db, current_user: dict | None = None, site_id: str | None = None, *, report: bool = False) -> str | None:
+    """The one piece of equipment an event means by a name ("P-101" → "EQ-101").
 
-    Operational systems report the tag they know. Events used to be inserted with it verbatim, so an
-    alias failed the `assets` foreign key and surfaced as an unhandled 500; an unknown tag is now a
-    404 that names the tag instead.
+    Operational systems report the tag they know, and two plants, or two units of one plant, both have a P-101. Filed on
+    whichever was registered first, a permit landed on the other machine and a flag held nothing. So a name that can mean
+    two is refused with both of them named, and one that means none is a 404.
 
-    With `current_user`, an asset on another site is reported as not registered too (same 404, so
-    its existence is not disclosed). Admin and the connector's service key see every site.
+    `site_id` is the plant the event is about. A site that no equipment carries ("Plant 1") is the sender's own word for
+    it and decides nothing. With `report`, something a person saw, it is only where to look first.
+
+    With `current_user`, an asset on another site is reported as not registered too (same 404, so its existence is not
+    disclosed). Admin and the connector's service key see every site.
     """
     if not asset_id:
         tenant.guard_asset(current_user, asset_id)  # no asset means the real plant
         return asset_id
-    from api.routers.assets import resolve_canonical_asset_id
-    from api.services.graph import GraphService
-
-    canonical = await resolve_canonical_asset_id(asset_id, GraphService(driver), db)
-    if not canonical or tenant.takes_real_tag(current_user, asset_id, canonical):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' is not registered.")
-    site = site_scope(current_user, None) if current_user else None
-    if site is not None:
-        node = await GraphService(driver).get_asset(canonical)
-        if node and not tenant.on_visible_site(current_user, node.get("site_id"), site):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id}' is not registered.")
+    pinned = site_scope(current_user, None) if current_user else None
+    spellings = dict.fromkeys((asset_id, asset_id.strip(), asset_id.strip().upper(), *other_prints(asset_id)))
+    known = await asyncio.to_thread(carriers, db, filter(None, spellings))
+    found: dict[str, str | None] = {}
+    for name in filter(None, spellings):
+        found = {a: site for a, site in known[name].items()
+                 if tenant.on_visible_site(current_user, site, pinned) and not tenant.takes_real_tag(current_user, name, a)}
+        if found:
+            break
+    here = {a: site for a, site in found.items() if site == site_id}
+    if not report and site_id and not here and (await asyncio.to_thread(
+            lambda: db.table("assets").select("asset_id").eq("site_id", site_id).limit(1).execute())).data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id[:64]}' is not registered" + (f" at {site_id}." if found else "."))
+    if not found:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Asset '{asset_id[:64]}' is not registered.")
+    meant = list(here or found)
+    if len(meant) > 1 and not (name in meant and (here or report)):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"'{asset_id[:64]}' is the tag of more than one machine: {', '.join(meant[:5])}. Send the id of the one that is meant.",
+        )
+    canonical = name if name in meant else meant[0]
     tenant.guard_asset(current_user, canonical)  # a demo report must name a showcase asset
     return canonical
+
+
+async def _at_its_plant(payload: BaseEvent, db, asset_ids: list[str]) -> None:
+    """Files the event under the site its equipment is registered at. Under the sender's own word for it ("Plant 1") a
+    failed inspection reached nobody, and a changed permit did not replace the first one."""
+    if not (asset_ids := sorted(set(filter(None, asset_ids)))):
+        return
+    rows = await asyncio.to_thread(lambda: db.table("assets").select("asset_id, site_id").in_("asset_id", asset_ids).execute())
+    sites = {r["site_id"] for r in rows.data or [] if r.get("site_id")}
+    if len(sites) > 1:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A permit cannot name equipment of two plants.")
+    if sites and payload.site_id not in sites:
+        payload.extra.setdefault("site_id", payload.site_id)
+        payload.site_id = sites.pop()
+
+
+def _said(payload: BaseEvent, *more: str) -> str:
+    """What an event says, whoever sent it and when. The same number with other words is news, not the same event sent
+    again: "gas at 40 % LEL, area closed" was dropped as identical to "leak at the seal"."""
+    told = payload.model_dump(mode="json", exclude={"event_id", "source_system", "occurred_at", "received_at"}, exclude_none=True)
+    told = {k: " ".join(v.split()).lower() if isinstance(v, str) else v for k, v in told.items()}
+    return hashlib.sha256(json.dumps([told, *more], sort_keys=True).encode()).hexdigest()
+
+
+def _no_field(payload: BaseEvent) -> dict:
+    """Names what the sender sent that Kairos stored without using it."""
+    return {"stored_not_used": sorted(payload.extra)} if payload.extra else {}
 
 
 async def _materialise_event_node(
@@ -237,19 +288,21 @@ async def ingest_work_order(
     tenant.own_event_id(current_user, payload)
     if visitor:
         await note_visitor(redis, payload.event_id, visitor)
-    tenant.guard_recipient(current_user, payload.assigned_technician_id)
+    await same_site_recipient(db, current_user, payload.assigned_technician_id, payload.site_id)
     await tenant.guard_work_order(db, current_user, payload.work_order_id)
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
+    payload.asset_id = await _canonical_asset(payload.asset_id, db, current_user, payload.site_id)
+    await _at_its_plant(payload, db, [payload.asset_id])
     bus = EventBusService(redis, settings)
 
     # Scoped by work_order_id: two *different* work orders on one asset inside the window are
     # two real events, not a duplicate — collapsing them loses the second technician's brief.
-    # And by site, here and for permits and alarms: two plants can issue the same number.
+    # And by site, here and for permits and alarms: two plants can issue the same number. And by asset: one job can be for two pumps.
     # A closeout is a new fact about the job, not its first report sent again: a quick repair closed
     # inside the window was dropped, and its work order stayed open for good.
     finished = bool((payload.close_notes or "").strip())
-    order_key = f"{payload.site_id}:{payload.work_order_id}" + (":closed" if finished else "")
-    if await bus.is_duplicate(payload.asset_id, payload.event_type, business_id=order_key):
+    order_key = f"{payload.site_id}:{payload.asset_id}:{payload.work_order_id}" + (":closed" if finished else "")
+    content = _said(payload)
+    if await bus.is_duplicate(payload.asset_id, payload.event_type, business_id=order_key, content=content):
         log.info("events.work_order_deduplicated", event_id=payload.event_id, asset_id=payload.asset_id)
         return {"status": "deduplicated", "event_id": payload.event_id,
                 "message": "Identical event received within dedup window."}
@@ -364,7 +417,7 @@ async def ingest_work_order(
         except Exception as exc:  # the event is stored; an interview is never worth failing it
             log.warning("elicitation.enqueue_failed", work_order_id=payload.work_order_id, error=str(exc))
 
-    await bus.mark_seen(payload.asset_id, payload.event_type, business_id=order_key)
+    await bus.mark_seen(payload.asset_id, payload.event_type, business_id=order_key, content=content)
 
     log.info("events.work_order_ingested", event_id=payload.event_id, asset_id=payload.asset_id,
              stream_id=stream_id, brief_task_id=task_id, brief_due_in_seconds=window_secs,
@@ -372,6 +425,7 @@ async def ingest_work_order(
     return {
         "status": "accepted",
         "event_id": payload.event_id,
+        **_no_field(payload),
         "stream_entry_id": stream_id,
         "brief_task_id": task_id,
         "brief_due_in_seconds": window_secs,
@@ -403,17 +457,23 @@ async def ingest_ptw(
     tenant.own_event_id(current_user, payload)
     if visitor:
         await note_visitor(redis, payload.event_id, visitor)
-    tenant.guard_recipient(current_user, payload.issuing_engineer_id)
-    payload.asset_ids = [await _canonical_asset(a, driver, db, current_user) for a in payload.asset_ids]
+    await same_site_recipient(db, current_user, payload.issuing_engineer_id, payload.site_id)
+    payload.asset_ids = list(dict.fromkeys([await _canonical_asset(a, db, current_user, payload.site_id) for a in payload.asset_ids]))
+    if len({tenant.asset_group(a) for a in payload.asset_ids}) > 1:  # a flag on the showcase's equipment would hold a real permit
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A permit cannot name showcase equipment together with a plant's own.")
+    await _at_its_plant(payload, db, payload.asset_ids)
     bus = EventBusService(redis, settings)
     event_dict = payload.model_dump(mode="json")
     primary_asset_id = payload.asset_ids[0] if payload.asset_ids else None
 
     # Keyed on ptw_id, never on the asset: two distinct permits covering one asset during a
     # turnaround are both real, and dropping the second would drop a safety brief. Only the
-    # *same permit* re-reported by a second source system is a duplicate here.
+    # *same permit* re-reported by a second source system is a duplicate here, and a permit that was changed is not:
+    # its new equipment or kind of work needs a brief of its own.
+    kind, area = (re.sub(r"[\W_]+", " ", text.lower()).strip() for text in (payload.ptw_type, payload.work_area))
+    scope = json.dumps([sorted(set(payload.asset_ids)), kind, area, payload.issuing_engineer_id, payload.extra], sort_keys=True)
     permit_key = f"{payload.site_id}:{payload.ptw_id}"
-    if await bus.is_duplicate(primary_asset_id or "", payload.event_type, business_id=permit_key):
+    if await bus.is_duplicate("", payload.event_type, business_id=permit_key, content=scope) and not await permit_drawn_again(db, payload.ptw_id, primary_asset_id):
         log.info("events.ptw_deduplicated", event_id=payload.event_id, ptw_id=payload.ptw_id)
         return {"status": "deduplicated", "event_id": payload.event_id, "ptw_id": payload.ptw_id}
 
@@ -453,11 +513,11 @@ async def ingest_ptw(
     brief = await engine.assemble_ptw_brief(payload)
     brief_id = await engine.deliver(brief, redis)
 
-    await bus.mark_seen(primary_asset_id or "", payload.event_type, business_id=permit_key)
+    await bus.mark_seen("", payload.event_type, business_id=permit_key, content=scope)
 
     log.info("events.ptw_ingested", event_id=payload.event_id, ptw_id=payload.ptw_id,
              stream_id=stream_id, brief_id=brief_id)
-    return {"status": "accepted", "event_id": payload.event_id, "priority": "critical",
+    return {"status": "accepted", "event_id": payload.event_id, **_no_field(payload), "priority": "critical",
             "stream_entry_id": stream_id, "brief_id": brief_id}
 
 
@@ -479,7 +539,7 @@ async def ingest_shift_handover(
     tenant.own_event_id(current_user, payload)
     if visitor:
         await note_visitor(redis, payload.event_id, visitor)
-    tenant.guard_recipient(current_user, payload.incoming_shift_lead_id)
+    await same_site_recipient(db, current_user, payload.incoming_shift_lead_id, payload.site_id)
     bus = EventBusService(redis, settings)
 
     # Handovers carry no asset. The crew pair plus the handover time identifies the event, so
@@ -489,7 +549,8 @@ async def ingest_shift_handover(
         f"{payload.outgoing_shift_lead_id}:{payload.incoming_shift_lead_id}:"
         f"{payload.handover_time.isoformat()}"
     )
-    if await bus.is_duplicate("", payload.event_type, business_id=handover_key):
+    content = _said(payload)
+    if await bus.is_duplicate("", payload.event_type, business_id=handover_key, content=content):
         log.info("events.shift_handover_deduplicated", event_id=payload.event_id)
         return {"status": "deduplicated", "event_id": payload.event_id}
 
@@ -533,11 +594,11 @@ async def ingest_shift_handover(
     await redis.setex(pending_key, window_secs + 60, task.id)
     task_id = task.id
 
-    await bus.mark_seen("", payload.event_type, business_id=handover_key)
+    await bus.mark_seen("", payload.event_type, business_id=handover_key, content=content)
 
     log.info("events.shift_handover_ingested", event_id=payload.event_id, stream_id=stream_id,
              brief_task_id=task_id, brief_due_in_seconds=window_secs)
-    return {"status": "accepted", "event_id": payload.event_id, "stream_entry_id": stream_id,
+    return {"status": "accepted", "event_id": payload.event_id, **_no_field(payload), "stream_entry_id": stream_id,
             "brief_task_id": task_id, "brief_due_in_seconds": window_secs}
 
 
@@ -549,18 +610,22 @@ async def ingest_alarm(
     db: DbDep,
     settings: SettingsDep,
     driver: Neo4jDep,
+    visitor: DemoVisitorDep = None,
 ) -> dict:
-    """Received when an operator acknowledges a DCS process alarm."""
+    """Stores that an operator acknowledged a process alarm, and prepares a brief for the site."""
     site_scope(current_user, payload.site_id, write=True)
     tenant.guard_site(current_user, payload.site_id)
     tenant.own_event_id(current_user, payload)
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
+    if visitor:
+        await note_visitor(redis, payload.event_id, visitor)
+    payload.asset_id = await _canonical_asset(payload.asset_id, db, current_user, payload.site_id)
+    await _at_its_plant(payload, db, [payload.asset_id])
     bus = EventBusService(redis, settings)
 
     # Keyed on alarm_id: a chattering instrument raising two *distinct* alarms on one asset is
-    # two events; the same alarm relayed by DCS and CMMS is one.
-    alarm_key = f"{payload.site_id}:{payload.alarm_id}"
-    if await bus.is_duplicate(payload.asset_id, payload.event_type, business_id=alarm_key):
+    # two events; the same alarm relayed by DCS and CMMS is one. One that became more severe is a new one.
+    alarm_key, content = f"{payload.site_id}:{payload.asset_id}:{payload.alarm_id}:{payload.severity.strip().lower()}", _said(payload, str(payload.occurred_at.timestamp() // 600))  # at 01:00 and at 02:00 it rang twice
+    if await bus.is_duplicate(payload.asset_id, payload.event_type, business_id=alarm_key, content=content):
         log.info("events.alarm_deduplicated", event_id=payload.event_id, alarm_id=payload.alarm_id)
         return {"status": "deduplicated", "event_id": payload.event_id, "alarm_id": payload.alarm_id}
 
@@ -594,11 +659,21 @@ async def ingest_alarm(
     # Correlate alarm with other events for the same asset within DEDUP_WINDOW_MINUTES
     await bus.correlate_events(payload.asset_id, str(payload.event_id), payload.occurred_at, db)
 
-    await bus.mark_seen(payload.asset_id, payload.event_type, business_id=alarm_key)
+    window_secs = settings.LATE_ARRIVAL_WINDOW_MINUTES * 60
+    task = assemble_brief.apply_async(args=[payload.event_type, tenant.own_brief(current_user, event_dict)], countdown=window_secs)
+
+    await bus.mark_seen(payload.asset_id, payload.event_type, business_id=alarm_key, content=content)
 
     log.info("events.alarm_ingested", event_id=payload.event_id, alarm_id=payload.alarm_id,
-             stream_id=stream_id)
-    return {"status": "accepted", "event_id": payload.event_id, "stream_entry_id": stream_id}
+             stream_id=stream_id, brief_task_id=task.id)
+    return {
+        "status": "accepted",
+        "event_id": payload.event_id,
+        **_no_field(payload),
+        "stream_entry_id": stream_id,
+        "brief_task_id": task.id,
+        "brief_due_in_seconds": window_secs,
+    }
 
 
 # =============================================================================
@@ -623,6 +698,28 @@ async def _flag_filed_before(db, item_id: str) -> dict | None:
     }
 
 
+def _set_held(db, briefs: list[dict], held: bool) -> int:
+    changed = 0
+    for i in range(0, len(briefs), 200):
+        # Unsigned ones only: a brief that was signed since the look is finished.
+        changed += len(db.table("briefs").update({"delivery_frozen": held}).in_("brief_id", [b["brief_id"] for b in briefs[i:i + 200]])
+                       .is_("acknowledged_at", "null").execute().data or [])
+    return changed
+
+
+def _hold_briefs(db, asset_id: str) -> int:
+    """Hold every brief about this asset that nobody has finished with, and say how many."""
+    return _set_held(db, briefs_about(db, asset_id), True)
+
+
+def _free_briefs(db, asset_id: str, among: list[dict] | None = None) -> list[dict]:
+    """Of the held briefs about this asset, or of `among`, those with no open deviation flag on any of their assets."""
+    briefs = among if among is not None else [b for b in briefs_about(
+        db, asset_id, "brief_id, recipient_user_id, priority, requires_countersignature, trigger_event_id, trigger_event_type, asset_id, ptw_id, "
+                      "acknowledged_at, created_at, delivery_frozen, sources") if b["delivery_frozen"]]
+    return [b for b in briefs if not raised_deviation_open(db, b)]
+
+
 @router.post("/deviation-flag", dependencies=[Depends(demo_record_cap)], summary="Flag a physical deviation from engineering drawings", status_code=status.HTTP_202_ACCEPTED)
 async def flag_deviation(
     payload: DeviationFlagEvent,
@@ -639,7 +736,13 @@ async def flag_deviation(
     """
     # A technician types the tag painted on the equipment, which may be an alias. Unresolved, the
     # flag froze no briefs (they are keyed by canonical id) and the insert could fail its FK.
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
+    try:
+        payload.asset_id = await _canonical_asset(payload.asset_id, db, current_user, current_user.get("site_id"), report=True)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        # What the person saw must still arrive: a flag on the equipment holds its permits.
+        raise HTTPException(exc.status_code, f"{str(exc.detail).rstrip('.')}. Flag the equipment it belongs to, and name it in the description.") from exc
     # The reporter is the authenticated user, never a name the client sends: this flag freezes
     # every unacknowledged brief for the asset and only an engineer can lift it.
     reported_by = current_user.get("user_id", "unknown")
@@ -677,15 +780,11 @@ async def flag_deviation(
     # Freeze all unacknowledged briefs for this asset. Finishing a send that stopped halfway, only while the flag
     # is open: resolved since, nothing would ever release them.
     frozen_count = 0
-    if not sent_again or await asyncio.to_thread(raised_deviation_open, db, payload.asset_id):
-        frozen_result = await asyncio.to_thread(
-            lambda: db.table("briefs")
-            .update({"delivery_frozen": True})
-            .eq("asset_id", payload.asset_id)
-            .is_("acknowledged_at", "null")
-            .execute()
-        )
-        frozen_count = len(frozen_result.data or [])
+    if not sent_again or await asyncio.to_thread(raised_deviation_open, db, {"asset_id": payload.asset_id}):
+        frozen_count = await asyncio.to_thread(_hold_briefs, db, payload.asset_id)
+        # Settled while this was holding them: the release went before the hold, and nothing would free them again.
+        if sent_again and (free := await asyncio.to_thread(_free_briefs, db, payload.asset_id)):
+            await asyncio.to_thread(_set_held, db, free, False)
 
     bus = EventBusService(redis, settings)
     stream_id = await bus.publish(settings.REDIS_STREAM_ALARMS, {
@@ -827,7 +926,7 @@ async def resolve_deviation_flag(
 
     result = await asyncio.to_thread(
         lambda: db.table("quarantine_items")
-        .select("item_id, review_status, asset_id, content")
+        .select("item_id, review_status, asset_id, content, submitted_by")
         .eq("item_id", item_id)
         .eq("input_type", "deviation_flag")
         .execute()
@@ -837,6 +936,9 @@ async def resolve_deviation_flag(
     item = result.data[0]
     if item["review_status"] != "pending":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Already '{item['review_status']}'")
+    if item.get("submitted_by") == tenant.PIPELINE_SUBMITTER:
+        # Confirming one here marked it promoted and stored nothing, and an engineer could dismiss a limit to check.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This item came from reading a document. Promote or dispute it in the review queue.")
 
     asset_id = item.get("asset_id")
     now_iso = datetime.now(UTC).isoformat()
@@ -855,16 +957,8 @@ async def resolve_deviation_flag(
         if not claim.data:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This flag was resolved by someone else first.")
 
-        # Release the asset's briefs, unless another person's flag on it is still open: that flag holds them.
-        release = asset_id and not await asyncio.to_thread(raised_deviation_open, db, asset_id)
-        held = []
-        if release:
-            held = (await asyncio.to_thread(
-                lambda: db.table("briefs").select(
-                    "brief_id, recipient_user_id, priority, requires_countersignature, trigger_event_id, trigger_event_type, asset_id, "
-                    "acknowledged_at, created_at"
-                ).eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
-            )).data or []
+        # Release the asset's briefs, unless another flag is still open on it or on a second asset of a permit: that flag holds them.
+        held = await asyncio.to_thread(_free_briefs, db, asset_id) if asset_id else []
         # Before the MoC: approval reads the requester from this row, so a MoC must never exist without it.
         await asyncio.to_thread(
             lambda: db.table("audit_log").insert({
@@ -883,18 +977,13 @@ async def resolve_deviation_flag(
             }).execute()
         )
         # Before the MoC too: a retry after a failed release would draft a second one.
-        if release:
-            await asyncio.to_thread(
-                lambda: db.table("briefs").update({"delivery_frozen": False})
-                .eq("asset_id", asset_id).eq("delivery_frozen", True).execute()
-            )
+        if held:
+            await asyncio.to_thread(_set_held, db, held, False)
             # A flag raised since the check above had its hold undone by this release: put it back.
-            if await asyncio.to_thread(raised_deviation_open, db, asset_id):
-                await asyncio.to_thread(
-                    lambda: db.table("briefs").update({"delivery_frozen": True})
-                    .eq("asset_id", asset_id).is_("acknowledged_at", "null").execute()
-                )
-                held = []
+            free = await asyncio.to_thread(_free_briefs, db, asset_id, held)
+            if again := [b for b in held if b not in free]:
+                await asyncio.to_thread(_set_held, db, again, True)
+                held = free
         if moc_id:
             await asyncio.to_thread(
                 lambda: db.table("moc_items").insert({
@@ -916,11 +1005,8 @@ async def resolve_deviation_flag(
                 lambda: db.table("quarantine_items").update({"review_status": "pending", "reviewer_id": None, "reviewed_at": None})
                 .eq("item_id", item_id).eq("reviewed_at", now_iso).execute()
             )
-            if asset_id and await asyncio.to_thread(raised_deviation_open, db, asset_id):
-                await asyncio.to_thread(
-                    lambda: db.table("briefs").update({"delivery_frozen": True})
-                    .eq("asset_id", asset_id).is_("acknowledged_at", "null").execute()
-                )
+            if asset_id and await asyncio.to_thread(raised_deviation_open, db, {"asset_id": asset_id}):
+                await asyncio.to_thread(_hold_briefs, db, asset_id)
 
         await undo(reopen, item_id=item_id, asset_id=asset_id)
         raise
@@ -1009,7 +1095,8 @@ async def ingest_tag_out(
     tenant.own_event_id(current_user, payload)
     if visitor:
         await note_visitor(redis, payload.event_id, visitor)
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
+    payload.asset_id = await _canonical_asset(payload.asset_id, db, current_user, payload.site_id)
+    await _at_its_plant(payload, db, [payload.asset_id])
     bus = EventBusService(redis, settings)
 
     # Scoped by the event id: a second, different tag-out on the same asset inside the window is a
@@ -1073,6 +1160,7 @@ async def ingest_tag_out(
     return {
         "status": "accepted",
         "event_id": payload.event_id,
+        **_no_field(payload),
         "stream_entry_id": stream_id,
         "brief_task_id": task.id,
         "brief_due_in_seconds": window_secs,
@@ -1102,7 +1190,8 @@ async def ingest_inspection_complete(
     tenant.own_event_id(current_user, payload)
     if visitor:
         await note_visitor(redis, payload.event_id, visitor)
-    payload.asset_id = await _canonical_asset(payload.asset_id, driver, db, current_user)
+    payload.asset_id = await _canonical_asset(payload.asset_id, db, current_user, payload.site_id)
+    await _at_its_plant(payload, db, [payload.asset_id])
 
     if payload.document_id:
         doc = await asyncio.to_thread(
@@ -1119,11 +1208,14 @@ async def ingest_inspection_complete(
             )
         # A demo inspection would otherwise link (and, once promoted, verify) a real document.
         tenant.guard_document(current_user, doc.data[0])
+        await same_plant(db, current_user, "documents", payload.document_id)
 
     # Scoped by inspection_type so a statutory and a routine inspection closing on the same
-    # asset within the window are both recorded; only the same inspection re-reported collapses.
+    # asset within the window are both recorded; only the same inspection re-reported collapses. Its day counts too:
+    # a history sent in one go has many inspections of one kind, and the failed one after a passed one was dropped.
+    content = _said(payload, payload.occurred_at.date().isoformat())
     if await EventBusService(redis, settings).is_duplicate(
-        payload.asset_id, payload.event_type, business_id=f"{payload.asset_id}:{payload.inspection_type}"
+        payload.asset_id, payload.event_type, business_id=f"{payload.asset_id}:{payload.inspection_type}", content=content
     ):
         log.info("events.inspection_deduplicated", event_id=payload.event_id, asset_id=payload.asset_id)
         return {"status": "deduplicated", "event_id": payload.event_id}
@@ -1206,7 +1298,7 @@ async def ingest_inspection_complete(
 
     bus = EventBusService(redis, settings)
     brief_task_id = None
-    trigger_brief = payload.result == "failed" or bool(payload.findings)
+    trigger_brief = needs_a_look(payload.result) or bool(payload.findings)
 
     if trigger_brief:
         stream_id = await bus.publish(settings.REDIS_STREAM_WORK_ORDERS, event_dict)
@@ -1226,7 +1318,7 @@ async def ingest_inspection_complete(
     await bus.correlate_events(payload.asset_id, str(payload.event_id), payload.occurred_at, db)
 
     await bus.mark_seen(
-        payload.asset_id, payload.event_type, business_id=f"{payload.asset_id}:{payload.inspection_type}"
+        payload.asset_id, payload.event_type, business_id=f"{payload.asset_id}:{payload.inspection_type}", content=content
     )
 
     log.info("events.inspection_complete_ingested", event_id=payload.event_id, asset_id=payload.asset_id,
@@ -1234,6 +1326,7 @@ async def ingest_inspection_complete(
     return {
         "status": "accepted",
         "event_id": payload.event_id,
+        **_no_field(payload),
         "stream_entry_id": stream_id,
         "edge_id": edge_id,
         "quarantine_item_id": quarantine_item_id,
@@ -1279,20 +1372,17 @@ async def get_plant_state_endpoint(
 # Only work orders carry `priority` in their payload; every other type's priority follows from what it
 # is. One derivation for the list, the summary and the detail page, so they cannot disagree.
 EVENT_PRIORITIES = ("critical", "high", "normal", "low")
-_SEVERITY_PRIORITY = {"critical": "critical", "high": "high", "medium": "normal", "low": "low"}
 
 
 def event_priority(event_type: str | None, payload: dict | None) -> str:
     p = payload or {}
-    if p.get("priority") in EVENT_PRIORITIES:
-        return p["priority"]
     if event_type == "ptw_generated":
         return "critical"  # published to the brief stream at critical priority (`ingest_ptw`)
-    if p.get("severity") in _SEVERITY_PRIORITY:
-        return _SEVERITY_PRIORITY[p["severity"]]
-    if p.get("result") == "failed":
-        return "high"  # a failed inspection triggers a brief (`ingest_inspection_complete`)
-    return "normal"
+    if event_type == "alarm_acknowledged":
+        return urgency(p.get("severity") or "not given")
+    if event_type == "inspection_complete":
+        return "high" if needs_a_look(p.get("result")) else "normal"  # it triggers a brief (`ingest_inspection_complete`)
+    return urgency(p.get("priority"))
 
 
 def _matches_text(event: dict, q: str | None) -> bool:
@@ -1382,7 +1472,7 @@ async def list_events(
     q: str | None = Query(None, max_length=100, description="Matches id, asset, type and the event's text"),
     occurred_after: str | None = Query(None, max_length=40, description="ISO 8601; only events at or after it"),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
 ) -> dict:
     """Returns the paginated event feed used by the operational-events workspace."""
     since = _parse_since(occurred_after)

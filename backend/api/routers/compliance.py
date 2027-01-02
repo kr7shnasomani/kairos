@@ -190,7 +190,7 @@ async def list_compliance_gaps(
     severity: Literal["critical", "major", "minor"] | None = Query(None),
     status: Literal["gap", "unverified_evidence"] | None = Query(None, description="gap (no evidence) or unverified_evidence"),
     limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
 ) -> dict:
     """
     Detects findings per (clause × applicable asset): `gap` when no document of the
