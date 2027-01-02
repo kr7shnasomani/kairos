@@ -4,18 +4,22 @@ Service-free: fakes only. No stack, no secrets, no network.
 """
 
 import json
+from functools import partial
 
 import pytest
 
 from api.config import Settings
 from api.routers import governance
-from api.services import moc_draft
+from api.services import moc_draft, old_values
 from api.services.graph import GraphService
 from api.services.limits import states
-from api.services.old_values import old_values_in, quoted_old_values, still_stated
+from api.services.old_values import still_stated
 from api.services.search_engine import SearchEngineService
 from tests.fakes import ADMIN
 from tests.test_limits import BULLETIN, SOP, Db, Graph, store
+
+old_values_in = partial(old_values.old_values_in, user=ADMIN, pinned=None)
+quoted_old_values = partial(old_values.quoted_old_values, user=ADMIN, pinned=None)
 
 HYDROTEST = """Equipment: HE-301. Test pressure is 110% of the operating pressure.
 Reference operating pressure
@@ -107,6 +111,17 @@ async def test_the_documents_own_page_agrees_with_the_list(change):
     assert sorted(flagged) == await listed(graph, db)
     [said] = await old_values_in(db, graph, Engine(), "D-INSP")
     assert (said["old_value"], said["new_value"], said["conflict_id"], said["decided"]) == ("18.5 bar", "16.2 bar", conflict["conflict_id"], False)
+
+
+async def test_a_paper_about_two_plants_tells_a_reader_nothing_about_the_other_plants_limits(change):
+    graph, db, conflict = change
+    db.tables["assets"] = [{"asset_id": "HE-301", "site_id": "SITE_B"}]
+    conflict["status"] = "resolved"
+    sources = [{"document_id": "D-INSP"}]
+    for pinned, told in (("SITE_A", 0), ("", 0), ("SITE_B", 1), (None, 1)):
+        reader = {"user": {"role": "engineer", "site_id": pinned}, "pinned": pinned}
+        assert len(await old_values.old_values_in(db, graph, Engine(), "D-INSP", **reader)) == told
+        assert len(await old_values.quoted_old_values(db, graph, Engine(), sources, **reader)) == told
 
 
 async def test_an_answer_that_quotes_a_replaced_paper_carries_a_warning(change):
@@ -201,14 +216,14 @@ def test_one_prompt_never_takes_more_documents_than_it_can_hold():
 
 async def test_the_full_text_is_read_from_the_plants_own_index():
     class Client:
-        async def mget(self, **kw):
+        async def search(self, **kw):
             self.asked = kw
-            return {"docs": [{"_id": "A", "found": True, "_source": {"content": "text"}}, {"_id": "B", "found": False},
-                             {"_id": "C", "error": {"type": "index_not_found_exception"}}]}
+            return {"hits": {"hits": [{"_id": "A", "_source": {"content": "text"}}]}}
 
     client = Client()
     engine = SearchEngineService(client, Settings())
     assert await engine.texts(["A", "B", "C"], "demo") == {"A": "text"} and client.asked["index"].endswith("_demo")
+    assert client.asked["body"]["size"] == 3  # ten is the default, and the rest would read as "not in the index"
     assert await engine.texts([], None) == {}
 
 

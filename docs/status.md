@@ -191,6 +191,7 @@ A row earns its place only if it can still happen. Find the symptom, read the fi
 | A bad id gives 500, not 404 | Postgres rejects an id that is not a UUID. Validate it first (`valid_*` in `dependencies.py`), and read with `.maybe_single()`, because `.single()` raises on no rows |
 | A filter drops every row | `.neq()` on a missing JSON key never matches. Filter in Python when the key may be absent |
 | Semantic search returns nothing, with no error | Qdrant Cloud refuses a filter on a field without an index. Add it to `PAYLOAD_INDEXES` in `scripts/init_qdrant.py` |
+| A search-store call works everywhere but the live site (403) | Lambda reaches Elasticsearch through a lock that passes only a few calls and index names ([`stores.caddy`](../infra/caddy/stores/stores.caddy)). Use `search`, `index`, `update` or `info`, or extend the lock |
 | Random 500s from Neo4j | Aura closes idle connections. Keep `liveness_check_timeout` and `max_connection_lifetime` in `dependencies.py` |
 | Neo4j says the database does not exist | Aura names it after the instance. Open sessions with `settings.NEO4J_DATABASE` |
 | `audit_log` will not sort | The column is `timestamp`, not `created_at` |

@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from api.services import tenant
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -45,11 +47,17 @@ def test_store_addresses_stay_closed_without_both_secrets_and_lock_before_they_p
     assert "@client path /temporal.api.workflowservice.v1.WorkflowService/* /grpc.health.v1.Health/Check\n" in temporal
     allowed = [re.compile(p) for p in re.findall(r"path_regexp\('\w+', '(.+?)'\)", es)]
     assert len(allowed) == 3
-    for path in ("/kairos_documents,kairos_assets_demo/_search", "/kairos_assets/_doc/P-101", "/kairos_documents/_update/D 1"):
+    for path in ("/kairos_documents,kairos_assets_demo/_search", "/kairos_assets/_doc/P-101", "/kairos_documents/_update/D 1",
+                 f"/{tenant.every_store('kairos_documents')}/_search", "/kairos_assets_public/_doc/PUB-1"):
         assert any(p.search(path) for p in allowed), path
     for path in ("/_search", "/_all/_search", "/kairos_*/_search", "/kairos_assets,x/_search", "/kairos_assets", "/kairos_new/_doc/1",
                  "/kairos_assets/_delete_by_query", "/_bulk", "/kairos_assets/_bulk"):
         assert not any(p.search(path) for p in allowed), path
+    # Any other call works on every test stack and is refused on the live one: an mget was.
+    for source in next(p for p in (ROOT / "backend/api", ROOT / "api") if p.exists()).rglob("*.py"):
+        if "lasticsearch" in (text := source.read_text()) and source.name != "vector_store.py":
+            used = set(re.findall(r"\b(?:es|es_client|self\.client)\.(\w+)\(", text))
+            assert used <= {"search", "index", "update", "info", "close"}, (source.name, used)
 
 
 def test_dev_connector_port_is_loopback_only():

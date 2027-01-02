@@ -151,7 +151,7 @@ async def test_stream_writes_the_audit_row_and_pending_moc(monkeypatch):
     _fake_search(monkeypatch, [_hit("D1", "EQ-101", 3)])
     warning = [{"conflict_id": "C-1", "asset_id": "EQ-101"}]
     monkeypatch.setattr(search_router, "pending_moc_warnings", lambda sb, sources: _async(warning))
-    monkeypatch.setattr(search_router, "quoted_old_values", lambda *_a: _async([{"title": "sop.pdf"}]))
+    monkeypatch.setattr(search_router, "quoted_old_values", lambda *_a, **_k: _async([{"title": "sop.pdf"}]))
 
     async def _stream(self, query, context, category, **_):
         yield "done", {"answer": "ANSWER: seal FSL-2240B\nCONFIDENCE: 0.9\nSOURCES_USED: 1", "sources": context}

@@ -465,7 +465,7 @@ async def _record_synthesis(
     sources = body.get("sources", []) or []
     shown = disclosed_sources(query, body, aliases)
     pending_moc, old_values = await asyncio.gather(
-        pending_moc_warnings(db, shown), quoted_old_values(db, graph, engine, shown)
+        pending_moc_warnings(db, shown), quoted_old_values(db, graph, engine, shown, user=current_user, pinned=site_scope(current_user, None))
     )
     try:
         await asyncio.to_thread(

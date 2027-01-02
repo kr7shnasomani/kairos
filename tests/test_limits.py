@@ -1172,7 +1172,7 @@ async def test_equipment_that_is_only_partly_printed_leaves_the_paper_not_fully_
     assert (await read_limits(f"Maximum operating pressure of {tags} is 16.2 bar", NAMES, ask))[1] is whole
 
 
-@pytest.mark.parametrize("text", [" 100" * 40_000, "12 bar " * 20_000, "from 18.5 " * 10_000 + "bar", "1,1" * 40_000, "HE-301/302" * 10_000, "a" * 200_000, "9 - " * 40_000])
+@pytest.mark.parametrize("text", [" 100" * 40_000, "12 bar " * 20_000, "from 18.5 " * 10_000 + "bar", "1,1" * 40_000, "HE-301/302" * 10_000, "a" * 200_000, "9 - " * 40_000, "<sup " * 100_000])
 async def test_a_file_of_figures_does_not_hold_the_worker(text):
     async def ask(_prompt):
         return "[]"

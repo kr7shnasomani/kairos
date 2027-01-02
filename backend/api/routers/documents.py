@@ -584,7 +584,8 @@ async def get_old_values(
     document needs review until a new version supersedes it. Empty for a document that is already superseded, and
     null when the search index holds no text of it to check.
     """
-    return {"items": await old_values_in(db, GraphService(driver), SearchEngineService(es, settings_dep), document_id)}
+    return {"items": await old_values_in(db, GraphService(driver), SearchEngineService(es, settings_dep), document_id,
+                                         user=current_user, pinned=site_scope(current_user, None))}
 
 
 @router.get("/{document_id}/extraction", summary="Get extraction results (entities, facts)")

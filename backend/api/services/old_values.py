@@ -7,6 +7,7 @@ limit would miss the test procedure that only calculates with the old pressure.
 """
 
 import asyncio
+from collections.abc import Mapping
 from typing import Any
 
 import structlog
@@ -89,7 +90,15 @@ async def still_stated(db, graph, engine, conflict: dict[str, Any]) -> dict[str,
         return {"value": old.get("value"), "documents": None, "unread": []}
 
 
-async def _refused_in(db, graph, document_id: str) -> list[dict[str, Any]]:
+async def _elsewhere(db, assets: set[str], user: Mapping, pinned: str | None) -> set[str]:
+    """Those of these assets that belong to another plant than the reader's: one paper can be about two plants."""
+    if pinned is None or not assets:
+        return set()
+    rows = await asyncio.to_thread(every_row, db.table("assets").select("asset_id, site_id").in_("asset_id", sorted(assets)).order("asset_id"))
+    return {r["asset_id"] for r in rows if r.get("site_id") and not tenant.on_visible_site(user, r["site_id"], pinned)}
+
+
+async def _refused_in(db, graph, document_id: str, user: Mapping, pinned: str | None) -> list[dict[str, Any]]:
     """The limits of one document that a reviewer refused: a stored one marked wrong, or one that waited for a check.
     `new_value` is the one in force instead, if there is one."""
     marked, checked = await asyncio.gather(graph.refused_limits(document_id), asyncio.to_thread(
@@ -99,6 +108,8 @@ async def _refused_in(db, graph, document_id: str) -> list[dict[str, Any]]:
     refused = [(f["asset_id"], f["relationship_type"], f["value"], f.get("quote")) for f in marked] + [
         (i["asset_id"], limit["parameter"], limit["value"], limit.get("quote")) for i in checked.data or [] if i.get("asset_id") and (limit := (i.get("session_context") or {}).get("limit"))
     ]
+    hidden = await _elsewhere(db, {a for a, *_ in refused}, user, pinned)
+    refused = [r for r in refused if r[0] not in hidden]
     in_force = {a: await graph.limits_in_force(a) for a in {a for a, *_ in refused}}
     found: list[dict[str, Any]] = []
     for asset_id, parameter, value, quote in refused:
@@ -112,16 +123,17 @@ async def _refused_in(db, graph, document_id: str) -> list[dict[str, Any]]:
     return found
 
 
-async def old_values_in(db, graph, engine, document_id: str) -> list[dict[str, Any]] | None:
+async def old_values_in(db, graph, engine, document_id: str, *, user: Mapping, pinned: str | None) -> list[dict[str, Any]] | None:
     """The values one current document still gives that were replaced, each with the conflict that replaces it, or that
-    a reviewer refused. None when the index holds no text to check."""
+    a reviewer refused. None when the index holds no text to check. `pinned` is the `site_scope` of the reader, `user`."""
     row = await asyncio.to_thread(lambda: db.table("documents").select("status").eq("document_id", document_id).execute())
     if not row.data or row.data[0]["status"] != "active":
         return []  # replaced already
     assets = await graph.assets_of(document_id)
+    assets = sorted(set(assets) - await _elsewhere(db, set(assets), user, pinned))
     conflicts = await asyncio.to_thread(every_row, db.table("knowledge_conflicts").select("*").in_("asset_id", assets)
                                         .order("conflict_id")) if assets else []
-    text, found = None, await _refused_in(db, graph, document_id)
+    text, found = None, await _refused_in(db, graph, document_id, user, pinned)
     for conflict in conflicts:
         replaced = await _replaced(db, graph, conflict)
         if not replaced or document_id in replaced[2]:
@@ -140,13 +152,13 @@ async def old_values_in(db, graph, engine, document_id: str) -> list[dict[str, A
     return found
 
 
-async def quoted_old_values(db, graph, engine, sources: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+async def quoted_old_values(db, graph, engine, sources: list[dict[str, Any]], *, user: Mapping, pinned: str | None) -> list[dict[str, Any]] | None:
     """For an answer: the replaced values its sources still give, each with its document. Only decided changes: an
     open one is already named by the conflict notice. None when a source could not be checked, never an empty list."""
     titles = {s["document_id"]: s.get("title") or s["document_id"] for s in sources if s.get("document_id")}
     try:
         async with asyncio.timeout(_ANSWER_SECONDS):
-            found = await asyncio.gather(*(old_values_in(db, graph, engine, d) for d in titles))
+            found = await asyncio.gather(*(old_values_in(db, graph, engine, d, user=user, pinned=pinned) for d in titles))
     except Exception as exc:  # noqa: BLE001 (the answer still goes out, and says it was not checked)
         log.warning("old_values.answer_check_failed", error=str(exc), exc_type=type(exc).__name__)
         return None

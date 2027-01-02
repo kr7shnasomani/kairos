@@ -432,7 +432,7 @@ def _extract_ods(file_bytes: bytes) -> str:
     rows = chars = length = empties = 0
     try:
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
-            if archive.getinfo("content.xml").file_size > MAX_SPREADSHEET_UNZIPPED_BYTES:
+            if sum(i.file_size for i in archive.infolist()) > MAX_SPREADSHEET_UNZIPPED_BYTES:  # all of it: `_beside_the_cells` reads more parts
                 return ""
             for event, node in ElementTree.iterparse(archive.open("content.xml"), events=("start", "end")):
                 kind = node.tag.rpartition("}")[2]
@@ -451,7 +451,7 @@ def _extract_ods(file_bytes: bytes) -> str:
                             gap.text = _raised(gap.text)
                     words = " ".join(" ".join("".join(p.itertext()).split()) for p in _paragraphs(node)) or said.get("value") or said.get("string-value") or ""
                     notes += [f"[Comment: {' '.join(' '.join(a.itertext()).split())}]" for a in node if a.tag.endswith("}annotation")]
-                    copies = min(int(said.get("number-columns-repeated", 1)), MAX_SPREADSHEET_COLUMNS + 1)
+                    copies = min(max(int(said.get("number-columns-repeated", 1)), 1), MAX_SPREADSHEET_COLUMNS + 1)
                     if not words:  # a sheet ends in thousands of empty cells
                         empties = min(empties + copies, MAX_SPREADSHEET_COLUMNS + 1)
                         continue
@@ -465,7 +465,7 @@ def _extract_ods(file_bytes: bytes) -> str:
                     notes += [f"[Text box: {words}]" for box in node if (words := " ".join(" ".join(box.itertext()).split()))]
                 elif kind == "table-row":
                     if line := "\t".join(row):
-                        copies = int(said.get("number-rows-repeated", 1))
+                        copies = max(int(said.get("number-rows-repeated", 1)), 1)  # minus a million rows made room for a million more
                         rows += copies
                         chars += copies * len(line)
                         if rows > MAX_SPREADSHEET_ROWS or len(row) > MAX_SPREADSHEET_COLUMNS or chars > MAX_SPREADSHEET_CHARS:

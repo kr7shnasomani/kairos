@@ -13,9 +13,9 @@ es.{$KAIROS_DOMAIN} {
 		# Only the calls the API makes: the version check, search, save one record, update one record.
 		# Only Kairos's own indices: deleting one, or creating another, is refused even with the password.
 		@allowed `(method('GET', 'HEAD') && path('/')) ||
-			(method('POST') && path_regexp('search', '^/kairos_(assets|documents|events)(_demo)?(,kairos_(assets|documents|events)(_demo)?)*/_search$')) ||
-			(method('PUT') && path_regexp('save', '^/kairos_(assets|documents|events)(_demo)?/_doc/.+$')) ||
-			(method('POST') && path_regexp('update', '^/kairos_(assets|documents|events)(_demo)?/_update/.+$'))`
+			(method('POST') && path_regexp('search', '^/kairos_(assets|documents|events)(_demo|_public)?(,kairos_(assets|documents|events)(_demo|_public)?)*/_search$')) ||
+			(method('PUT') && path_regexp('save', '^/kairos_(assets|documents|events)(_demo|_public)?/_doc/.+$')) ||
+			(method('POST') && path_regexp('update', '^/kairos_(assets|documents|events)(_demo|_public)?/_update/.+$'))`
 		reverse_proxy @allowed kairos-elasticsearch:9200 {
 			header_up -Authorization
 		}

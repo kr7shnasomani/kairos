@@ -135,6 +135,13 @@ async def test_a_damaged_comment_or_a_repeated_long_cell_does_not_cost_the_workb
     for bomb in ('<table:table-row table:number-rows-repeated="50000">' + long.format("") + "</table:table-row>",
                  "<table:table-row>" + long.format(' table:number-columns-repeated="250"') + "</table:table-row>"):
         assert (await read(ods(bomb), ODS))["text"] == ""
+    # A row that stands there minus a million times made room for a million more, and only one part of the file was measured.
+    row = '<table:table-row table:number-rows-repeated="{}"><table:table-cell><text:p>x</text:p></table:table-cell></table:table-row>'
+    assert (await read(ods(row.format(-1_000_000) + row.format(1_000_000)), ODS))["text"] == ""
+    out = io.BytesIO(ods(row.format(1)))
+    with zipfile.ZipFile(out, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/worksheets/a.xml", b"0" * (ocr.MAX_SPREADSHEET_UNZIPPED_BYTES + 1))
+    assert (await read(out.getvalue(), ODS))["text"] == ""
     book = openpyxl.Workbook()
     for _ in range(700):
         book.active.append(["B" * 32_000])

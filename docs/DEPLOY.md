@@ -567,7 +567,7 @@ Neither has a lock of its own, so Caddy is the lock ([`infra/caddy/stores`](../i
 
 | Address | Who gets in | What they can do |
 |---|---|---|
-| `es.KAIROS_DOMAIN` | A 256-bit password, else 401 | Version check, search, and save or update one record in Kairos's own indices. No index can be created or deleted |
+| `es.KAIROS_DOMAIN` | A 256-bit password, else 401 | Version check, search, and save or update one record in Kairos's own indices (real, `_demo` and `_public`). No index can be created or deleted |
 | `temporal.KAIROS_DOMAIN` | The holder of one certificate | The client API and the health call, not the admin APIs |
 
 `tools/store_access.sh --yes` makes or replaces both keys, then `tools/lambda_deploy.sh` gives Lambda its half. `--off` closes both addresses.

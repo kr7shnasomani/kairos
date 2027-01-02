@@ -119,7 +119,7 @@ _WRITTEN = [
 ]
 
 
-_RAISED_RE = re.compile(r"(?P<before>\S)?(?P<gap>\s?)(?:<(?P<tag>su[bp])\b[^>]*>(?P<said>.{0,60}?)</su[bp]>|\[\^(?P<note>\w+)\])", re.IGNORECASE)
+_RAISED_RE = re.compile(r"(?P<before>\S)?(?P<gap>\s?)(?:<(?P<tag>su[bp])\b[^<>]*>(?P<said>.{0,60}?)</su[bp]>|\[\^(?P<note>\w+)\])", re.IGNORECASE)
 
 
 def _raised(m: re.Match) -> str:

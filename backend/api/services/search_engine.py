@@ -88,10 +88,12 @@ class SearchEngineService:
         """The full text of each document the index holds. One it does not hold is left out."""
         if not document_ids:
             return {}
-        found = await self.client.mget(
-            index=tenant.store_for(self.settings.ELASTICSEARCH_INDEX_DOCUMENTS, group), ids=document_ids, source_includes=["content"],
+        # A search, not an mget: the lock in front of the live store lets only a few calls through (infra/caddy/stores).
+        found = await self.client.search(
+            index=tenant.store_for(self.settings.ELASTICSEARCH_INDEX_DOCUMENTS, group), ignore_unavailable=True,
+            body={"query": {"ids": {"values": document_ids}}, "size": len(document_ids), "_source": ["content"]},
         )
-        return {d["_id"]: d["_source"].get("content") or "" for d in found["docs"] if d.get("found")}
+        return {h["_id"]: h["_source"].get("content") or "" for h in found["hits"]["hits"]}
 
     async def search(
         self,
